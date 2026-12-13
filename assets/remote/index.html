@@ -1,0 +1,1390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CouchWeb">
+  <meta name="theme-color" content="#0b0f17">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.json">
+  <title>CouchWeb Remote</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --surface: #131a27;
+      --surface-2: #1b2436;
+      --border: #25334a;
+      --text: #f1f5f9;
+      --muted: #8b9bb4;
+      --accent: #3b82f6;
+      --accent-soft: rgba(59, 130, 246, 0.16);
+      --green: #22c55e;
+      --green-soft: rgba(34, 197, 94, 0.16);
+      --red: #ef4444;
+      --red-soft: rgba(239, 68, 68, 0.16);
+      --radius: 14px;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      -webkit-touch-callout: none;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      height: 100dvh;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    input, button {
+      font-family: inherit;
+      color: inherit;
+    }
+    input[type="text"] {
+      user-select: text;
+      -webkit-user-select: text;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding-top: env(safe-area-inset-top);
+      padding-bottom: env(safe-area-inset-bottom);
+      max-width: 560px;
+      margin: 0 auto;
+    }
+
+    /* Header */
+    .topbar {
+      padding: 10px 14px 8px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .app.pad-expanded .url-form { display: none; }
+    .app.pad-expanded .topbar { padding-bottom: 6px; }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .app.pad-expanded .status-row { margin-bottom: 0; }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--red);
+      flex-shrink: 0;
+      transition: background 0.2s;
+    }
+    .dot.live {
+      background: var(--green);
+      box-shadow: 0 0 8px rgba(34, 197, 94, 0.7);
+    }
+    .page-title {
+      flex: 1;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      color: var(--text);
+    }
+    .pill-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .pill-btn.shield-on {
+      background: var(--green-soft);
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #4ade80;
+    }
+    .pill-btn.shield-off {
+      background: var(--red-soft);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+    .pill-btn:active { transform: scale(0.95); }
+
+    .url-form {
+      display: flex;
+      gap: 8px;
+    }
+    .url-input {
+      flex: 1;
+      height: 40px;
+      padding: 0 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-size: 15px;
+      outline: none;
+    }
+    .url-input:focus { border-color: var(--accent); }
+    .url-go {
+      height: 40px;
+      padding: 0 16px;
+      border-radius: 11px;
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .url-go:active { opacity: 0.85; }
+
+    .progress-bar {
+      height: 2px;
+      background: transparent;
+      width: 100%;
+      flex-shrink: 0;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent);
+      transition: width 0.2s, opacity 0.25s;
+    }
+
+    /* Main content area */
+    .content {
+      flex: 1;
+      min-height: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .panel {
+      display: none;
+      height: 100%;
+      padding: 10px 14px 12px;
+    }
+    .panel.active {
+      display: flex;
+      flex-direction: column;
+    }
+    .panel.scrollable {
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      gap: 12px;
+    }
+
+    /* Native Player Banner */
+    .native-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      margin-bottom: 8px;
+      border-radius: 12px;
+      background: linear-gradient(90deg, rgba(59,130,246,0.2), rgba(34,197,94,0.18));
+      border: 1px solid rgba(96,165,250,0.45);
+      flex-shrink: 0;
+    }
+    .native-banner.show { display: flex; }
+    .native-banner-text {
+      font-size: 12px;
+      font-weight: 600;
+      color: #e2e8f0;
+    }
+    .native-banner-btn {
+      border: none;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      background: var(--accent);
+      color: #fff;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .native-banner-btn.active {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+
+    /* Trackpad */
+    .pad-wrap {
+      flex: 1;
+      min-height: 140px;
+      display: flex;
+      gap: 8px;
+      margin-bottom: 9px;
+    }
+    .trackpad {
+      flex: 1;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      background:
+        radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.14) 1px, transparent 0) 0 0 / 22px 22px,
+        linear-gradient(180deg, #131b2b 0%, #0f1623 100%);
+      position: relative;
+      touch-action: none;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .pad-expand-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 5px 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: rgba(15, 23, 42, 0.72);
+      color: #94a3b8;
+      font-size: 11px;
+      font-weight: 600;
+      z-index: 4;
+      cursor: pointer;
+    }
+    .pad-expand-btn:active { background: var(--surface-2); color: #fff; }
+    .trackpad-hint {
+      text-align: center;
+      color: rgba(148, 163, 184, 0.45);
+      font-size: 13px;
+      line-height: 1.5;
+      pointer-events: none;
+      transition: opacity 0.3s;
+    }
+    .trackpad-hint.hidden { opacity: 0; }
+    .tap-flash {
+      position: absolute;
+      width: 46px;
+      height: 46px;
+      margin-left: -23px;
+      margin-top: -23px;
+      border-radius: 50%;
+      border: 2px solid #60a5fa;
+      background: rgba(96, 165, 250, 0.2);
+      pointer-events: none;
+      animation: tapPop 0.26s ease-out forwards;
+    }
+    @keyframes tapPop {
+      from { transform: scale(0.35); opacity: 0.95; }
+      to { transform: scale(1.3); opacity: 0; }
+    }
+
+    .scroll-rail {
+      width: 44px;
+      border-radius: 14px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      touch-action: none;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 0;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+    }
+    .scroll-grip {
+      width: 4px;
+      height: 40px;
+      border-radius: 99px;
+      background: #3b4f6e;
+    }
+
+    /* Live Video Timeline Scrubber */
+    .scrubber-wrap {
+      display: none;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      margin-bottom: 8px;
+      border-radius: 11px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .scrubber-wrap.show { display: flex; }
+    .scrub-time {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+      min-width: 38px;
+    }
+    .scrub-time.right { text-align: right; }
+    .scrub-range {
+      flex: 1;
+      height: 24px;
+      margin: 0;
+      accent-color: var(--accent);
+    }
+
+    /* Inline Keyboard Drawer */
+    .kbd-bar {
+      display: none;
+      gap: 6px;
+      margin-bottom: 8px;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      border-radius: 12px;
+      padding: 6px;
+      flex-shrink: 0;
+    }
+    .kbd-bar.open { display: flex; }
+    .kbd-bar input {
+      flex: 1;
+      background: transparent;
+      border: none;
+      outline: none;
+      font-size: 15px;
+      padding: 4px 6px;
+    }
+
+    /* Button Rows */
+    .btn-row {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-shrink: 0;
+    }
+    .btn-row:last-child { margin-bottom: 0; }
+    .cols-5 { grid-template-columns: repeat(5, 1fr); }
+    .cols-4 { grid-template-columns: repeat(4, 1fr); }
+    .cols-3 { grid-template-columns: 1fr 1.2fr 1fr; }
+    .app.pad-expanded .collapse-on-expand { display: none; }
+
+    .btn {
+      height: 44px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: transform 0.08s ease;
+    }
+    .btn:active {
+      background: var(--surface-2);
+      transform: scale(0.95);
+    }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn.compact {
+      height: 38px;
+      font-size: 12px;
+    }
+    .btn.active-toggle {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: #93c5fd;
+    }
+
+    /* Sites & History Tab */
+    .section-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin: 2px 0 6px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+    }
+    .add-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .add-form-row {
+      display: flex;
+      gap: 8px;
+    }
+    .field {
+      width: 100%;
+      height: 40px;
+      padding: 0 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      font-size: 14px;
+      outline: none;
+    }
+    .field:focus { border-color: var(--accent); }
+
+    .site-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .site-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 13px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .site-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+    }
+    .site-badge {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      color: #93c5fd;
+      font-weight: 700;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .site-meta { min-width: 0; flex: 1; }
+    .site-name {
+      font-size: 15px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .site-url {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .icon-action {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--muted);
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .icon-action:active { background: var(--surface-2); color: #fff; }
+
+    /* TV & Shield Tab */
+    .dpad {
+      display: grid;
+      grid-template-columns: repeat(3, 64px);
+      grid-template-rows: repeat(3, 50px);
+      gap: 8px;
+      justify-content: center;
+      margin: 6px 0;
+    }
+    .dpad .btn { height: 50px; }
+    .apps-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .toggle-row:last-child { border-bottom: none; padding-bottom: 0; }
+    .toggle-row:first-child { padding-top: 0; }
+    .toggle-label { font-size: 14px; font-weight: 600; }
+    .toggle-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    .switch {
+      width: 48px;
+      height: 28px;
+      border-radius: 99px;
+      border: none;
+      background: #334155;
+      position: relative;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.2s;
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.2s;
+    }
+    .switch.on { background: var(--green); }
+    .switch.on::after { transform: translateX(20px); }
+
+    .speed-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-top: 10px;
+    }
+    .speed-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--accent);
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .stat-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 6px;
+      text-align: center;
+    }
+    .stat-val { font-size: 17px; font-weight: 700; color: #4ade80; }
+    .stat-lbl { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    /* Bottom Navigation */
+    .tabbar {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      flex-shrink: 0;
+    }
+    .tab-btn {
+      height: 52px;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      cursor: pointer;
+    }
+    .tab-btn.active { color: #60a5fa; }
+    .tab-btn svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      left: 14px;
+      right: 14px;
+      bottom: calc(64px + env(safe-area-inset-bottom));
+      max-width: 532px;
+      margin: 0 auto;
+      background: #1e293b;
+      border: 1px solid #475569;
+      border-radius: 13px;
+      padding: 10px 12px;
+      display: none;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+      z-index: 50;
+    }
+    .toast.show { display: flex; }
+    .toast-msg {
+      flex: 1;
+      font-size: 13px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .toast-action {
+      border: none;
+      background: var(--accent);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+<div id="appRoot" class="app">
+  <!-- Header -->
+  <div class="topbar">
+    <div class="status-row">
+      <span id="connDot" class="dot"></span>
+      <div id="pageTitle" class="page-title">Connecting to TV...</div>
+      <button id="pinBtn" class="pill-btn" onclick="pinCurrent()" style="display:none">Pin</button>
+      <button id="shieldPill" class="pill-btn shield-on" onclick="switchTab('tv')">Shield <span id="shieldCount">0</span></button>
+    </div>
+    <form class="url-form" onsubmit="submitUrl(event)">
+      <input id="urlInput" class="url-input" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" placeholder="Enter any URL or search Google...">
+      <button class="url-go" type="submit">Go</button>
+    </form>
+  </div>
+  <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+
+  <!-- Panels -->
+  <div class="content">
+    <!-- TAB 1: REMOTE -->
+    <div id="panel-remote" class="panel active">
+      <!-- Hardware Video Player Banner (appears when .m3u8/.mp4 stream is detected or active) -->
+      <div id="nativeBanner" class="native-banner">
+        <div id="nativeBannerText" class="native-banner-text">Video stream detected — 60fps Hardware Player ready</div>
+        <button id="nativeBannerBtn" class="native-banner-btn" onclick="toggleNativePlayer()">Play Smooth</button>
+      </div>
+
+      <div class="pad-wrap">
+        <div id="trackpad" class="trackpad">
+          <button id="expandPadBtn" class="pad-expand-btn" onclick="toggleExpandPad(event)">Expand</button>
+          <div id="padHint" class="trackpad-hint">
+            Slide to glide TV cursor<br>Tap to click · Two fingers to scroll
+          </div>
+        </div>
+        <div id="scrollRail" class="scroll-rail">
+          <span>▲</span>
+          <div class="scroll-grip"></div>
+          <span>▼</span>
+        </div>
+      </div>
+
+      <!-- Live Video Scrubber -->
+      <div id="scrubberWrap" class="scrubber-wrap">
+        <span id="scrubCur" class="scrub-time">00:00</span>
+        <input id="scrubRange" class="scrub-range" type="range" min="0" max="100" value="0">
+        <span id="scrubDur" class="scrub-time right">00:00</span>
+      </div>
+
+      <!-- Inline Keyboard Drawer -->
+      <form id="kbdBar" class="kbd-bar" onsubmit="submitKeyboard(event)">
+        <input id="kbdInput" type="text" autocomplete="off" placeholder="Type into TV search box...">
+        <button type="button" class="btn compact" style="padding:0 10px" onclick="sendCmd({type:'key',key:'backspace'})">⌫</button>
+        <button type="submit" class="btn compact primary" style="padding:0 12px">Send</button>
+      </form>
+
+      <div class="btn-row cols-5">
+        <button class="btn compact" onclick="haptic();sendCmd({type:'back'})">Back</button>
+        <button class="btn compact" onclick="haptic();sendCmd({type:'reload'})">Reload</button>
+        <button class="btn compact" onclick="haptic();sendCmd({type:'home'})">Home</button>
+        <button class="btn compact" onclick="haptic();quickSiteSearch()">Search</button>
+        <button id="kbdToggleBtn" class="btn compact" onclick="haptic();toggleKeyboard()">Type</button>
+      </div>
+
+      <div class="btn-row cols-4 collapse-on-expand">
+        <button class="btn" onclick="haptic();sendCmd({type:'video',action:'seek',arg:-10})">-10s</button>
+        <button id="playBtn" class="btn primary" onclick="haptic();sendCmd({type:'video',action:'toggle'})">Play / Pause</button>
+        <button class="btn" onclick="haptic();sendCmd({type:'video',action:'seek',arg:10})">+10s</button>
+        <button id="fsBtn" class="btn" onclick="haptic();sendCmd({type:'video',action:'fullscreen'})">Full</button>
+      </div>
+
+      <div class="btn-row cols-3 collapse-on-expand">
+        <button class="btn" onclick="haptic();sendCmd({type:'volume',dir:'down'})">Vol −</button>
+        <button id="muteBtn" class="btn" onclick="haptic();sendCmd({type:'volume',dir:'mute'})">Mute</button>
+        <button class="btn" onclick="haptic();sendCmd({type:'volume',dir:'up'})">Vol +</button>
+      </div>
+    </div>
+
+    <!-- TAB 2: SITES -->
+    <div id="panel-sites" class="panel scrollable">
+      <div class="card">
+        <div class="section-title">Add Any Website</div>
+        <form class="add-form" onsubmit="addSite(event)">
+          <input id="siteName" class="field" type="text" placeholder="Name (e.g. Catflix, HiAnime, Sports...)">
+          <div class="add-form-row">
+            <input id="siteUrl" class="field" type="text" inputmode="url" autocapitalize="none" autocorrect="off" placeholder="URL (e.g. catflix.su)">
+            <button class="url-go" type="submit">Add</button>
+          </div>
+        </form>
+      </div>
+
+      <div>
+        <div class="section-title">Saved Websites</div>
+        <div id="bookmarksList" class="site-list"></div>
+      </div>
+
+      <div>
+        <div class="section-title">Recent History</div>
+        <div id="historyList" class="site-list"></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: TV & SHIELD -->
+    <div id="panel-tv" class="panel scrollable">
+      <div class="card">
+        <div class="section-title">Performance &amp; Cursor</div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-label">TV Turbo Mode</div>
+            <div class="toggle-sub">Removes heavy CSS blur for 2x smoother TV browsing</div>
+          </div>
+          <button id="swTurbo" class="switch on" onclick="toggleTurbo()"></button>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-label">Desktop Site Mode</div>
+            <div class="toggle-sub">Best full-screen video players on TV</div>
+          </div>
+          <button id="swDesktop" class="switch on" onclick="toggleDesktop()"></button>
+        </div>
+        <div class="speed-row">
+          <span class="toggle-label" style="min-width:96px">Cursor Speed</span>
+          <input id="speedSlider" type="range" min="0.6" max="1.8" step="0.1" value="1.0" oninput="onSpeedChange(this.value)">
+          <span id="speedVal" style="font-size:13px;font-weight:700;min-width:34px;text-align:right">1.0x</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">Ad &amp; Popup Shield</div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-label">Ad &amp; Popup Blocker</div>
+            <div class="toggle-sub">Blocks ad networks, popups, bloat &amp; click overlays</div>
+          </div>
+          <button id="swShield" class="switch on" onclick="toggleShield()"></button>
+        </div>
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-label">Redirect Hijack Guard</div>
+            <div class="toggle-sub">Stops sites jumping to spam/betting domains</div>
+          </div>
+          <button id="swRedirect" class="switch on" onclick="toggleRedirectGuard()"></button>
+        </div>
+        <div class="stats-grid">
+          <div class="stat-box"><div id="stAds" class="stat-val">0</div><div class="stat-lbl">Ads</div></div>
+          <div class="stat-box"><div id="stPop" class="stat-val">0</div><div class="stat-lbl">Popups</div></div>
+          <div class="stat-box"><div id="stRed" class="stat-val">0</div><div class="stat-lbl">Redirects</div></div>
+          <div class="stat-box"><div id="stOvl" class="stat-val">0</div><div class="stat-lbl">Overlays</div></div>
+        </div>
+        <div id="lastBlockedWrap" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
+          <div style="font-size:12px;color:var(--muted);margin-bottom:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" id="lastBlockedText"></div>
+          <button class="btn compact" style="width:100%" onclick="allowLastRedirect()">Open Last Blocked Redirect Anyway</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">D-Pad Navigation</div>
+        <div class="dpad">
+          <div></div>
+          <button class="btn" onclick="haptic();sendCmd({type:'key',key:'up'})">▲</button>
+          <div></div>
+          <button class="btn" onclick="haptic();sendCmd({type:'key',key:'left'})">◀</button>
+          <button class="btn primary" onclick="haptic();sendCmd({type:'key',key:'enter'})">OK</button>
+          <button class="btn" onclick="haptic();sendCmd({type:'key',key:'right'})">▶</button>
+          <button class="btn compact" onclick="haptic();sendCmd({type:'back'})">Back</button>
+          <button class="btn" onclick="haptic();sendCmd({type:'key',key:'down'})">▼</button>
+          <button class="btn compact" onclick="haptic();sendCmd({type:'home'})">Home</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-title">Switch TV App</div>
+        <div id="appsGrid" class="apps-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom Tabs -->
+  <div class="tabbar">
+    <button id="tab-remote" class="tab-btn active" onclick="switchTab('remote')">
+      <svg viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="3"/><circle cx="12" cy="10" r="2"/><line x1="9" y1="16" x2="15" y2="16"/></svg>
+      Remote
+    </button>
+    <button id="tab-sites" class="tab-btn" onclick="switchTab('sites')">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+      Sites
+    </button>
+    <button id="tab-tv" class="tab-btn" onclick="switchTab('tv')">
+      <svg viewBox="0 0 24 24"><path d="M12 3l7 4v5c0 5-3.5 8-7 9-3.5-1-7-4-7-9V7l7-4z"/></svg>
+      TV &amp; Shield
+    </button>
+  </div>
+</div>
+
+<div id="toast" class="toast">
+  <div id="toastMsg" class="toast-msg"></div>
+  <button id="toastBtn" class="toast-action" style="display:none"></button>
+</div>
+
+<script>
+  let ws = null;
+  let state = {
+    isOnHome: true,
+    url: '',
+    title: 'CouchWeb',
+    shieldEnabled: true,
+    redirectGuardEnabled: true,
+    desktopMode: true,
+    turboMode: true,
+    cursorSpeed: 1.0,
+    nativeActive: false,
+    detectedStream: false,
+    videoActive: false,
+    videoPlaying: false,
+    videoPosMs: 0,
+    videoDurMs: 0,
+    bookmarks: [],
+    history: [],
+    apps: []
+  };
+  let reconnectTimer = null;
+  let toastTimer = null;
+  let isScrubbing = false;
+
+  function haptic() {
+    try { navigator.vibrate && navigator.vibrate(10); } catch (_) {}
+  }
+
+  function connectWs() {
+    clearTimeout(reconnectTimer);
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(proto + '//' + location.host + '/ws');
+    ws.onopen = () => document.getElementById('connDot').classList.add('live');
+    ws.onclose = () => {
+      document.getElementById('connDot').classList.remove('live');
+      ws = null;
+      reconnectTimer = setTimeout(connectWs, 1000);
+    };
+    ws.onerror = () => { try { ws.close(); } catch (_) {} };
+    ws.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'state') {
+          state = msg;
+          renderState();
+        } else if (msg.type === 'event') {
+          if (msg.event === 'blocked_redirect') {
+            let host = msg.detail;
+            try { host = new URL(msg.detail).hostname; } catch (_) {}
+            showToast('Blocked redirect to ' + host, 'Open', () => {
+              sendCmd({ type: 'navigate', url: msg.detail });
+            });
+          } else if (msg.event === 'toast') {
+            showToast(msg.detail);
+          }
+        }
+      } catch (_) {}
+    };
+  }
+
+  function sendFast(raw) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(raw);
+    } else {
+      connectWs();
+    }
+  }
+
+  function sendCmd(obj) {
+    const payload = JSON.stringify(obj);
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(payload);
+    } else {
+      fetch('/api/cmd', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload
+      }).catch(() => {});
+      connectWs();
+    }
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      connectWs();
+      fetch('/api/state').then(r => r.json()).then(s => { state = s; renderState(); }).catch(() => {});
+    }
+  });
+  window.addEventListener('pageshow', connectWs);
+
+  function fmtTime(ms) {
+    const s = Math.max(0, Math.floor((ms || 0) / 1000));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    const pad = n => (n < 10 ? '0' + n : '' + n);
+    return h > 0 ? (h + ':' + pad(m) + ':' + pad(sec)) : (pad(m) + ':' + pad(sec));
+  }
+
+  function renderState() {
+    document.getElementById('pageTitle').textContent =
+      state.isOnHome ? 'CouchWeb · Home' : (state.title || state.url || 'CouchWeb');
+
+    const pinBtn = document.getElementById('pinBtn');
+    pinBtn.style.display = (!state.isOnHome && state.url && state.url.startsWith('http')) ? 'inline-flex' : 'none';
+
+    const urlInput = document.getElementById('urlInput');
+    if (document.activeElement !== urlInput) {
+      urlInput.value = state.isOnHome ? '' : (state.url || '');
+    }
+
+    const fill = document.getElementById('progressFill');
+    const prog = state.progress || 100;
+    fill.style.width = prog < 100 ? prog + '%' : '0%';
+    fill.style.opacity = prog < 100 ? '1' : '0';
+
+    const pill = document.getElementById('shieldPill');
+    pill.className = 'pill-btn ' + (state.shieldEnabled ? 'shield-on' : 'shield-off');
+    document.getElementById('shieldCount').textContent = state.blockedTotal || 0;
+
+    // Native Hardware Player Banner
+    const nb = document.getElementById('nativeBanner');
+    const nbText = document.getElementById('nativeBannerText');
+    const nbBtn = document.getElementById('nativeBannerBtn');
+    if (state.nativeActive) {
+      nb.classList.add('show');
+      nbText.textContent = 'Hardware 60fps Player Active';
+      nbBtn.textContent = 'Back to Site';
+      nbBtn.classList.add('active');
+    } else if (state.detectedStream && !state.isOnHome) {
+      nb.classList.add('show');
+      nbText.textContent = 'Video stream detected — 60fps Hardware Player';
+      nbBtn.textContent = 'Play Smooth';
+      nbBtn.classList.remove('active');
+    } else {
+      nb.classList.remove('show');
+    }
+
+    // Live Video Scrubber
+    const scrubWrap = document.getElementById('scrubberWrap');
+    if (state.videoActive && state.videoDurMs > 0) {
+      scrubWrap.classList.add('show');
+      if (!isScrubbing) {
+        const range = document.getElementById('scrubRange');
+        range.max = state.videoDurMs;
+        range.value = state.videoPosMs || 0;
+        document.getElementById('scrubCur').textContent = fmtTime(state.videoPosMs);
+        document.getElementById('scrubDur').textContent = fmtTime(state.videoDurMs);
+      }
+      document.getElementById('playBtn').textContent = state.videoPlaying ? 'Pause' : 'Play';
+    } else {
+      scrubWrap.classList.remove('show');
+      document.getElementById('playBtn').textContent = 'Play / Pause';
+    }
+
+    document.getElementById('fsBtn').classList.toggle('active-toggle', !!state.fullscreen);
+    const muteBtn = document.getElementById('muteBtn');
+    if (state.muted) {
+      muteBtn.textContent = 'Muted';
+      muteBtn.classList.add('active-toggle');
+    } else {
+      muteBtn.textContent = typeof state.volume === 'number' ? ('Mute (' + state.volume + ')') : 'Mute';
+      muteBtn.classList.remove('active-toggle');
+    }
+
+    document.getElementById('swTurbo').classList.toggle('on', state.turboMode !== false);
+    document.getElementById('swDesktop').classList.toggle('on', !!state.desktopMode);
+    document.getElementById('swShield').classList.toggle('on', !!state.shieldEnabled);
+    document.getElementById('swRedirect').classList.toggle('on', !!state.redirectGuardEnabled);
+
+    const spSlider = document.getElementById('speedSlider');
+    if (document.activeElement !== spSlider && typeof state.cursorSpeed === 'number') {
+      spSlider.value = state.cursorSpeed.toFixed(1);
+      document.getElementById('speedVal').textContent = state.cursorSpeed.toFixed(1) + 'x';
+    }
+
+    document.getElementById('stAds').textContent = state.blockedAds || 0;
+    document.getElementById('stPop').textContent = state.blockedPopups || 0;
+    document.getElementById('stRed').textContent = state.blockedRedirects || 0;
+    document.getElementById('stOvl').textContent = state.blockedOverlays || 0;
+
+    const lbWrap = document.getElementById('lastBlockedWrap');
+    if (state.lastBlockedRedirect) {
+      lbWrap.style.display = 'block';
+      document.getElementById('lastBlockedText').textContent = 'Last blocked: ' + state.lastBlockedRedirect;
+    } else {
+      lbWrap.style.display = 'none';
+    }
+
+    renderBookmarks();
+    renderHistory();
+    renderApps();
+  }
+
+  function esc(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function renderBookmarks() {
+    const el = document.getElementById('bookmarksList');
+    const list = state.bookmarks || [];
+    if (!list.length) {
+      el.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px 2px">No saved sites yet. Add any URL above!</div>';
+      return;
+    }
+    el.innerHTML = list.map(b => {
+      const letter = (b.name || 'W').trim().charAt(0).toUpperCase();
+      return `<div class="site-item">
+        <div class="site-main" onclick="openSite(${JSON.stringify(b.url).replace(/"/g, '&quot;')})">
+          <div class="site-badge">${esc(letter)}</div>
+          <div class="site-meta">
+            <div class="site-name">${esc(b.name)}</div>
+            <div class="site-url">${esc(b.url)}</div>
+          </div>
+        </div>
+        <button class="icon-action" title="Delete" onclick="deleteSite(${JSON.stringify(b.id || b.url).replace(/"/g, '&quot;')})">✕</button>
+      </div>`;
+    }).join('');
+  }
+
+  function renderHistory() {
+    const el = document.getElementById('historyList');
+    const list = state.history || [];
+    if (!list.length) {
+      el.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:8px 2px">Sites you open on the TV will show up here.</div>';
+      return;
+    }
+    el.innerHTML = list.map(h => {
+      const letter = (h.title || 'W').trim().charAt(0).toUpperCase();
+      return `<div class="site-item">
+        <div class="site-main" onclick="openSite(${JSON.stringify(h.url).replace(/"/g, '&quot;')})">
+          <div class="site-badge" style="background:var(--surface-2);color:var(--muted)">${esc(letter)}</div>
+          <div class="site-meta">
+            <div class="site-name">${esc(h.title)}</div>
+            <div class="site-url">${esc(h.url)}</div>
+          </div>
+        </div>
+        <button class="icon-action" title="Pin" onclick="pinHistory(${JSON.stringify(h.title).replace(/"/g, '&quot;')}, ${JSON.stringify(h.url).replace(/"/g, '&quot;')})">+</button>
+      </div>`;
+    }).join('');
+  }
+
+  function renderApps() {
+    const el = document.getElementById('appsGrid');
+    const list = state.apps || [];
+    el.innerHTML = list.map(a =>
+      `<button class="btn compact" onclick="launchApp(${JSON.stringify(a.package).replace(/"/g, '&quot;')})">${esc(a.name)}</button>`
+    ).join('');
+  }
+
+  function switchTab(name) {
+    ['remote', 'sites', 'tv'].forEach(t => {
+      document.getElementById('panel-' + t).classList.toggle('active', t === name);
+      document.getElementById('tab-' + t).classList.toggle('active', t === name);
+    });
+  }
+
+  function toggleExpandPad(e) {
+    e.stopPropagation();
+    const root = document.getElementById('appRoot');
+    const expanded = root.classList.toggle('pad-expanded');
+    document.getElementById('expandPadBtn').textContent = expanded ? 'Compact' : 'Expand';
+  }
+
+  function toggleNativePlayer() {
+    haptic();
+    if (state.nativeActive) sendCmd({ type: 'native_close' });
+    else sendCmd({ type: 'native_play' });
+  }
+
+  function quickSiteSearch() {
+    sendCmd({ type: 'focus_search' });
+    const bar = document.getElementById('kbdBar');
+    bar.classList.add('open');
+    document.getElementById('kbdToggleBtn').classList.add('active-toggle');
+    setTimeout(() => document.getElementById('kbdInput').focus(), 40);
+  }
+
+  function submitUrl(e) {
+    e.preventDefault();
+    const input = document.getElementById('urlInput');
+    const val = input.value.trim();
+    if (!val) return;
+    input.blur();
+    sendCmd({ type: 'navigate', url: val });
+    switchTab('remote');
+  }
+
+  function openSite(url) {
+    sendCmd({ type: 'navigate', url });
+    switchTab('remote');
+  }
+
+  function addSite(e) {
+    e.preventDefault();
+    const nameEl = document.getElementById('siteName');
+    const urlEl = document.getElementById('siteUrl');
+    const url = urlEl.value.trim();
+    if (!url) return;
+    sendCmd({ type: 'bookmark_add', name: nameEl.value.trim(), url });
+    nameEl.value = '';
+    urlEl.value = '';
+    urlEl.blur();
+    showToast('Website saved to TV');
+  }
+
+  function deleteSite(id) { sendCmd({ type: 'bookmark_delete', id }); }
+  function pinCurrent() { sendCmd({ type: 'bookmark_pin_current' }); showToast('Pinned current site'); }
+  function pinHistory(name, url) { sendCmd({ type: 'bookmark_add', name, url }); showToast('Added to Saved Websites'); }
+  function launchApp(pkg) { sendCmd({ type: 'launch_app', package: pkg }); showToast('Launching app on TV'); }
+
+  function toggleShield() { sendCmd({ type: 'shield', enabled: !state.shieldEnabled }); }
+  function toggleRedirectGuard() { sendCmd({ type: 'shield', redirectGuard: !state.redirectGuardEnabled }); }
+  function allowLastRedirect() { sendCmd({ type: 'shield', allowLastRedirect: true }); switchTab('remote'); }
+  function toggleDesktop() { sendCmd({ type: 'ua', mode: state.desktopMode ? 'mobile' : 'desktop' }); }
+  function toggleTurbo() { sendCmd({ type: 'turbo', enabled: state.turboMode === false }); }
+  function onSpeedChange(v) {
+    const f = parseFloat(v) || 1.0;
+    document.getElementById('speedVal').textContent = f.toFixed(1) + 'x';
+    sendCmd({ type: 'cursor_speed', value: f });
+  }
+
+  function toggleKeyboard() {
+    const bar = document.getElementById('kbdBar');
+    const open = !bar.classList.contains('open');
+    bar.classList.toggle('open', open);
+    document.getElementById('kbdToggleBtn').classList.toggle('active-toggle', open);
+    if (open) setTimeout(() => document.getElementById('kbdInput').focus(), 40);
+    else document.getElementById('kbdInput').blur();
+  }
+
+  function submitKeyboard(e) {
+    e.preventDefault();
+    const input = document.getElementById('kbdInput');
+    const text = input.value;
+    if (!text) { sendCmd({ type: 'key', key: 'enter' }); return; }
+    sendCmd({ type: 'type_text', text, submit: true });
+    input.value = '';
+    input.blur();
+    document.getElementById('kbdBar').classList.remove('open');
+    document.getElementById('kbdToggleBtn').classList.remove('active-toggle');
+  }
+
+  function showToast(msg, actionLabel, onAction) {
+    clearTimeout(toastTimer);
+    const toast = document.getElementById('toast');
+    document.getElementById('toastMsg').textContent = msg;
+    const btn = document.getElementById('toastBtn');
+    if (actionLabel && onAction) {
+      btn.textContent = actionLabel;
+      btn.style.display = 'inline-block';
+      btn.onclick = () => { toast.classList.remove('show'); onAction(); };
+    } else {
+      btn.style.display = 'none';
+    }
+    toast.classList.add('show');
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 5500);
+  }
+
+  // Live Scrubber drag handling
+  (function initScrubber() {
+    const range = document.getElementById('scrubRange');
+    range.addEventListener('pointerdown', () => { isScrubbing = true; });
+    range.addEventListener('touchstart', () => { isScrubbing = true; }, { passive: true });
+    range.addEventListener('input', () => {
+      document.getElementById('scrubCur').textContent = fmtTime(Number(range.value));
+    });
+    const finish = () => {
+      if (!isScrubbing) return;
+      isScrubbing = false;
+      sendCmd({ type: 'video', action: 'seek_to', arg: Math.round(Number(range.value)) });
+    };
+    range.addEventListener('change', finish);
+    range.addEventListener('pointerup', finish);
+    range.addEventListener('touchend', finish);
+  })();
+
+  // 60fps Fast-Path Trackpad with macOS/iOS velocity acceleration + inertial momentum scrolling
+  (function initTrackpad() {
+    const pad = document.getElementById('trackpad');
+    const rail = document.getElementById('scrollRail');
+    const hint = document.getElementById('padHint');
+
+    let lastX = 0, lastY = 0, lastT = 0;
+    let startX = 0, startY = 0, startT = 0;
+    let movedDist = 0;
+    let isTwoFinger = false;
+    let pendingDx = 0, pendingDy = 0, pendingScrollY = 0;
+    let inertiaVy = 0;
+    let rafActive = false;
+
+    function tick() {
+      let keepGoing = false;
+      if (pendingDx !== 0 || pendingDy !== 0) {
+        sendFast('m:' + pendingDx.toFixed(1) + ',' + pendingDy.toFixed(1));
+        pendingDx = 0;
+        pendingDy = 0;
+      }
+      if (pendingScrollY !== 0) {
+        sendFast('s:0,' + Math.round(pendingScrollY));
+        pendingScrollY = 0;
+      } else if (Math.abs(inertiaVy) > 0.8) {
+        sendFast('s:0,' + Math.round(inertiaVy));
+        inertiaVy *= 0.90;
+        keepGoing = true;
+      } else {
+        inertiaVy = 0;
+      }
+      if (keepGoing) {
+        requestAnimationFrame(tick);
+      } else {
+        rafActive = false;
+      }
+    }
+
+    function ensureTick() {
+      if (!rafActive) {
+        rafActive = true;
+        requestAnimationFrame(tick);
+      }
+    }
+
+    pad.addEventListener('touchstart', (e) => {
+      if (e.target && e.target.id === 'expandPadBtn') return;
+      e.preventDefault();
+      inertiaVy = 0; // Instantly interrupt scroll coast
+      hint.classList.add('hidden');
+      const now = performance.now();
+      if (e.touches.length >= 2) {
+        isTwoFinger = true;
+        lastY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        lastT = now;
+      } else {
+        isTwoFinger = false;
+        const t = e.touches[0];
+        lastX = startX = t.clientX;
+        lastY = startY = t.clientY;
+        startT = lastT = now;
+        movedDist = 0;
+      }
+    }, { passive: false });
+
+    pad.addEventListener('touchmove', (e) => {
+      if (e.target && e.target.id === 'expandPadBtn') return;
+      e.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(4, now - lastT);
+      lastT = now;
+
+      if (isTwoFinger && e.touches.length >= 2) {
+        const cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const dy = (lastY - cy) * 2.2;
+        lastY = cy;
+        pendingScrollY += dy;
+        inertiaVy = dy * (16 / dt) * 0.85;
+        ensureTick();
+        return;
+      }
+
+      if (!isTwoFinger && e.touches.length === 1) {
+        const t = e.touches[0];
+        const rawDx = t.clientX - lastX;
+        const rawDy = t.clientY - lastY;
+        lastX = t.clientX;
+        lastY = t.clientY;
+        const step = Math.hypot(rawDx, rawDy);
+        movedDist += step;
+        // Velocity-based macOS/iOS pointer acceleration curve (px/ms)
+        const vel = step / dt;
+        const gain = vel < 0.18 ? 1.35 : (vel < 0.55 ? 2.15 : (vel < 1.1 ? 3.1 : 4.0));
+        pendingDx += rawDx * gain;
+        pendingDy += rawDy * gain;
+        ensureTick();
+      }
+    }, { passive: false });
+
+    pad.addEventListener('touchend', (e) => {
+      if (e.target && e.target.id === 'expandPadBtn') return;
+      e.preventDefault();
+      if (!isTwoFinger && e.touches.length === 0) {
+        const dt = performance.now() - startT;
+        if (movedDist < 11 && dt < 280) {
+          haptic();
+          sendFast('c');
+          const rect = pad.getBoundingClientRect();
+          const flash = document.createElement('div');
+          flash.className = 'tap-flash';
+          flash.style.left = (startX - rect.left) + 'px';
+          flash.style.top = (startY - rect.top) + 'px';
+          pad.appendChild(flash);
+          setTimeout(() => flash.remove(), 280);
+        }
+      }
+      if (isTwoFinger && Math.abs(inertiaVy) > 2) {
+        ensureTick();
+      }
+      if (e.touches.length === 0) isTwoFinger = false;
+    }, { passive: false });
+
+    // Dedicated right-edge 1-thumb scroll rail with inertial momentum
+    let railY = 0, railT = 0;
+    rail.addEventListener('touchstart', (e) => {
+      e.preventDefault();
+      inertiaVy = 0;
+      railY = e.touches[0].clientY;
+      railT = performance.now();
+    }, { passive: false });
+    rail.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      const now = performance.now();
+      const dt = Math.max(4, now - railT);
+      railT = now;
+      const y = e.touches[0].clientY;
+      const dy = (railY - y) * 2.8;
+      railY = y;
+      pendingScrollY += dy;
+      inertiaVy = dy * (16 / dt) * 0.9;
+      ensureTick();
+    }, { passive: false });
+    rail.addEventListener('touchend', (e) => {
+      e.preventDefault();
+      if (Math.abs(inertiaVy) > 2) ensureTick();
+    }, { passive: false });
+  })();
+
+  connectWs();
+</script>
+</body>
+</html>

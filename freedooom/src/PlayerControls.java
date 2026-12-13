@@ -26,20 +26,34 @@ final class PlayerControls extends FrameLayout {
     private final TextView clock, hint;
     private final SeekBar bar;
     private final String[] names;
-    private final String[] keys={"audio","subs","quality","speed","fit"};
+    private final String[] keys={"audio","subs","quality","speed","fit","sources"};
     private final TextView[] tabs;
-    private final Runnable hide=()->setVisibility(GONE);
+    private final GradientDrawable focusedTabBg;
+    private final GradientDrawable restingTabBg;
     private JSONObject state=new JSONObject();
     private AlertDialog dialog;
     private int tab=-1, target=-1;
     private boolean introduced;
+    private final Runnable hide=this::hidePanel;
     private long lastStep;
+
+    private void hidePanel(){
+        panel.animate().alpha(0f).translationY(dp(18)).setDuration(160).withEndAction(()->{
+            if(target<0 && tab<0)setVisibility(GONE);
+        }).start();
+    }
 
     PlayerControls(Activity a, String site, Consumer<String> control){
         super(a);
         activity=a;host=site;send=control;
-        names=new String[]{"Audio","Subtitles","Quality","Speed","Screen"};
+        names=new String[]{"Audio","Subtitles","Quality","Speed","Screen","Sources"};
         tabs=new TextView[names.length];
+        focusedTabBg=new GradientDrawable();
+        focusedTabBg.setColor(MINT);
+        focusedTabBg.setCornerRadius(dp(99));
+        restingTabBg=new GradientDrawable();
+        restingTabBg.setColor(0x00000000);
+        restingTabBg.setCornerRadius(dp(99));
         panel=new LinearLayout(a);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(44),dp(40),dp(44),dp(26));
@@ -90,10 +104,21 @@ final class PlayerControls extends FrameLayout {
         }else if(active())render();
     }
     private void showPanel(){
+        boolean wasHidden=getVisibility()!=VISIBLE;
         setVisibility(VISIBLE);
+        panel.animate().cancel();
+        if(wasHidden){
+            panel.setAlpha(0f);
+            panel.setTranslationY(dp(18));
+        }
+        panel.animate().alpha(1f).translationY(0f).setDuration(140).start();
         removeCallbacks(hide);
         if(target<0 && tab<0)postDelayed(hide,5000);
         render();
+    }
+    private int visibleTabCount(){
+        JSONArray src=state.optJSONArray("sources");
+        return (src!=null && src.length()>0)?tabs.length:tabs.length-1;
     }
     private void render(){
         int duration=Math.max(0,state.optInt("duration"));
@@ -102,8 +127,11 @@ final class PlayerControls extends FrameLayout {
         int height=state.optInt("height");
         clock.setText(time(position)+"  /  "+time(duration)+"      "+host+
             (height>0?"   "+height+"p":"")+(state.optBoolean("ended")?"   Finished":state.optBoolean("paused")?"   Paused":""));
+        int count=visibleTabCount();
+        if(tab>=count)tab=count-1;
         for(int i=0;i<tabs.length;i++){
-            tabs[i].setBackgroundColor(i==tab?MINT:0x00000000);
+            tabs[i].setVisibility(i<count?VISIBLE:GONE);
+            tabs[i].setBackground(i==tab?focusedTabBg:restingTabBg);
             tabs[i].setTextColor(i==tab?0xff091411:0xffffffff);
             tabs[i].setSelected(i==tab);
         }
@@ -115,6 +143,20 @@ final class PlayerControls extends FrameLayout {
     void ended(){target=tab=-1;showPanel();removeCallbacks(hide);}
     boolean key(KeyEvent e){
         int code=e.getKeyCode();
+        // Direct Sony TV remote shortcuts for Audio, Subtitles, Quality, and Info/Menu
+        if(code==KeyEvent.KEYCODE_CAPTIONS || code==KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK
+                || code==KeyEvent.KEYCODE_PROG_YELLOW || code==KeyEvent.KEYCODE_PROG_GREEN
+                || code==KeyEvent.KEYCODE_INFO || code==KeyEvent.KEYCODE_MENU || code==KeyEvent.KEYCODE_PROG_RED){
+            if(e.getAction()==KeyEvent.ACTION_DOWN && e.getRepeatCount()==0){
+                if(code==KeyEvent.KEYCODE_INFO || code==KeyEvent.KEYCODE_MENU || code==KeyEvent.KEYCODE_PROG_RED){
+                    tab=Math.max(0,tab);showPanel();
+                }else{
+                    tab=code==KeyEvent.KEYCODE_CAPTIONS?1:code==KeyEvent.KEYCODE_PROG_GREEN?2:0;
+                    showPanel();openChoices();
+                }
+            }
+            return true;
+        }
         boolean ok=code==KeyEvent.KEYCODE_DPAD_CENTER||code==KeyEvent.KEYCODE_ENTER;
         if(!ok && (code<KeyEvent.KEYCODE_DPAD_UP || code>KeyEvent.KEYCODE_DPAD_RIGHT))return false;
         if(ok && tab<0 && target<0){
@@ -132,7 +174,7 @@ final class PlayerControls extends FrameLayout {
             if(target>=0)return true;
             tab=dy>0?Math.max(0,tab):-1;
         }else if(tab>=0){
-            tab=Math.max(0,Math.min(tabs.length-1,tab+dx));
+            tab=Math.max(0,Math.min(visibleTabCount()-1,tab+dx));
         }else{
             int duration=state.optInt("duration");
             if(duration<=0){showPanel();hint.setText("Timeline unavailable on this source");return true;}
@@ -164,10 +206,12 @@ final class PlayerControls extends FrameLayout {
     boolean back(){
         if(target<0 && tab<0)return false;
         tab=-1;target=-1;
+        panel.animate().cancel();
         removeCallbacks(hide);setVisibility(GONE);
         return true;
     }
     void dispose(){
+        panel.animate().cancel();
         removeCallbacks(hide);
         if(dialog!=null)dialog.dismiss();
     }

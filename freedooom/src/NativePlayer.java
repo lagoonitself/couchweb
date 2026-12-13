@@ -1,5 +1,6 @@
 package com.freedooom.tv;
 
+import android.net.Uri;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.SurfaceView;
@@ -10,6 +11,7 @@ import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
@@ -18,12 +20,16 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -32,6 +38,8 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     private static final String TAG="FreedooomNative";
     private static final float[] SPEEDS={0.75f,1f,1.25f,1.5f,2f};
     private final String id;
+    private final String preferredLanguage;
+    private boolean appliedPreferredLang;
     private int fit, speed=1;
     private long lastSaved=-1;
     private boolean rendered;
@@ -53,9 +61,16 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     };
 
     NativePlayer(MainActivity activity, PlayerControls controls, JSONObject movie,long resume){
+        this(activity,controls,movie,resume,Collections.emptyMap(),null,Collections.emptyList());
+    }
+
+    NativePlayer(MainActivity activity, PlayerControls controls, JSONObject movie,long resume,
+                 Map<String,String> headers,String preferredLanguage,
+                 List<StreamSniffer.SubtitleTrack> externalSubs){
         super(activity);
         this.activity=activity;
         this.controls=controls;
+        this.preferredLanguage=preferredLanguage;
         id=movie.optString("id");
         try{
             state.put("speed",new JSONArray().put("0.75x").put("1x").put("1.25x").put("1.5x").put("2x"));
@@ -76,19 +91,58 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         loading=new ProgressBar(activity);
         loading.setContentDescription("Loading "+movie.optString("name"));
         addView(loading,new LayoutParams(-2,-2,Gravity.CENTER));
-        engine=new ExoPlayer.Builder(activity).build();
+        DefaultHttpDataSource.Factory http=new DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10000)
+            .setReadTimeoutMs(15000);
+        if(headers!=null && !headers.isEmpty()){
+            String ua=headers.get("User-Agent");
+            if(ua!=null && !ua.isEmpty())http.setUserAgent(ua);
+            http.setDefaultRequestProperties(headers);
+        }
+        engine=new ExoPlayer.Builder(activity)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(new StripPrefixDataSource.Factory(http)))
+            .build();
         engine.addAnalyticsListener(new AnalyticsListener(){
             @Override public void onAudioInputFormatChanged(EventTime time,Format format,DecoderReuseEvaluation reuse){
                 Log.i(TAG,"Audio input "+format.language+" "+format.sampleMimeType);
             }
         });
         engine.setAudioAttributes(AudioAttributes.DEFAULT,true);
-        engine.setTrackSelectionParameters(engine.getTrackSelectionParameters().buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true).build());
+        TrackSelectionParameters.Builder params=engine.getTrackSelectionParameters().buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT,true);
+        String iso=StreamSniffer.isoCode(preferredLanguage);
+        if(iso!=null)params.setPreferredAudioLanguage(iso);
+        engine.setTrackSelectionParameters(params.build());
         engine.setVideoSurfaceView(video);
         engine.addListener(this);
-        engine.setMediaItem(new MediaItem.Builder().setMediaId(id)
-            .setUri(movie.optString("stream")).build(),resume);
+        MediaItem.Builder itemBuilder=new MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(movie.optString("stream"));
+        if(movie.optBoolean("hls",false))itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
+        if(externalSubs!=null && !externalSubs.isEmpty()){
+            List<MediaItem.SubtitleConfiguration> configs=new ArrayList<>();
+            for(StreamSniffer.SubtitleTrack sub:externalSubs){
+                configs.add(new MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+                    .setMimeType(sub.mimeType)
+                    .setLanguage(sub.language)
+                    .setLabel(sub.label)
+                    .build());
+            }
+            itemBuilder.setSubtitleConfigurations(configs);
+        }
+        engine.setMediaItem(itemBuilder.build(),resume);
+    }
+
+    void setSources(JSONArray labels,int activeIndex){
+        try{
+            state.put("sources",labels).put("sourcesIndex",activeIndex);
+            refresh();
+        }catch(JSONException ignored){}
+    }
+
+    long currentPositionMs(){
+        return Math.max(0L,engine.getCurrentPosition());
     }
 
     void start(){
@@ -196,9 +250,39 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             addTracks(tracks,C.TRACK_TYPE_AUDIO,"audio");
             addTracks(tracks,C.TRACK_TYPE_TEXT,"subs");
             addTracks(tracks,C.TRACK_TYPE_VIDEO,"quality");
+            if(!appliedPreferredLang && preferredLanguage!=null && !preferredLanguage.isEmpty()
+                    && !"Original".equalsIgnoreCase(preferredLanguage)){
+                int audioIdx=findTrackIndex(C.TRACK_TYPE_AUDIO,preferredLanguage);
+                if(audioIdx>=0){
+                    appliedPreferredLang=true;
+                    select(C.TRACK_TYPE_AUDIO,audioIdx);
+                    return;
+                }
+                int subIdx=findTrackIndex(C.TRACK_TYPE_TEXT,preferredLanguage);
+                if(subIdx<0)subIdx=findTrackIndex(C.TRACK_TYPE_TEXT,"English");
+                if(subIdx>=0){
+                    appliedPreferredLang=true;
+                    select(C.TRACK_TYPE_TEXT,subIdx);
+                    return;
+                }
+            }
             Log.i(TAG,"Tracks "+state);
             refresh();
         }catch(JSONException e){throw new IllegalStateException(e);}
+    }
+    private int findTrackIndex(int type,String language){
+        int idx=0;
+        for(Choice choice:choices){
+            if(choice.group.getType()!=type)continue;
+            Format f=choice.format();
+            if(StreamSniffer.matchesLanguage(choice.label,language)
+                    || StreamSniffer.matchesLanguage(f.language,language)
+                    || StreamSniffer.matchesLanguage(f.label,language)){
+                return idx;
+            }
+            idx++;
+        }
+        return -1;
     }
     private void select(int type,int index){
         TrackSelectionParameters.Builder builder=engine.getTrackSelectionParameters().buildUpon()
@@ -230,6 +314,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             case "quality":select(C.TRACK_TYPE_VIDEO,index-1);break;
             case "speed":speed=index;engine.setPlaybackSpeed(SPEEDS[index]);break;
             case "fit":fit=index;onVideoSizeChanged(engine.getVideoSize());break;
+            case "sources":activity.selectSource(index);return;
         }
         refresh();
         Log.i(TAG,command+" position="+engine.getCurrentPosition());

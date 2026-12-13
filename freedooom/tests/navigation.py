@@ -59,9 +59,9 @@ with sync_playwright() as pw:
         page.locator('header button',has_text='My list').click()
         assert page.locator('.poster').count()==1
         keys('Enter','Enter')
-        assert page.evaluate('visits.length===1 && visits[0][0]==="Catflix" && visits[0][2]==="Vikram"')
+        assert page.evaluate('visits.length===1 && visits[0][0]==="Auto" && visits[0][2]==="Vikram"')
         page.evaluate('restoreSource()')
-        assert focus()=='Play on Catflix'
+        assert 'Play Best' in focus()
         page.evaluate('goBack()')
         page.locator('header button',has_text='Search').click()
         page.locator('input').fill('Matrix')
@@ -89,10 +89,10 @@ with sync_playwright() as pw:
         else:
             page.evaluate('goBack()')
         page.locator('.hero .play').click()
-        assert page.evaluate('visits[1]')==['Catflix',579974,'RRR']
+        assert page.evaluate('visits[1]')==['Auto',579974,'RRR']
         page.evaluate('restoreSource(true)')
-        assert focus()=='Catflix' and 'could not load' in page.locator('aside small').inner_text()
-        keys('ArrowRight','Enter')
+        assert focus()=='Auto' and 'could not load' in page.locator('aside small').inner_text()
+        keys('ArrowRight','ArrowRight','ArrowRight','Enter')
         assert page.evaluate('visits[2]')==['7Movies',579974,'RRR']
         page.evaluate('restoreSource();goBack()')
         page.reload()

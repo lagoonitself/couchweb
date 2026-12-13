@@ -26,7 +26,10 @@ with sync_playwright() as pw:
     """))
     page.add_init_script(path=script)
     page.goto('https://catflix.mov/media/tmdb-movie-603-the-matrix')
+    # Down highlights Settings button on the player bar; Enter opens it
     page.keyboard.press('ArrowDown')
+    page.wait_for_function("document.activeElement.getAttribute('aria-label')==='Settings'", timeout=2000)
+    page.keyboard.press('Enter')
     page.locator('#menu').wait_for(timeout=2000)
     page.wait_for_function("document.activeElement.textContent==='Quality 720p'", timeout=2000)
     page.keyboard.press('ArrowDown')
@@ -37,7 +40,8 @@ with sync_playwright() as pw:
     page.keyboard.press('Enter')
     assert page.get_by_text('French enabled').is_visible()
     page.reload()
-    page.keyboard.press('ArrowUp')
+    # Direct Captions shortcut opens Subtitles immediately
+    assert page.evaluate("freedooomRemote('Subtitles')")
     page.locator('#languages').wait_for(timeout=2000)
     # Catflix unmounts its toolbar and uses plain divs for the mobile sheets.
     page.evaluate("""() => {
@@ -53,6 +57,8 @@ with sync_playwright() as pw:
       gear.onclick=()=>document.querySelector('section').hidden=false
       document.body.append(gear)
     }""")
+    page.wait_for_function("document.activeElement.tagName==='BUTTON'",timeout=2000)
+    page.keyboard.press('Enter')
     page.wait_for_function("document.activeElement.textContent==='HQ Quality 1080p'",timeout=2000)
     assert page.evaluate("freedooomRemote('Close')")
     assert page.locator('section').is_hidden()
@@ -68,12 +74,12 @@ with sync_playwright() as pw:
           <button onclick="sheet.hidden=true;player.removeAttribute('role')">Close</button>
         </section></div>`
     }""")
-    page.keyboard.press('ArrowUp')
+    assert page.evaluate("freedooomRemote('Subtitles')")
     page.wait_for_function("document.activeElement.textContent==='Off'",timeout=1800)
     page.keyboard.press('ArrowDown')
     assert page.evaluate("document.activeElement.textContent")=='English'
     assert page.evaluate("freedooomRemote('Close')")
-    # Two separate toolbars, no color keys: Up for tracks, Down for quality.
+    # Two separate player buttons: highlight with Down, move horizontally with Left/Right, click with Enter.
     page.evaluate("""() => {
       document.body.innerHTML=`<div class="player"><video></video>
         <button id="lbQuality" onclick="quality.hidden=!quality.hidden">Quality Auto</button>
@@ -90,13 +96,17 @@ with sync_playwright() as pw:
         </div></div>`
     }""")
     page.keyboard.press('ArrowDown')
+    page.wait_for_function("document.activeElement.id==='lbQuality'",timeout=1800)
+    page.keyboard.press('Enter')
     page.wait_for_function("document.activeElement.textContent==='Auto'",timeout=1800)
     page.keyboard.press('ArrowDown')
     assert page.evaluate("document.activeElement.textContent")=='1080p'
     assert page.evaluate("freedooomRemote('Close')")
-    page.keyboard.press('ArrowUp')
-    page.wait_for_function("document.activeElement.textContent==='Off'",timeout=1800)
-    page.keyboard.press('ArrowLeft')
+    page.keyboard.press('ArrowDown')
+    page.keyboard.press('ArrowRight')
+    page.wait_for_function("document.activeElement.id==='lbSubs'",timeout=1800)
+    page.keyboard.press('Enter')
+    page.wait_for_function("document.activeElement.textContent==='Original'",timeout=1800)
     page.keyboard.press('ArrowDown')
     assert page.evaluate("document.activeElement.textContent")=='Hindi'
     page.keyboard.press('ArrowRight')
@@ -114,6 +124,7 @@ with sync_playwright() as pw:
         </div></div>`
     }""")
     page.keyboard.press('ArrowDown')
+    page.keyboard.press('Enter')
     page.wait_for_function("document.activeElement.textContent==='Quality'",timeout=1800)
     page.keyboard.press('ArrowDown')
     page.keyboard.press('Enter')
@@ -166,11 +177,129 @@ with sync_playwright() as pw:
         assert frame.evaluate("document.activeElement.textContent")=='1080p',name
         assert page.evaluate("freedooomRemote('Close')"),name
         frame.locator('#q').wait_for(state='hidden',timeout=1200)
-        assert page.evaluate("freedooomRemote('ArrowUp')"),name
+        assert page.evaluate("freedooomRemote('Subtitles')"),name
         frame.wait_for_function("document.activeElement.textContent==='French'",timeout=2000)
         page.keyboard.press('Enter')
         assert frame.locator('body').get_attribute('data-subtitle')=='French',name
     print(len(links),'movie routes: offline embedded audio, quality and subtitles passed')
+
+    # --- Extended tests: Controls Bar (Music / Skip Intro / Servers), Slider, Carousel, Playback/Seek, Onboarding, Submenu Back ---
+    page.route('**/*', lambda r: r.fulfill(content_type='text/html', body="""
+      <div class="player" style="position:relative;width:900px;height:500px">
+        <video id="video-element" style="width:900px;height:500px"></video>
+        <div style="display:flex;gap:12px">
+          <button aria-label="Music" onclick="document.body.dataset.music='on'">Music</button>
+          <button aria-label="Skip Intro" onclick="document.body.dataset.skipped='1'">Skip Intro</button>
+          <button aria-label="Settings" onclick="panel.hidden=false">Gear</button>
+          <a href="/">Back to home</a>
+        </div>
+        <div role="menu" id="panel" hidden style="width:240px;overflow-x:hidden;position:relative">
+          <button aria-label="Close settings" onclick="panel.hidden=true">Close</button>
+          <div id="rootPane" style="display:flex;flex-direction:column;gap:8px">
+            <button onclick="rootPane.hidden=true;subPane.hidden=false">Subtitles</button>
+            <input type="range" aria-label="Volume" min="0" max="100" step="10" value="50">
+          </div>
+          <div id="subPane" hidden style="display:flex;flex-direction:column;gap:8px">
+            <button onclick="subPane.hidden=true;rootPane.hidden=false">Go back</button>
+            <button onclick="document.body.dataset.sub='Telugu'">Telugu</button>
+          </div>
+          <div style="position:absolute;left:320px;top:0;width:200px">
+            <button>Offscreen Carousel Item</button>
+          </div>
+        </div>
+      </div>
+    """))
+    page.goto('https://catflix.mov/media/tmdb-movie-603-the-matrix')
+    # 1. Direct seek & play/pause via freedooomRemote
+    page.evaluate("""() => {
+      const v = document.querySelector('video')
+      let t = 120, p = false
+      Object.defineProperties(v, {
+        duration: { value: 3600 },
+        currentTime: { get: () => t, set: val => { t = val } },
+        paused: { get: () => p },
+        ended: { value: false }
+      })
+      v.play = () => { p = false; return Promise.resolve() }
+      v.pause = () => { p = true }
+    }""")
+    assert page.evaluate("freedooomDispatch('ArrowRight')") == '1:0'
+    assert page.evaluate("document.querySelector('video').currentTime") == 130
+    assert page.evaluate("freedooomDispatch('ArrowLeft')") == '1:0'
+    assert page.evaluate("document.querySelector('video').currentTime") == 120
+    assert page.evaluate("freedooomRemote('PlayPause')") is True
+    assert page.evaluate("document.querySelector('video').paused") is True
+    assert page.evaluate("freedooomRemote('PlayPause')") is True
+    assert page.evaluate("document.querySelector('video').paused") is False
+
+    # 2. Controls Bar Mode reaches Music & Skip Intro cleanly, excludes Back to home
+    assert page.evaluate("freedooomDispatch('Controls')") == '1:1'
+    # Navigate left/right until Music is focused and click it
+    for _ in range(4):
+        if page.evaluate("document.activeElement.getAttribute('aria-label')") == 'Music':
+            break
+        page.keyboard.press('ArrowLeft')
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == 'Music'
+    page.keyboard.press('Enter')
+    assert page.locator('body').get_attribute('data-music') == 'on'
+    assert page.evaluate("freedooomRemote('Close')")
+
+    # 3. Carousel offscreen item ignored, slider adjusted via Left/Right, submenu Back steps back one level
+    assert page.evaluate("freedooomDispatch('ArrowDown')") == '1:1'
+    for _ in range(4):
+        if page.evaluate("document.activeElement.getAttribute('aria-label')") == 'Settings':
+            break
+        page.keyboard.press('ArrowRight')
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == 'Settings'
+    page.keyboard.press('Enter')
+    page.wait_for_function("document.activeElement.textContent==='Subtitles'", timeout=1500)
+    page.keyboard.press('ArrowDown')
+    assert page.evaluate("document.activeElement.getAttribute('aria-label')") == 'Volume'
+    page.keyboard.press('ArrowRight')
+    assert page.evaluate("document.activeElement.value") == '60'
+    page.keyboard.press('ArrowUp')
+    page.keyboard.press('Enter')
+    page.wait_for_function("document.activeElement.textContent==='Telugu'", timeout=1500)
+    # First Close steps back from submenu to root settings pane
+    assert page.evaluate("freedooomRemote('Close')")
+    page.wait_for_function("document.activeElement.textContent==='Subtitles'", timeout=1500)
+    # Second Close dismisses settings panel
+    assert page.evaluate("freedooomRemote('Close')")
+    assert page.locator('#panel').is_hidden()
+
+    # 4. Cross-frame Controls Bar top escape reaches top-frame Servers & Mode button
+    top_with_server = """
+      <button aria-label="Servers & Mode" onclick="srv.hidden=false">Servers & Mode</button>
+      <div class="unified-server-menu" id="srv" hidden>
+        <button onclick="document.body.dataset.server='Atlas'">Atlas</button>
+      </div>
+      <iframe width="860" height="460" src="https://embed.invalid/bar"></iframe>
+    """
+    embed_bar = """
+      <div class="player"><video style="width:800px;height:400px"></video>
+        <button aria-label="Settings">Settings</button>
+      </div>
+    """
+    page.route('**/*', lambda r: r.fulfill(content_type='text/html',
+        body=embed_bar if r.request.url.startswith('https://embed.invalid/') else top_with_server))
+    page.goto('https://7movies.mn/movie/603/watch')
+    page.wait_for_function("freedooomRemote('Controls')===true", timeout=1800)
+    page.frames[1].wait_for_function("document.activeElement.getAttribute('aria-label')==='Settings'", timeout=1800)
+    page.evaluate("freedooomRemote('ArrowUp')")
+    page.wait_for_function("document.activeElement.getAttribute('aria-label')==='Servers & Mode'", timeout=1800)
+    page.keyboard.press('Enter')
+    page.wait_for_function("document.activeElement.textContent==='Atlas'", timeout=1800)
+    page.keyboard.press('Enter')
+    assert page.locator('body').get_attribute('data-server') == 'Atlas'
+
+    # 5. Onboarding modal & Play landing page CTA
+    page.route('**/*', lambda r: r.fulfill(content_type='text/html', body="""
+      <button onclick="document.body.dataset.started='yes'">MOVIE Watch now</button>
+    """))
+    page.goto('https://meowly.qzz.io/watch/movie/603')
+    assert page.evaluate("freedooomRemote('Enter')") is True
+    assert page.locator('body').get_attribute('data-started') == 'yes'
+
     assert not errors, errors
     browser.close()
-    print('Site settings and subtitles passed')
+    print('Site settings, controls bar, playback, sliders, carousel and cross-frame tests passed')

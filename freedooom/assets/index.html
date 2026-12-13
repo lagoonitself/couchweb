@@ -86,6 +86,8 @@ let direct=[]
 let providers=[], providerButton
 let movieSites=[],preferred
 let progress={}
+let prefLang=localStorage.prefLang||'Original'
+const audioLangs=['Original','Telugu','Tamil','Hindi','Malayalam','Kannada','English','Korean','Japanese','Spanish','French']
 const regions={English:'US',Korean:'South Korea',Spanish:'Spain',French:'France',Japanese:'Japan'}
 const languages='Telugu Hindi Tamil Malayalam Kannada English Marathi Bengali Punjabi Korean Japanese Spanish French'.split(' ')
 const genres='Action Adventure Animation Comedy Crime Documentary Drama Family Fantasy Horror Mystery Romance Sci-Fi Thriller War Western'.split(' ')
@@ -148,12 +150,22 @@ function rail(title,list,url){
  }).catch(()=>{})
  return s
 }
+function progressKey(m){
+ return m.moviedb_id?'tmdb:'+m.moviedb_id:m.id
+}
 function watching(){
  if(tab!=='Home')return
  const current=main.querySelector('.watching')
  const focused=focusBefore?.closest('.watching')&&focusBefore.movie
  current?.remove()
- const list=direct.filter(m=>progress[m.id]).sort((a,b)=>progress[b.id].updated-progress[a.id].updated)
+ const seen=new Set()
+ const pool=[...direct,...films].filter(m=>{
+  const k=progressKey(m)
+  if(!progress[k]&&!progress[m.id])return false
+  if(seen.has(k))return false
+  seen.add(k);return true
+ })
+ const list=pool.sort((a,b)=>(progress[progressKey(b)]||progress[b.id]).updated-(progress[progressKey(a)]||progress[a.id]).updated)
  if(!list.length){
   if(focused)focusBefore=main.querySelector('.hero .play')
   return
@@ -164,7 +176,6 @@ function watching(){
  if(focused)focusBefore=[...section.querySelectorAll('button')].find(b=>b.movie.id===focused.id)||section.querySelector('button')
 }
 function nativeProgress(id,seconds){
- if(!direct.some(m=>m.id===id))return
  if(seconds>0)progress[id]={seconds,updated:Date.now()}
  else delete progress[id]
  watching()
@@ -177,7 +188,7 @@ function updateResume(id){
  const restart=detail.querySelector('.restart')
  if(restart)restart.hidden=!seconds
 }
-function playLabel(){return 'Play on '+preferred}
+function playLabel(){return preferred==='Auto'?'▶   Play Best':'Play on '+preferred}
 function home(){
  main.replaceChildren();main.scrollTop=0
  const hero=el(main,'div','','hero'),m=films[0]
@@ -376,8 +387,11 @@ function collection(x){
  }
  load()
 }
+let pendingResumeSec=null
 function openSite(site,id,title){
- location.href='freedooom://watch?'+new URLSearchParams({site,id,title})
+ const sec=pendingResumeSec!==null?pendingResumeSec:(progress['tmdb:'+id]?.seconds||0)
+ pendingResumeSec=null
+ location.href='freedooom://watch?'+new URLSearchParams({site,id,title,seconds:String(sec||0)})
 }
 function openMovie(m,play=false){
  focusBefore=document.activeElement;detail.hidden=false;detail.replaceChildren()
@@ -398,21 +412,28 @@ function openMovie(m,play=false){
  }
  if(m.id.startsWith('tt')&&(!m.description||!id))resolveMovie()
  const action=button(row,nativeMovie?'Play':playLabel(),start,'play')
- if(nativeMovie)button(row,'Start over',()=>launch(0),'restart')
+ const restartBtn=button(row,'Start over',()=>nativeMovie?launch(0):visit(preferred,0),'restart')
+ restartBtn.hidden=true
  saveButton(row,m)
  const change=button(row,nativeMovie?'Websites':'Change site',()=>showSites(sources.hidden),'change')
- button(row,'Back',goBack);action.focus()
+ button(row,'Back',goBack)
+ const langBtn=button(row,'Audio: '+prefLang,()=>{
+  prefLang=localStorage.prefLang=audioLangs[(audioLangs.indexOf(prefLang)+1)%audioLangs.length]
+  langBtn.textContent='Audio: '+prefLang
+  location.href='freedooom://pref?'+new URLSearchParams({lang:prefLang})
+ },'lang')
+ action.focus()
  const status=el(detail,'small'),sources=el(detail,'div','','row sources')
  function remoteHint(){
-  if(nativeMovie)return 'Plays in Freedooom'
-  const arrows=['7Movies','7Shows'].includes(preferred)?'Down: Quality   ·   Up: Audio & subtitles':'Down: Settings   ·   Up: Subtitles'
-  return arrows+'   ·   Yellow: Audio   ·   Green: Quality   ·   Hold OK: Pointer'
+  if(nativeMovie)return 'Plays in Freedooom   ·   OK: Play/Pause   ·   Left/Right: Scrub   ·   Down: Settings'
+  return 'Auto-picks highest quality & preferred audio across sites   ·   Native TV Player   ·   Down: Audio / Subs / Quality / Sources'
  }
  status.setAttribute('role','status')
  status.textContent=remoteHint()
  sources.hidden=true
  change.setAttribute('aria-expanded','false')
- if(nativeMovie)updateResume(nativeMovie.id)
+ const pKey=nativeMovie?nativeMovie.id:(id?'tmdb:'+id:m.id)
+ if(progress[pKey])updateResume(pKey)
  function showSites(show){
   if(pendingVisit&&show)return
   pendingVisit=null
@@ -432,9 +453,9 @@ function openMovie(m,play=false){
  }
  function start(){
   if(nativeMovie)launch(progress[nativeMovie.id]?.seconds||0)
-  else visit(preferred)
+  else visit(preferred,progress[id?'tmdb:'+id:m.id]?.seconds||0)
  }
- async function visit(site){
+ async function visit(site,seconds){
   if(pendingVisit)return
   if(!id&&m.id.startsWith('tt')){
    const visitToken=pendingVisit={}
@@ -447,14 +468,16 @@ function openMovie(m,play=false){
    status.textContent='No movie link found. Try again or search in Providers.'
    return
   }
+  const resumeSec=seconds===undefined?(progress['tmdb:'+id]?.seconds||0):seconds
   preferred=localStorage.movieSite=site
-  if(!nativeMovie)action.textContent=playLabel()
+  if(!nativeMovie)action.textContent=resumeSec?'Resume '+Math.floor(resumeSec/60)+':'+String(resumeSec%60).padStart(2,'0'):playLabel()
   if($('.hero .play'))$('.hero .play').textContent=playLabel()
   for(const b of sources.children)b.toggleAttribute('data-chosen',b.dataset.site===site)
   sources.hidden=true
   change.setAttribute('aria-expanded','false')
   status.textContent=remoteHint()
   action.focus()
+  pendingResumeSec=resumeSec
   openSite(site,id,m.name)
  }
  if(play)start()
@@ -519,10 +542,12 @@ document.addEventListener('keydown',e=>{
   }
  }
 })
-Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress').catch(()=>({})),get('providers').catch(()=>[]),get('/sites')]).then(([data,streams,history,sites,links])=>{
+Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress').catch(()=>({})),get('providers').catch(()=>[]),get('/sites'),fetch('/pref').then(r=>r.ok?r.text():'').catch(()=>'')]).then(([data,streams,history,sites,links,savedLang])=>{
+ if(savedLang&&audioLangs.includes(savedLang.trim()))prefLang=localStorage.prefLang=savedLang.trim()
  providers=sites.map((site,index)=>({...site,index,host:new URL(site.url).hostname}))
- movieSites=links
- preferred=links.includes(localStorage.movieSite)?localStorage.movieSite:'Catflix'
+ movieSites=['Auto',...links]
+ if(!localStorage.autoDefaultV1){localStorage.autoDefaultV1='1';localStorage.movieSite='Auto'}
+ preferred=movieSites.includes(localStorage.movieSite)?localStorage.movieSite:'Auto'
  progress=history
  direct=streams.map(({stream,...movie})=>movie)
  films=data

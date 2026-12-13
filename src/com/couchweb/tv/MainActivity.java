@@ -70,6 +70,7 @@ public class MainActivity extends Activity implements RemoteServer.Listener {
     private NativePlayerOverlay nativePlayer;
     private LinearLayout homeOverlay;
     private LinearLayout homeBookmarksContainer;
+    private ScrollView homeScroll;
     private TextView homeStatusBadge;
     private TextView homeUrlText;
     private ImageView homeQrView;
@@ -304,13 +305,13 @@ public class MainActivity extends Activity implements RemoteServer.Listener {
         sitesHint.setPadding(0, 0, 0, dp(18));
         right.addView(sitesHint);
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
+        homeScroll = new ScrollView(this);
+        homeScroll.setVerticalScrollBarEnabled(false);
         homeBookmarksContainer = new LinearLayout(this);
         homeBookmarksContainer.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(homeBookmarksContainer, new FrameLayout.LayoutParams(
+        homeScroll.addView(homeBookmarksContainer, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        right.addView(scroll, new LinearLayout.LayoutParams(
+        right.addView(homeScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         root.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
@@ -684,7 +685,11 @@ public class MainActivity extends Activity implements RemoteServer.Listener {
     }
 
     private void dispatchScroll(float dx, float dy) {
-        if (isOnHome || (nativePlayer != null && nativePlayer.isActive())) return;
+        if (isOnHome) {
+            homeScroll.scrollBy(0, Math.round(dy));
+            return;
+        }
+        if (nativePlayer != null && nativePlayer.isActive()) return;
         if (customFullscreenView == null) {
             float density = getResources().getDisplayMetrics().density;
             int xCss = Math.round(cursorController.getCursorX() / density);
@@ -714,6 +719,15 @@ public class MainActivity extends Activity implements RemoteServer.Listener {
 
     private void dispatchKeyCode(int keyCode) {
         View target = getActiveTargetView();
+        // A touchpad tap can leave Android in touch mode with no focused card.
+        // Start remote navigation at the first saved site in that case.
+        if (target == homeOverlay && !homeOverlay.hasFocus() && homeBookmarksContainer.getChildCount() > 0
+                && (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+                || keyCode == KeyEvent.KEYCODE_DPAD_UP || keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            homeBookmarksContainer.getChildAt(0).requestFocusFromTouch();
+            if (keyCode != KeyEvent.KEYCODE_DPAD_CENTER) return;
+        }
         long now = SystemClock.uptimeMillis();
         KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0);
         KeyEvent up = new KeyEvent(now, now + 20, KeyEvent.ACTION_UP, keyCode, 0);
@@ -900,7 +914,11 @@ public class MainActivity extends Activity implements RemoteServer.Listener {
                     case "volume": {
                         String dir = cmd.optString("dir", "");
                         if (audioManager != null) {
-                            if ("up".equals(dir)) {
+                            if ("set".equals(dir) && cmd.has("value")) {
+                                int max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                                int level = Math.max(0, Math.min(max, cmd.optInt("value", 0)));
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, level, AudioManager.FLAG_SHOW_UI);
+                            } else if ("up".equals(dir)) {
                                 audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC,
                                         AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI);
                             } else if ("down".equals(dir)) {

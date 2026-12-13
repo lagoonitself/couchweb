@@ -179,6 +179,18 @@ public class RemoteServer {
         } else if ("/manifest.json".equals(path)) {
             assetName = "remote/manifest.json";
             mime = "application/manifest+json; charset=utf-8";
+        } else if ("/remote.css".equals(path)) {
+            assetName = "remote/remote.css";
+            mime = "text/css; charset=utf-8";
+        } else if ("/remote.js".equals(path) || "/gestures.js".equals(path) || "/sw.js".equals(path)) {
+            assetName = "remote" + path;
+            mime = "text/javascript; charset=utf-8";
+        } else if ("/manrope.woff2".equals(path)) {
+            assetName = "remote/manrope.woff2";
+            mime = "font/woff2";
+        } else if ("/icon-192.png".equals(path) || "/icon-512.png".equals(path)) {
+            assetName = "remote" + path;
+            mime = "image/png";
         } else if ("/icon.png".equals(path) || "/apple-touch-icon.png".equals(path)) {
             assetName = "remote/icon.png";
             mime = "image/png";
@@ -270,7 +282,11 @@ public class RemoteServer {
                     client.sendRaw(buildFrame(0xA, payload));
                 } else if (opcode == 0x1) { // Text
                     String msg = new String(payload, StandardCharsets.UTF_8);
-                    listener.onCommand(msg);
+                    if ("state".equals(msg)) {
+                        client.sendRaw(buildTextFrame(listener.getStateJson()));
+                    } else {
+                        listener.onCommand(msg);
+                    }
                 }
             }
         } finally {

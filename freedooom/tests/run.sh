@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build/checks
 javac --release 11 -d build/checks \
   src/MiniJson.java \
+  src/ParallelRangeFetcher.java \
   src/StreamSniffer.java \
   src/MediaIdentity.java \
   src/ProviderHealth.java \

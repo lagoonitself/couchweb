@@ -2,6 +2,7 @@ package com.freedooom.tv;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
@@ -188,12 +189,71 @@ public class MainActivity extends Activity {
                         uri.getQueryParameter("language"), uri.getQueryParameter("year")));
                     if (path.equals("origlang")) return text(resolveAndCacheOrigLang(
                         uri.getQueryParameter("type"), uri.getQueryParameter("imdb")));
+                    if (path.equals("prefetch")) {
+                        handlePrefetchRequest(uri);
+                        return text("ok");
+                    }
                     if (path.equals("sites")) return text(new JSONArray(MovieSources.directory()).toString());
                 } catch (IOException ignored) {}
                 return text("");
             }
         });
         library.loadUrl(MovieSources.HOME);
+        maybeHandleLaunchIntent(getIntent());
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        maybeHandleLaunchIntent(intent);
+    }
+
+    private void maybeHandleLaunchIntent(Intent intent) {
+        if (intent == null || intent.getData() == null) return;
+        android.net.Uri data = intent.getData();
+        if ("freedooom".equals(data.getScheme()) && "watch".equals(data.getHost())) {
+            main.post(() -> handleWatchRequest(data));
+        }
+    }
+
+    private void handlePrefetchRequest(android.net.Uri uri) {
+        if (backendResolver == null || nativePlayer != null || resolverOverlay != null) return;
+        String mediaType = uri.getQueryParameter("type");
+        if (!"series".equalsIgnoreCase(mediaType)) mediaType = "movie";
+        String id = MediaIdentity.cleanTmdb(uri.getQueryParameter("id"));
+        String imdb = MediaIdentity.cleanImdb(uri.getQueryParameter("imdb"));
+        String title = uri.getQueryParameter("title");
+        String year = uri.getQueryParameter("year");
+        int season = parseIntParam(uri.getQueryParameter("season"), 0);
+        int episode = parseIntParam(uri.getQueryParameter("episode"), 0);
+        String langParam = uri.getQueryParameter("lang");
+        String reqLang = (langParam != null && !langParam.isEmpty() && langParam.length() <= 24) ? langParam : preferredLanguage;
+        String origParam = uri.getQueryParameter("origLang");
+        String canonOrig = StreamSniffer.canonicalLanguage(origParam);
+        if (canonOrig == null && !imdb.isEmpty()) {
+            canonOrig = StreamSniffer.canonicalLanguage(progress.getString("origlang_" + imdb, ""));
+        }
+        if (imdb.isEmpty() && (title == null || title.trim().isEmpty())) return;
+        MediaIdentity prefetchId = new MediaIdentity(
+            mediaType, imdb, id, title != null ? title : "", year != null ? year : "",
+            "", season, episode, canonOrig != null ? canonOrig : "", reqLang);
+        backendResolver.prefetch(prefetchId);
+        Log.i(TAG, "Predictive 4K prefetch started for " + prefetchId.displayTitle() + " (" + reqLang + ")");
+    }
+
+    private void pauseLibraryWebView() {
+        if (library != null) {
+            library.setVisibility(View.GONE);
+            library.onPause();
+        }
+    }
+
+    private void resumeLibraryWebView() {
+        if (library != null) {
+            library.onResume();
+            library.setVisibility(View.VISIBLE);
+            library.requestFocus();
+        }
     }
 
     private String resolveAndCacheOrigLang(String type, String imdb) {
@@ -430,7 +490,7 @@ public class MainActivity extends Activity {
     private void startDirectBackendResolve(MediaIdentity identity) {
         stopPlayer();
         fromDirectory = false;
-        library.setVisibility(View.GONE);
+        pauseLibraryWebView();
         showResolverOverlay(identity.displayTitle());
 
         long attemptId = backendResolver.start(identity, new BackendResolver.Listener() {
@@ -866,13 +926,24 @@ public class MainActivity extends Activity {
             .apply();
     }
 
+    /** Silently pre-resolves the next episode's verified 4K stream near the end of an episode. */
+    void prefetchNextEpisodeIfReady(NativePlayer source) {
+        if (source != nativePlayer || backendResolver == null || currentIdentity == null || currentNextEpisode <= 0) return;
+        MediaIdentity nextId = new MediaIdentity(
+            "series", currentIdentity.imdbId, currentIdentity.tmdbId,
+            currentIdentity.title, currentIdentity.year, currentIdentity.edition,
+            currentNextSeason, currentNextEpisode, currentOriginalLanguage, preferredLanguage);
+        backendResolver.prefetch(nextId);
+        Log.i(TAG, "Predictive next-episode 4K prefetch started for " + nextId.displayTitle());
+    }
+
     /** Jumps directly to the next regular episode from NativePlayer's cancellable Up Next countdown. */
     void playNextEpisodeFromPlayer(NativePlayer source) {
         if (source != nativePlayer || currentIdentity == null || currentNextEpisode <= 0) return;
         int ns = currentNextSeason;
         int ne = currentNextEpisode;
         stopPlayer();
-        library.setVisibility(View.VISIBLE);
+        resumeLibraryWebView();
         library.evaluateJavascript("playNextEpisode(" + ns + "," + ne + ")", null);
     }
 
@@ -1289,12 +1360,14 @@ public class MainActivity extends Activity {
             nativePlayer = null;
             old.release();
             root.removeView(old);
-            library.setVisibility(View.VISIBLE);
-            library.requestFocus();
+            resumeLibraryWebView();
         }
         if (player != null) {
             WebView p = player; player = null; root.removeView(p); p.destroy();
-            library.setVisibility(View.VISIBLE); library.requestFocus();
+            resumeLibraryWebView();
+        }
+        if (nativePlayer == null && player == null && resolverOverlay == null) {
+            resumeLibraryWebView();
         }
     }
 

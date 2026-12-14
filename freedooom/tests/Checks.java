@@ -451,16 +451,65 @@ public class Checks {
         assert out1[0] != null && out1[0].streams.size() == 2 && out1[0].streams.get(0).is4K()
             && "fast-4k".equals(out1[0].streams.get(0).providerId) : "Cold race must pick verified 4K Telugu";
 
-        // Warm hit on remembered provider resolves immediately with warmHit=true
-        testHealth.rememberWinner(sitaId.rememberedKey(), "fast-1080");
+        // Container-verified 4K (MKV/MP4/HLS) must outrank unverified filename-only "4K" guesses
+        StreamSniffer.StreamInfo unverified4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/fake_4k_2160p.mp4", null, 0, 2160, 0, false,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(),
+            "Fake4K", "", false, false, "fake4k", "4K", 0L, false);
+        StreamSniffer.StreamInfo verified4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/real_4k.mkv", null, 3840, 1600, 0, false,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(),
+            "Real4K", "", false, false, "real4k", "4K", 0L, true);
+        assert !unverified4k.isVerified4K() && verified4k.isVerified4K();
+        var v4kRank = StreamSniffer.rankStreams(Arrays.asList(unverified4k, verified4k), "Original", "Telugu");
+        assert verified4k.url.equals(v4kRank.streams.get(0).url)
+            : "Container-verified 4K must strictly beat unverified filename 4K guesses";
+
+        // Synthetic MP4 moov->trak parser: verifies 3840x2160 video tkhd + Telugu audio mdhd
+        byte[] syntheticMp4 = buildSynthetic4kMp4("tel", 3840, 2160);
+        StreamSniffer.MkvMeta parsedMp4 = StreamSniffer.parseMp4Meta(syntheticMp4, syntheticMp4.length);
+        assert parsedMp4 != null && parsedMp4.width == 3840 && parsedMp4.height == 2160
+            && parsedMp4.audioLanguages.equals(Arrays.asList("Telugu"))
+            : "MP4 moov/trak parser must verify true 4K tkhd dimensions and mdhd audio language";
+
+        // Warm remembered 4K hit + predictive 0ms prefetch cache + strict 4K upgrade over remembered 1080p
+        testHealth.rememberWinner(sitaId.rememberedKey(), "fast-4k");
+        BackendResolver prefetchResolver = new BackendResolver(
+            Arrays.asList(p1080, p4k), testHealth, id -> java.util.Collections.emptyList(),
+            120L, 40L, 250L, 2000L);
+        prefetchResolver.prefetch(sitaId);
+        Thread.sleep(220);
         java.util.concurrent.CountDownLatch latch2 = new java.util.concurrent.CountDownLatch(1);
         final BackendResolver.Outcome[] out2 = new BackendResolver.Outcome[1];
-        mockResolver.start(sitaId, new BackendResolver.Listener() {
+        prefetchResolver.start(sitaId, new BackendResolver.Listener() {
             public void onProgress(BackendResolver.Progress p) {}
             public void onComplete(BackendResolver.Outcome o) { out2[0] = o; latch2.countDown(); }
         });
         assert latch2.await(3, java.util.concurrent.TimeUnit.SECONDS);
-        assert out2[0] != null && out2[0].warmHit && "fast-1080".equals(out2[0].streams.get(0).providerId);
+        assert out2[0] != null && out2[0].warmHit && out2[0].elapsedMs == 0L
+            && out2[0].streams.get(0).isVerified4K()
+            && "fast-4k".equals(out2[0].streams.get(0).providerId)
+            : "Predictive detail-page prefetch must deliver verified 4K in 0ms on Play";
+
+        // Even if 1080p was previously remembered, strict-4K-first must still race Stage-1 4K and pick verified 4K
+        ProviderHealth health1080 = new ProviderHealth();
+        health1080.rememberWinner(sitaId.rememberedKey(), "fast-1080");
+        BackendResolver strict4kResolver = new BackendResolver(
+            Arrays.asList(p1080, p4k), health1080, id -> java.util.Collections.emptyList(),
+            120L, 40L, 250L, 2000L);
+        java.util.concurrent.CountDownLatch latch3 = new java.util.concurrent.CountDownLatch(1);
+        final BackendResolver.Outcome[] out3 = new BackendResolver.Outcome[1];
+        strict4kResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { out3[0] = o; latch3.countDown(); }
+        });
+        assert latch3.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert out3[0] != null && out3[0].streams.get(0).isVerified4K()
+            && "fast-4k".equals(out3[0].streams.get(0).providerId)
+            : "Strict 4K-first must never settle on 1080p while Stage-1 4K backend is still resolving";
+
+        // ParallelRangeFetcher: real localhost HTTP 206 multi-connection assembly, seek, and HTTP 200 bypass
+        verifyParallelRangeFetcher();
 
         // Monotonic cancellation suppresses late completion callback
         java.util.concurrent.atomic.AtomicBoolean leakedCallback = new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -483,6 +532,172 @@ public class Checks {
         Thread.sleep(320);
         assert !leakedCallback.get() : "Cancelled attempt must never fire onComplete";
 
-        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, and staged resolver checks passed");
+        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, 4K verification, parallel range, and staged resolver checks passed");
+    }
+
+    private static byte[] buildSynthetic4kMp4(String iso639_2, int width, int height) {
+        // ftyp (16) + moov containing video trak (tkhd + mdia/hdlr=vide) and audio trak (mdia/mdhd + hdlr=soun)
+        byte[] ftyp = new byte[] {
+            0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0
+        };
+        byte[] tkhd = new byte[92];
+        putU32(tkhd, 0, 92); putFourCc(tkhd, 4, "tkhd");
+        putU32(tkhd, 84, width << 16); putU32(tkhd, 88, height << 16);
+        byte[] vHdlr = new byte[32];
+        putU32(vHdlr, 0, 32); putFourCc(vHdlr, 4, "hdlr"); putFourCc(vHdlr, 16, "vide");
+        byte[] vMdia = wrapBox("mdia", vHdlr);
+        byte[] vTrak = wrapBox("trak", concat(tkhd, vMdia));
+
+        byte[] aMdhd = new byte[32];
+        putU32(aMdhd, 0, 32); putFourCc(aMdhd, 4, "mdhd");
+        int packed = ((iso639_2.charAt(0) - 0x60) << 10)
+            | ((iso639_2.charAt(1) - 0x60) << 5)
+            | (iso639_2.charAt(2) - 0x60);
+        aMdhd[28] = (byte) ((packed >> 8) & 0xFF);
+        aMdhd[29] = (byte) (packed & 0xFF);
+        byte[] aHdlr = new byte[32];
+        putU32(aHdlr, 0, 32); putFourCc(aHdlr, 4, "hdlr"); putFourCc(aHdlr, 16, "soun");
+        byte[] aMdia = wrapBox("mdia", concat(aMdhd, aHdlr));
+        byte[] aTrak = wrapBox("trak", aMdia);
+
+        byte[] moov = wrapBox("moov", concat(vTrak, aTrak));
+        return concat(ftyp, moov);
+    }
+
+    private static byte[] wrapBox(String type, byte[] payload) {
+        byte[] out = new byte[8 + payload.length];
+        putU32(out, 0, out.length);
+        putFourCc(out, 4, type);
+        System.arraycopy(payload, 0, out, 8, payload.length);
+        return out;
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = new byte[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    private static void putU32(byte[] buf, int off, int val) {
+        buf[off] = (byte) ((val >>> 24) & 0xFF);
+        buf[off + 1] = (byte) ((val >>> 16) & 0xFF);
+        buf[off + 2] = (byte) ((val >>> 8) & 0xFF);
+        buf[off + 3] = (byte) (val & 0xFF);
+    }
+
+    private static void putFourCc(byte[] buf, int off, String s) {
+        for (int i = 0; i < 4; i++) buf[off + i] = (byte) s.charAt(i);
+    }
+
+    private static void verifyParallelRangeFetcher() throws Exception {
+        final int totalLen = 3_400_000; // 3.4 MB spans 4 chunks (1 MB each + 0.4 MB tail)
+        final byte[] payload = new byte[totalLen];
+        for (int i = 0; i < totalLen; i++) payload[i] = (byte) ((i * 31 + (i >> 10) * 17) & 0xFF);
+        final java.util.concurrent.atomic.AtomicInteger rangeHits = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        server.createContext("/range.mkv", ex -> {
+            String rh = ex.getRequestHeaders().getFirst("Range");
+            long s = 0, e = totalLen - 1;
+            if (rh != null && rh.startsWith("bytes=")) {
+                rangeHits.incrementAndGet();
+                String[] parts = rh.substring(6).split("-", 2);
+                s = Long.parseLong(parts[0]);
+                if (parts.length > 1 && !parts[1].isEmpty()) e = Math.min(totalLen - 1, Long.parseLong(parts[1]));
+                int len = (int) (e - s + 1);
+                ex.getResponseHeaders().set("Content-Range", "bytes " + s + "-" + e + "/" + totalLen);
+                ex.sendResponseHeaders(206, len);
+                try (java.io.OutputStream os = ex.getResponseBody()) {
+                    os.write(payload, (int) s, len);
+                }
+            } else {
+                ex.sendResponseHeaders(200, totalLen);
+                try (java.io.OutputStream os = ex.getResponseBody()) {
+                    os.write(payload);
+                }
+            }
+        });
+        server.createContext("/norange.mkv", ex -> {
+            ex.sendResponseHeaders(200, totalLen);
+            try (java.io.OutputStream os = ex.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            // 1. Full sequential multi-chunk HTTP 206 read
+            ParallelRangeFetcher f1 = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/range.mkv", java.util.Collections.emptyMap(), 0L, -1L, 6);
+            long openedLen = f1.open();
+            assert openedLen == totalLen && !f1.isPassthrough() : "HTTP 206 server must activate parallel chunks";
+            byte[] got = new byte[totalLen];
+            int pos = 0;
+            while (pos < totalLen) {
+                int r = f1.read(got, pos, Math.min(65536, totalLen - pos));
+                assert r > 0 : "Unexpected EOF at " + pos;
+                pos += r;
+            }
+            assert f1.read(new byte[16], 0, 16) == -1 : "Must return -1 at exact EOF";
+            f1.close();
+            assert Arrays.equals(payload, got) : "ParallelRangeFetcher output must match source byte-for-byte";
+            assert rangeHits.get() >= 4 : "Expected >=4 parallel chunk requests, got " + rangeHits.get();
+
+            // 2. Mid-file seek read
+            int seekOff = 1_500_000;
+            ParallelRangeFetcher f2 = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/range.mkv", java.util.Collections.emptyMap(), seekOff, -1L, 4);
+            long rem = f2.open();
+            assert rem == totalLen - seekOff && !f2.isPassthrough();
+            byte[] tail = new byte[totalLen - seekOff];
+            int tp = 0;
+            while (tp < tail.length) {
+                int r = f2.read(tail, tp, Math.min(32768, tail.length - tp));
+                assert r > 0;
+                tp += r;
+            }
+            f2.close();
+            for (int i = 0; i < tail.length; i++) {
+                assert tail[i] == payload[seekOff + i] : "Mid-file seek mismatch at offset " + (seekOff + i);
+            }
+
+            // 2b. Simulate MKV SeekHead -> EOF Cues -> 0ms Head-Cache resume at byte 32,768 across chunk boundaries
+            int mkvResumeOff = 32_768;
+            ParallelRangeFetcher fHead = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/range.mkv", java.util.Collections.emptyMap(), mkvResumeOff, -1L, 6);
+            long remHead = fHead.open();
+            assert remHead == totalLen - mkvResumeOff && !fHead.isPassthrough();
+            byte[] afterHead = new byte[totalLen - mkvResumeOff];
+            int hp = 0;
+            while (hp < afterHead.length) {
+                int r = fHead.read(afterHead, hp, Math.min(65536, afterHead.length - hp));
+                assert r > 0;
+                hp += r;
+            }
+            fHead.close();
+            for (int i = 0; i < afterHead.length; i++) {
+                assert afterHead[i] == payload[mkvResumeOff + i] : "Head-cache resume mismatch at offset " + (mkvResumeOff + i);
+            }
+
+            // 3. HTTP 200 non-range server bypasses cleanly without breaking playback
+            ParallelRangeFetcher f3 = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/norange.mkv", java.util.Collections.emptyMap(), 0L, -1L, 4);
+            long len3 = f3.open();
+            assert len3 == totalLen && f3.isPassthrough() : "HTTP 200 server must cleanly stay single-stream";
+            byte[] head3 = new byte[128_000];
+            int p3 = 0;
+            while (p3 < head3.length) {
+                int r = f3.read(head3, p3, head3.length - p3);
+                assert r > 0;
+                p3 += r;
+            }
+            f3.close();
+            for (int i = 0; i < head3.length; i++) assert head3[i] == payload[i];
+        } finally {
+            server.stop(0);
+        }
     }
 }

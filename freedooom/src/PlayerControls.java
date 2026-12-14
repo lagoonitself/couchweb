@@ -146,6 +146,7 @@ final class PlayerControls extends FrameLayout {
         hint.setText(tab>=0?"Left / Right to choose     OK to open     Up for timeline":
             target>=0?"Hold Left / Right to scrub     OK to seek     Back to cancel":
             state.optBoolean("ended")?"OK to replay     Back to return":
+            !state.optBoolean("seekable",true)?"Seeking unavailable on this server     OK to play or pause     Down for Sources":
             "Left / Right to scrub     OK to play or pause     Down for settings");
     }
     void ended(){target=tab=-1;showPanel();removeCallbacks(hide);}
@@ -186,6 +187,11 @@ final class PlayerControls extends FrameLayout {
         }else{
             int duration=state.optInt("duration");
             if(duration<=0){showPanel();hint.setText("Timeline unavailable on this source");return true;}
+            if(!state.optBoolean("seekable",true)){
+                showPanel();
+                hint.setText("Seeking unavailable on this server     Down → Sources for seekable mirror");
+                return true;
+            }
             long now=SystemClock.uptimeMillis();
             if(e.getRepeatCount()>0 && now-lastStep<85)return true;
             lastStep=now;

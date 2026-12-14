@@ -1,8 +1,12 @@
 package com.freedooom.tv;
 
+import android.app.ActivityManager;
+import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
@@ -23,13 +27,18 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioCapabilities;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.upstream.DefaultAllocator;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.mkv.MatroskaExtractor;
 import java.util.ArrayList;
@@ -74,7 +83,22 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
 
     private boolean nextCountdownCancelled;
     private boolean nextCountdownActive;
+    private boolean nextPrefetchSent;
     private int nextCountdownRemainingSec = -1;
+    private long rebufferWindowStartMs = 0L;
+    private long rebufferEnterMs = 0L;
+    private long rebufferWindowTotalMs = 0L;
+    private int rebufferWindowCount = 0;
+    private boolean seekInProgress;
+    private long seekStartedElapsedMs = 0L;
+    private long seekFromSec = 0L;
+    private long seekTargetSec = 0L;
+    private long totalDroppedFrames = 0L;
+    private String videoDecoderName = "";
+    private String audioDecoderName = "";
+    private volatile double lastParallelMbps = 0.0;
+    private volatile int lastParallelWorkers = 0;
+    private WifiManager.WifiLock wifiLock;
 
     private final MainActivity activity;
     private final PlayerControls controls;
@@ -114,12 +138,36 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 if (advanced >= HEALTHY_ADVANCE_MS || (advanced >= 3500L && wall >= HEALTHY_ADVANCE_MS)) {
                     healthyConfirmed = true;
                     long totalMs = playPressedElapsedMs > 0 ? (SystemClock.uptimeMillis() - playPressedElapsedMs) : 0L;
+                    Runtime rt = Runtime.getRuntime();
+                    long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+                    long heapMaxMb = rt.maxMemory() / (1024L * 1024L);
                     Log.i(TAG, "Telemetry attempt=" + attemptId + " healthy5sMs=" + totalMs
-                        + " warm=" + warmStart + " audio=" + activeAudioLabel);
+                        + " warm=" + warmStart + " audio=" + activeAudioLabel
+                        + " vdec=" + videoDecoderName + " adec=" + audioDecoderName
+                        + " dropped=" + totalDroppedFrames
+                        + " cdnMbps=" + String.format(Locale.ROOT, "%.1f", lastParallelMbps)
+                        + " workers=" + lastParallelWorkers
+                        + " heap=" + heapUsedMb + "/" + heapMaxMb + "MB");
                     activity.onPlaybackHealthy(NativePlayer.this);
                 }
             }
+            if (seekInProgress && engine.getPlaybackState() == Player.STATE_READY && engine.isPlaying()
+                    && seekStartedElapsedMs > 0L && (SystemClock.uptimeMillis() - seekStartedElapsedMs) >= 120L) {
+                long seekMs = SystemClock.uptimeMillis() - seekStartedElapsedMs;
+                long landedSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
+                Log.i(TAG, "Seek ready (buffered): from=" + seekFromSec + "s to=" + seekTargetSec
+                    + "s landed=" + landedSec + "s readyMs=" + seekMs
+                    + " cdnMbps=" + String.format(Locale.ROOT, "%.1f", lastParallelMbps)
+                    + " workers=" + lastParallelWorkers + " dropped=" + totalDroppedFrames);
+                seekInProgress = false;
+                seekStartedElapsedMs = 0L;
+            }
             if (engine.isPlaying() && Math.abs(pos - lastSaved) >= 10000L) save(false);
+            if (!nextEpisodeLabel.isEmpty() && !nextPrefetchSent && rendered && dur > 60000L
+                    && (pos >= dur - 90000L || pos * 100L / dur >= 80L)) {
+                nextPrefetchSent = true;
+                activity.prefetchNextEpisodeIfReady(NativePlayer.this);
+            }
             if (!nextEpisodeLabel.isEmpty() && !nextCountdownCancelled && !nextCountdownActive
                     && rendered && dur > 60000L && pos >= dur - 20000L) {
                 startNextEpisodeCountdown(10);
@@ -222,33 +270,80 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
 
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8000)
-            .setReadTimeoutMs(14000);
+            .setConnectTimeoutMs(7000)
+            .setReadTimeoutMs(12000);
         if (headers != null && !headers.isEmpty()) {
             String ua = headers.get("User-Agent");
             if (ua != null && !ua.isEmpty()) http.setUserAgent(ua);
             http.setDefaultRequestProperties(headers);
         }
+
+        // Size 4K buffer & parallel range pool to TV RAM (2 GB Sony BRAVIA w/ largeHeap=174 MB: 48 MB Exo + <=10.5 MB Range)
+        long totalRamMb = detectTotalRamMb(activity);
+        boolean constrainedRam = totalRamMb > 0 && totalRamMb <= 2600L;
+        int targetBufferBytes = constrainedRam ? (48 * 1024 * 1024) : (80 * 1024 * 1024);
+        int minBufferMs = constrainedRam ? 12000 : 18000;
+        int maxBufferMs = constrainedRam ? 30000 : 50000;
+        int parallelWorkers = ParallelRangeFetcher.SLOW_CDN_WORKERS;
+
         DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15000, 50000, 1500, 3000)
+            .setAllocator(new DefaultAllocator(true, 64 * 1024))
+            .setBufferDurationsMs(minBufferMs, maxBufferMs, 900, 1800)
+            .setTargetBufferBytes(targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .setBackBuffer(1500, false)
             .build();
-        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(activity)
-            .setEnableDecoderFallback(true);
+        // Force PCM AudioSink so TVs use their hardware Dolby MediaCodec (OMX.realtek.audio.dolby.eac3.decoder)
+        // instead of buggy Realtek speaker non-tunnel offload (rtk_audio_offload 1s underruns).
+        DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(activity) {
+            @Override protected AudioSink buildAudioSink(
+                    Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
+                return new DefaultAudioSink.Builder(context)
+                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(false)
+                    .build();
+            }
+        }
+            .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing();
         String streamUrl = movie.optString("stream");
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory();
         if (streamUrl.contains("video-downloads.googleusercontent.com")) {
             extractors.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
         }
+        DataSource.Factory accelerated = new ParallelRangeDataSource.Factory(
+            http, headers, parallelWorkers, (mbps, workers, parallel) -> {
+                lastParallelMbps = mbps;
+                lastParallelWorkers = parallel ? workers : 1;
+            });
         engine = new ExoPlayer.Builder(activity, renderersFactory)
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(new DefaultMediaSourceFactory(new StripPrefixDataSource.Factory(http), extractors))
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
+            .setMediaSourceFactory(new DefaultMediaSourceFactory(new StripPrefixDataSource.Factory(accelerated), extractors))
             .build();
+        video.setKeepScreenOn(true);
+        acquireWifiLock(activity);
         engine.addAnalyticsListener(new AnalyticsListener() {
             @Override public void onAudioInputFormatChanged(EventTime time, Format format, DecoderReuseEvaluation reuse) {
-                Log.i(TAG, "Audio input lang=" + format.language + " label=" + format.label + " ch=" + format.channelCount);
+                Log.i(TAG, "Audio input lang=" + format.language + " label=" + format.label
+                    + " mime=" + format.sampleMimeType + " ch=" + format.channelCount);
             }
             @Override public void onVideoInputFormatChanged(EventTime time, Format format, DecoderReuseEvaluation reuse) {
-                Log.i(TAG, "Video input " + format.width + "x" + format.height + " bitrate=" + format.bitrate);
+                Log.i(TAG, "Video input " + format.width + "x" + format.height
+                    + " mime=" + format.sampleMimeType + " bitrate=" + format.bitrate);
+            }
+            @Override public void onVideoDecoderInitialized(EventTime time, String decoderName, long initTs, long initDurMs) {
+                videoDecoderName = decoderName != null ? decoderName : "";
+                Log.i(TAG, "Video HW decoder=" + videoDecoderName + " initMs=" + initDurMs);
+            }
+            @Override public void onAudioDecoderInitialized(EventTime time, String decoderName, long initTs, long initDurMs) {
+                audioDecoderName = decoderName != null ? decoderName : "";
+                Log.i(TAG, "Audio HW decoder=" + audioDecoderName + " initMs=" + initDurMs);
+            }
+            @Override public void onDroppedVideoFrames(EventTime time, int droppedFrames, long elapsedMs) {
+                totalDroppedFrames += droppedFrames;
             }
         });
         engine.setAudioAttributes(AudioAttributes.DEFAULT, true);
@@ -391,8 +486,43 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         removeCallbacks(tick);
         removeCallbacks(hideBanner);
         removeCallbacks(nextCountdownStep);
+        releaseWifiLock();
         engine.removeListener(this);
         engine.release();
+    }
+
+    private static long detectTotalRamMb(Context ctx) {
+        try {
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                return mi.totalMem / (1024L * 1024L);
+            }
+        } catch (Throwable ignored) {}
+        return 0L;
+    }
+
+    @SuppressWarnings("deprecation")
+    private void acquireWifiLock(Context ctx) {
+        try {
+            WifiManager wm = (WifiManager) ctx.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                int mode = Build.VERSION.SDK_INT >= 29
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(mode, "Freedooom:4KPlayback");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void releaseWifiLock() {
+        if (wifiLock != null) {
+            try { if (wifiLock.isHeld()) wifiLock.release(); } catch (Throwable ignored) {}
+            wifiLock = null;
+        }
     }
 
     @Override public void onPlayerError(PlaybackException error) {
@@ -406,7 +536,50 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         removeCallbacks(timeout);
         boolean buffering = s == Player.STATE_BUFFERING;
         loading.setVisibility(buffering ? VISIBLE : GONE);
-        if (buffering) postDelayed(timeout, rendered ? 25000L : 14000L);
+        long now = SystemClock.uptimeMillis();
+        if (buffering) {
+            if (rendered && !seekInProgress) {
+                rebufferEnterMs = now;
+                if (rebufferWindowStartMs == 0L || now - rebufferWindowStartMs > 35000L) {
+                    rebufferWindowStartMs = now;
+                    rebufferWindowCount = 1;
+                    rebufferWindowTotalMs = 0L;
+                } else {
+                    rebufferWindowCount++;
+                }
+            }
+            postDelayed(timeout, rendered ? 10000L : 10000L);
+        } else {
+            if (seekInProgress && s == Player.STATE_READY) {
+                long seekMs = seekStartedElapsedMs > 0L ? (now - seekStartedElapsedMs) : 0L;
+                long landedSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
+                Runtime rt = Runtime.getRuntime();
+                long heapUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L);
+                long heapMaxMb = rt.maxMemory() / (1024L * 1024L);
+                Log.i(TAG, "Seek ready: from=" + seekFromSec + "s to=" + seekTargetSec + "s landed=" + landedSec + "s"
+                    + " readyMs=" + seekMs
+                    + " cdnMbps=" + String.format(Locale.ROOT, "%.1f", lastParallelMbps)
+                    + " workers=" + lastParallelWorkers
+                    + " dropped=" + totalDroppedFrames
+                    + " heap=" + heapUsedMb + "/" + heapMaxMb + "MB");
+                seekInProgress = false;
+                seekStartedElapsedMs = 0L;
+            }
+            if (rendered && rebufferEnterMs > 0L) {
+                rebufferWindowTotalMs += Math.max(0L, now - rebufferEnterMs);
+                rebufferEnterMs = 0L;
+                // Sustained mid-playback stutter detector: >=3 rebuffers totaling >=5s inside 35s -> auto-switch fast mirror
+                if (rebufferWindowCount >= 3 && rebufferWindowTotalMs >= 5000L) {
+                    Log.w(TAG, "Sustained rebuffering detected (" + rebufferWindowCount + "x, "
+                        + rebufferWindowTotalMs + "ms in 35s, cdnMbps="
+                        + String.format(Locale.ROOT, "%.1f", lastParallelMbps) + ") -> failing over");
+                    rebufferWindowCount = 0;
+                    rebufferWindowTotalMs = 0L;
+                    post(() -> activity.nativeError(this, 0));
+                    return;
+                }
+            }
+        }
         if (s == Player.STATE_ENDED) {
             save(false);
             refresh();
@@ -696,12 +869,37 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 pause();
                 break;
             case "seek":
+                if (!engine.isCurrentMediaItemSeekable()) {
+                    showNotice("Seeking unavailable on this server · Down → Sources for seekable mirror", 6000L);
+                    break;
+                }
+                seekFromSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
+                seekTargetSec = Math.max(0L, index);
+                seekStartedElapsedMs = SystemClock.uptimeMillis();
+                seekInProgress = true;
+                Log.i(TAG, "Seek requested: from=" + seekFromSec + "s to=" + seekTargetSec + "s");
                 engine.seekTo(index * 1000L);
                 break;
             case "forward":
+                if (!engine.isCurrentMediaItemSeekable()) {
+                    showNotice("Seeking unavailable on this server · Down → Sources for seekable mirror", 6000L);
+                    break;
+                }
+                seekFromSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
+                seekTargetSec = seekFromSec + 10L;
+                seekStartedElapsedMs = SystemClock.uptimeMillis();
+                seekInProgress = true;
                 engine.seekForward();
                 break;
             case "rewind":
+                if (!engine.isCurrentMediaItemSeekable()) {
+                    showNotice("Seeking unavailable on this server · Down → Sources for seekable mirror", 6000L);
+                    break;
+                }
+                seekFromSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
+                seekTargetSec = Math.max(0L, seekFromSec - 10L);
+                seekStartedElapsedMs = SystemClock.uptimeMillis();
+                seekInProgress = true;
                 engine.seekBack();
                 break;
             case "audio":
@@ -734,6 +932,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             String qTag = qualityTagFor(vs.width, vs.height);
             state.put("duration", Math.max(0, engine.getDuration() / 1000))
                 .put("time", engine.getCurrentPosition() / 1000)
+                .put("seekable", engine.isCurrentMediaItemSeekable())
                 .put("width", vs.width)
                 .put("height", vs.height)
                 .put("qualityTag", qTag)

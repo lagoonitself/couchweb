@@ -704,12 +704,29 @@ function openMovie(m,play=false){
     const trusted=await fetchTrustedOrigLang(type,imdb)
     if(trusted&&request===token){origLang=m.lang=trusted;refreshMetaHeader()}
    }
+   if(request===token)triggerPrefetch()
   })().finally(()=>{metadata=null})
   return metadata
  }
 
+ let lastPrefetchKey=''
+ function triggerPrefetch(){
+  if(nativeMovie||request!==token)return
+  if(!imdb&&!m.name)return
+  const pk=`${type}|${imdb||''}|${id||''}|${curSeason}|${curEpisode}|${origLang||''}|${prefLang}`
+  if(pk===lastPrefetchKey)return
+  lastPrefetchKey=pk
+  const q=new URLSearchParams({type,title:m.name||'',year:String(m.releaseInfo||m.year||'').slice(0,4),lang:prefLang})
+  if(imdb)q.set('imdb',imdb)
+  if(id)q.set('id',id)
+  if(origLang)q.set('origLang',origLang)
+  if(type==='series'){q.set('season',String(curSeason));q.set('episode',String(curEpisode))}
+  fetch('/prefetch?'+q).catch(()=>{})
+ }
+
  // Always resolve trusted metadata when description, tmdbId, origLang, or series episode list is missing
  if((imdb||m.id.startsWith('tt'))&&(type==='series'||!m.description||!id||!origLang))resolveMovie()
+ else triggerPrefetch()
 
  const action=button(row,nativeMovie?'▶   Play':playLabel(),start,'play')
  const restartBtn=button(row,'Start over',()=>nativeMovie?launch(0):visit(preferred,0),'restart')
@@ -719,6 +736,7 @@ function openMovie(m,play=false){
   prefLang=localStorage.prefLang=audioLangs[(audioLangs.indexOf(prefLang)+1)%audioLangs.length]
   langBtn.textContent='Audio: '+prefLang
   location.href='freedooom://pref?'+new URLSearchParams({lang:prefLang})
+  triggerPrefetch()
  },'lang')
  const moreBtn=button(row,'More options',()=>showSites(sources.hidden),'change')
  button(row,'Back',goBack)

@@ -482,11 +482,11 @@ final class StreamBackend {
                 }
                 filtered.sort((a, b) -> Integer.compare(preScore(b, id), preScore(a, id)));
 
-                // Always reserve up to 2 parallel verify slots for 4K/2160p releases whose exact audio tracks live inside MKV headers (e.g. "4K MULTi")
+                // Always reserve up to 3 parallel verify slots for 4K/2160p releases whose exact dims & audio live inside MKV/MP4 headers
                 List<RawStremioCandidate> toVerify = new ArrayList<>();
                 int fourKReserved = 0;
                 for (RawStremioCandidate c : filtered) {
-                    if (fourKReserved >= 2) break;
+                    if (fourKReserved >= 3) break;
                     if (c.heightHint >= 2160) {
                         toVerify.add(c);
                         fourKReserved++;
@@ -505,7 +505,7 @@ final class StreamBackend {
                     for (RawStremioCandidate c : toVerify) {
                         futures.add(ecs.submit(() -> new VerifiedCandidate(verifyCandidate(c, spec, health), c.subtitles)));
                     }
-                    long deadline = System.currentTimeMillis() + 3600L;
+                    long deadline = System.currentTimeMillis() + 3800L;
                     long earlyCutDeadline = 0L;
                     int done = 0;
                     try {
@@ -522,11 +522,11 @@ final class StreamBackend {
                                 if (vc != null && vc.info != null) {
                                     verified.add(vc.info);
                                     subs.addAll(vc.subtitles);
-                                    if (vc.info.is4K()
+                                    if (vc.info.isVerified4K()
                                             && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage) == StreamSniffer.AudioEvidence.CONFIRMED
                                             && earlyCutDeadline == 0L) {
-                                        // Verified 4K with confirmed audio arrived: give fast siblings 250ms then return immediately!
-                                        earlyCutDeadline = System.currentTimeMillis() + 250L;
+                                        // Container-verified 4K with confirmed audio arrived: brief 150ms sibling grace then return!
+                                        earlyCutDeadline = System.currentTimeMillis() + 150L;
                                     }
                                 }
                             } catch (Exception ignored) {}

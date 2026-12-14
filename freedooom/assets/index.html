@@ -23,7 +23,7 @@ main,aside{height:100vh;overflow:auto;scrollbar-width:none}
 .hero:before,aside:before{content:"";position:absolute;inset:0 0 -5vh;z-index:-1;background:linear-gradient(0deg,var(--night),transparent 34%),linear-gradient(90deg,var(--night) 21%,#090d12ba 39%,transparent 74%),var(--art) right 33%/79% auto no-repeat}
 h1,h2,p{margin:0}
 h1{font-size:4vw;line-height:1.1;letter-spacing:-.045em;max-width:64vw}
-.hero h1{font:900 7.2vw/.95 sans-serif;letter-spacing:-.06em}
+.hero h1{font:900 5.4vw/1.02 sans-serif;letter-spacing:-.05em;max-width:58vw}
 .meta{color:var(--mint);margin:1.8vh 0;font-size:1.42vw}
 p{max-width:43vw;color:#e0e3e7;line-height:1.48;font-size:1.51vw;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .row{margin:2.6vh 0;flex-wrap:wrap}
@@ -32,6 +32,12 @@ p{max-width:43vw;color:#e0e3e7;line-height:1.48;font-size:1.51vw;display:-webkit
 .row button:focus{background:var(--mint);color:#091411;box-shadow:0 0 0 .21vw #10151b,0 0 0 .42vw white}
 section{position:relative;margin-bottom:2vh}
 h2{font-size:1.93vw;margin:0 5vw;letter-spacing:-.03em}
+.rail-sub{display:block;margin:.25vh 5vw -.8vh;font-size:1.12vw;color:#8f9aa8;font-weight:500}
+.similar-host{width:92vw;margin-top:2.2vh}
+.similar-host h2{margin:0 0 1vh;font-size:1.55vw;color:#e0e5ec}
+.similar-host .strip{padding:1.2vh 0 2.5vh}
+.similar-host .poster{width:11.6vw}
+.similar-host .poster img{height:17.4vw}
 .strip{display:flex;gap:1.4vw;overflow:auto;padding:2.1vh 5vw}
 .poster{flex:none;width:13.8vw;position:relative;text-align:left;border-radius:.7vw;overflow:hidden;background:#232933}
 .poster img{display:block;width:100%;height:20.7vw;object-fit:cover;color:transparent}
@@ -100,6 +106,7 @@ let direct=[],providers=[],providerButton,movieSites=[],preferred='Auto'
 let progress={}
 let prefLang=localStorage.prefLang||'Original'
 let activeDetailContext=null
+let recFeed=null,recDirty=false
 const seriesMetaCache=new Map()
 const origLangCache=JSON.parse(localStorage.origLangCache||'{}')
 const audioLangs=['Original','Telugu','Tamil','Hindi','Malayalam','Kannada','English','Korean','Japanese','Spanish','French']
@@ -187,7 +194,7 @@ function poster(parent,m,badgeText='',progFrac=0){
  el(b,'span',m.name)
  const img=el(b,'img');img.alt='';img.loading='lazy';img.onerror=()=>img.className='broken'
  img.src=m.poster||'missing'
- el(b,'small',m.name+(badgeText?' · '+badgeText:''))
+ el(b,'small',m.name)
  if(badgeText)el(b,'div',badgeText,'badge')
  if(progFrac>0.01&&progFrac<0.98){
   const bar=el(b,'div','','prog')
@@ -200,15 +207,49 @@ function info(parent,m){
  parent.style.setProperty('--art','url('+JSON.stringify(m.background||m.poster||'')+')')
  el(parent,'h1',m.name)
  const typeTag=mediaType(m)==='series'?'Series':''
- el(parent,'div',[typeTag,m.releaseInfo||m.year,m.lang,m.runtime,...(m.genre||m.genres||[]).slice(0,2),m.imdbRating&&'★ '+m.imdbRating].filter(Boolean).join('   ·   '),'meta')
+ const matchTag=m._match>=70?(m._match+'% Match'):''
+ el(parent,'div',[matchTag,typeTag,m.releaseInfo||m.year,m.lang,m.runtime,...(m.genre||m.genres||[]).slice(0,2),m.imdbRating&&'★ '+m.imdbRating].filter(Boolean).join('   ·   '),'meta')
  el(parent,'p',m.description)
+}
+function sendRecEvent(action,m){
+ if(!m)return
+ const q=new URLSearchParams({
+  action,
+  type:mediaType(m),
+  rawId:String(m.id||''),
+  imdb:getImdb(m),
+  id:getTmdb(m),
+  title:m.name||'',
+  year:String(m.releaseInfo||m.year||'').slice(0,4),
+  lang:m.lang||'',
+  genres:(m.genre||m.genres||[]).join(','),
+  rating:String(m.imdbRating||''),
+  poster:m.poster||'',
+  background:m.background||''
+ })
+ fetch('/rec/event?'+q).catch(()=>{})
 }
 function saveButton(row,m){
  const label=()=>saved.some(x=>sameMovie(x,m))?'✓  In my list':'+  My list'
  const b=button(row,label(),()=>{
-  saved=saved.some(x=>sameMovie(x,m))?saved.filter(x=>!sameMovie(x,m)):[m,...saved]
+  const removing=saved.some(x=>sameMovie(x,m))
+  saved=removing?saved.filter(x=>!sameMovie(x,m)):[m,...saved]
   localStorage.saved=JSON.stringify(saved);b.textContent=label()
+  sendRecEvent(removing?'unsave':'save',m)
+  recDirty=true
  })
+}
+function isCleanCatalogItem(m){
+ if(!m||!m.name||!m.id)return false
+ if(m.released){
+  const t=Date.parse(m.released)
+  if(!Number.isNaN(t)&&t>Date.now())return false
+ }
+ const yr=parseInt(String(m.releaseInfo||m.year||'').slice(0,4),10)
+ if(!Number.isNaN(yr)&&yr>new Date().getFullYear())return false
+ const r=parseFloat(m.imdbRating)
+ if(!Number.isNaN(r)&&r>0&&r<5.8)return false
+ return true
 }
 async function get(url,timeout=10000){
  const c=new AbortController(),timer=setTimeout(()=>c.abort(),timeout)
@@ -218,16 +259,21 @@ async function get(url,timeout=10000){
   return await res.json()
  }finally{clearTimeout(timer)}
 }
-async function feed(url,timeout=16000,defaultType='movie'){
+async function feed(url,timeout=16000,defaultType='movie',antiSlop=false){
  const data=(await get(url,timeout)).metas.filter(m=>m.name&&m.id)
- return data.map(({name,id,type,imdb_id,moviedb_id,poster,background,genre,releaseInfo,runtime,imdbRating,description})=>
- ({name,id,type:type||defaultType,imdb_id:imdb_id||(id.startsWith('tt')?id:undefined),moviedb_id,poster,background,genre,releaseInfo,runtime,imdbRating,description}))
+ const mapped=data.map(({name,id,type,imdb_id,moviedb_id,poster,background,genre,genres,releaseInfo,released,runtime,imdbRating,description,lang,country,director,cast})=>
+ ({name,id,type:type||defaultType,imdb_id:imdb_id||(id.startsWith('tt')?id:undefined),moviedb_id,poster,background,genre:genre||genres,releaseInfo,released,runtime,imdbRating,description,lang,country,director,cast}))
+ if(!antiSlop)return mapped
+ const clean=mapped.filter(isCleanCatalogItem)
+ return clean.length>=4?clean:mapped
 }
-function rail(title,list,url,defaultType='movie'){
- const s=el(main,'section'),h=el(s,'h2',title),r=el(s,'div','','strip')
- function paint(items){r.replaceChildren();items.slice(0,20).forEach(m=>poster(r,m))}
+function rail(title,list,url,defaultType='movie',subtitle=''){
+ const s=el(main,'section'),h=el(s,'h2',title)
+ if(subtitle)el(s,'small',subtitle,'rail-sub')
+ const r=el(s,'div','','strip')
+ function paint(items){r.replaceChildren();items.slice(0,20).forEach(m=>poster(r,m,m._badge||''))}
  paint(list)
- if(url)feed(url,16000,defaultType).then(items=>{
+ if(url)feed(url,16000,defaultType,true).then(items=>{
   if(items.length&&s.isConnected&&!r.contains(document.activeElement)){
    paint(items)
    if(url.includes('latest'))h.textContent='Latest releases'
@@ -372,6 +418,7 @@ function nativeProgress(id,seconds,rec){
  }else{
   delete progress[id]
  }
+ recDirty=true
  watching()
  if(!detail.hidden)updateResume(id)
 }
@@ -387,7 +434,73 @@ function updateResume(id){
 function playLabel(){
  return preferred==='Auto'?'▶   Play':'▶   Play ('+preferred+')'
 }
+function paintMlHome(feedData,key,force=false){
+ if(epoch!==key||tab!=='Home'||!detail.hidden)return
+ if(!feedData||!Array.isArray(feedData.rails)||!feedData.rails.length)return
+ recFeed=feedData
+ recDirty=false
+ const active=document.activeElement
+ const activeSection=active?.closest('section')
+ const inStrip=active?.closest('.strip')&&!active?.closest('.watching,.next-eps')
+ if(inStrip&&!force){
+  // Live feed arrived while user is browsing a strip: patch unfocused rails in-place without yanking focus!
+  for(const r of feedData.rails){
+   if(!r||!Array.isArray(r.items)||!r.items.length)continue
+   const sec=[...main.querySelectorAll('section')].find(s=>s.dataset.railId===r.id)
+   if(sec&&sec!==activeSection){
+    const strip=sec.querySelector('.strip')
+    if(strip){strip.replaceChildren();r.items.slice(0,20).forEach(m=>poster(strip,m,m._badge||''))}
+   }
+  }
+  return
+ }
+ const focusedMovie=active?.movie||null
+ const onHero=!!active?.closest('.hero')
+ const onContinue=active?.closest('.watching,.next-eps')?.querySelector('button:focus')?.movie
+
+ main.replaceChildren();main.scrollTop=0
+ const heroMovie=feedData.hero||films[0]
+ const hero=el(main,'div','','hero')
+ info(hero,heroMovie)
+ const actions=el(hero,'div','','row')
+ const playBtn=button(actions,playLabel(),()=>openMovie(heroMovie,true),'play')
+ saveButton(actions,heroMovie)
+
+ const coveredLangs=new Set()
+ for(const r of feedData.rails){
+  if(!r||!Array.isArray(r.items)||!r.items.length)continue
+  if(r.id==='lang_primary'&&r.title){
+   const firstWord=r.title.split(' ')[0]
+   if(languages.includes(firstWord))coveredLangs.add(firstWord)
+  }
+  const sec=rail(r.title,r.items,null,r.type||'movie',r.subtitle||'')
+  if(r.id)sec.dataset.railId=r.id
+ }
+ const langOrder=Array.isArray(feedData.languageOrder)&&feedData.languageOrder.length?feedData.languageOrder:languages
+ let langRails=0
+ for(const lang of langOrder){
+  if(coveredLangs.has(lang)||langRails>=5)continue
+  const list=films.filter(m=>m.lang===lang)
+  if(list.length){rail(lang,list);langRails++}
+ }
+ watching()
+ if(onContinue){
+  const btn=[...main.querySelectorAll('.watching button,.next-eps button')].find(b=>sameMovie(b.movie,onContinue))
+  ;(btn||playBtn).focus()
+ }else if(focusedMovie){
+  const btn=[...main.querySelectorAll('.poster')].find(b=>sameMovie(b.movie,focusedMovie))
+  ;(btn||playBtn).focus()
+ }else if(onHero||!document.activeElement||document.activeElement===document.body){
+  playBtn.focus()
+ }
+}
 function home(){
+ const key=epoch
+ if(recFeed&&!recDirty){
+  paintMlHome(recFeed,key)
+  get('/recommendations?mode=live',12000).then(d=>paintMlHome(d,key)).catch(()=>{})
+  return
+ }
  main.replaceChildren();main.scrollTop=0
  const hero=el(main,'div','','hero'),m=films[0]
  info(hero,m)
@@ -402,6 +515,10 @@ function home(){
  rail('Top rated',[...films].sort((a,b)=>b.imdbRating-a.imdbRating))
  languages.slice(0,6).forEach(lang=>rail(lang,films.filter(m=>m.lang===lang)))
  watching()
+ get('/recommendations?mode=fast',4000).then(d=>{
+  paintMlHome(d,key)
+  return get('/recommendations?mode=live',12000)
+ }).then(d=>paintMlHome(d,key)).catch(()=>{})
 }
 function page(name){
  main.replaceChildren();main.scrollTop=0
@@ -566,7 +683,7 @@ function collection(x){
     }
     items=await resolveTitles(x,year,index.slice(offset,offset+12),key)
     offset+=12
-   }else items=await feed(base+(skip?(base.includes('genre=')?'&':'/')+'skip='+skip:'')+'.json',16000,isSeriesCat?'series':'movie')
+   }else items=await feed(base+(skip?(base.includes('genre=')?'&':'/')+'skip='+skip:'')+'.json',16000,isSeriesCat?'series':'movie',true)
    if(epoch!==key)return
    if(regional&&!items.length){
     more.hidden=offset>=index.length
@@ -648,9 +765,11 @@ function playNextEpisode(season,episode){
 }
 
 function openMovie(m,play=false){
- focusBefore=document.activeElement;detail.hidden=false;detail.replaceChildren()
+ if(detail.hidden)focusBefore=document.activeElement
+ detail.hidden=false;detail.replaceChildren();detail.scrollTop=0
  const token=++request
  const type=mediaType(m)
+ sendRecEvent('detail',m)
  info(detail,m)
  const row=el(detail,'div','','row')
  main.inert=nav.inert=true
@@ -736,14 +855,35 @@ function openMovie(m,play=false){
   prefLang=localStorage.prefLang=audioLangs[(audioLangs.indexOf(prefLang)+1)%audioLangs.length]
   langBtn.textContent='Audio: '+prefLang
   location.href='freedooom://pref?'+new URLSearchParams({lang:prefLang})
+  recDirty=true
   triggerPrefetch()
  },'lang')
  const moreBtn=button(row,'More options',()=>showSites(sources.hidden),'change')
+ button(row,'Not for me',()=>{
+  sendRecEvent('dismiss',m)
+  recDirty=true
+  recFeed=null
+  status.textContent='Removed from recommendations · Taste model updated'
+  setTimeout(()=>{if(request===token&&!detail.hidden){focusBefore=null;goBack()}},320)
+ },'dismiss')
  button(row,'Back',goBack)
  action.focus()
 
  const status=el(detail,'small'),sources=el(detail,'div','','row sources')
  const epHost=el(detail,'div','','ep-host')
+ const simHost=el(detail,'div','','similar-host')
+ if(!nativeMovie){
+  const sq=new URLSearchParams({type,title:m.name||''})
+  if(imdb)sq.set('imdb',imdb)
+  if(id)sq.set('id',id)
+  get('/similar?'+sq,5000).then(items=>{
+   if(request!==token||detail.hidden||!Array.isArray(items)||!items.length)return
+   simHost.replaceChildren()
+   el(simHost,'h2','More like this')
+   const strip=el(simHost,'div','','strip')
+   items.slice(0,10).forEach(item=>poster(strip,item,item._badge||''))
+  }).catch(()=>{})
+ }
 
  function remoteHint(){
   if(nativeMovie)return 'Plays natively in Freedooom   ·   OK: Play/Pause   ·   Left/Right: Scrub   ·   Down: Settings'
@@ -973,8 +1113,16 @@ function goBack(){
   request++
   activeDetailContext=null
   detail.hidden=true;main.inert=nav.inert=false
-  if(tab==='My list'||focusBefore?.closest('.hero'))select(tab)
-  else (focusBefore?.isConnected?focusBefore:main.querySelector('button,input')||$('.current')).focus()
+  const fromContinue=!!focusBefore?.closest('.watching,.next-eps')
+  if(tab==='My list'||focusBefore?.closest('.hero')||(!focusBefore&&tab==='Home')){
+   select(tab)
+  }else{
+   ;(focusBefore?.isConnected?focusBefore:main.querySelector('button,input')||$('.current')).focus()
+   if(tab==='Home'&&recDirty&&(recFeed||fromContinue)){
+    const key=epoch
+    get('/recommendations?mode=fast',4000).then(d=>paintMlHome(d,key,true)).catch(()=>{})
+   }
+  }
  }else if(prior){
   const old=prior;select(tab);[...main.querySelectorAll('button')].find(b=>b.textContent===old)?.focus()
  }else if(tab!=='Home')select('Home')
@@ -1006,7 +1154,7 @@ document.addEventListener('keydown',e=>{
  if(!best&&vertical&&!forward&&detail.hidden){main.scrollTop=0;$('.current').focus();return}
  if(best){
   best.focus({preventScroll:true})
-  if(best.closest('.sources')||best.closest('.ep-host'))best.scrollIntoView({block:'nearest'})
+  if(best.closest('.sources')||best.closest('.ep-host')||best.closest('.similar-host'))best.scrollIntoView({block:'nearest',inline:'center'})
   if(best.closest('main')){
    if(best.closest('.hero'))main.scrollTop=0
    else {
@@ -1026,6 +1174,10 @@ Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress'
  direct=streams.map(({stream,...movie})=>({...movie,type:'movie'}))
  films=data.map(m=>({...m,type:'movie'}))
  for(const name of ['Home','Discover','Languages','Genres','My list','Search','Providers'])button(nav,name,()=>select(name))
+ if(!localStorage.recSavedSyncedV1&&saved.length){
+  localStorage.recSavedSyncedV1='1'
+  saved.slice(0,20).forEach(m=>sendRecEvent('save',m))
+ }
  select('Home')
 })
 </script></html>

@@ -24,7 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -86,6 +88,8 @@ public class MainActivity extends Activity {
     private final ProviderHealth providerHealth = new ProviderHealth();
 
     private BackendResolver backendResolver;
+    private CatalogRecommender catalogRecommender;
+    private final Object recEventLock = new Object();
     private FrameLayout resolverOverlay;
     private TextView resolverTitle;
     private TextView resolverStatus;
@@ -140,6 +144,8 @@ public class MainActivity extends Activity {
             }
             List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
             backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
+            catalogRecommender = new CatalogRecommender(
+                getCacheDir(), readAssetText("catalog.json"), CatalogRecommender.defaultStarterSeriesAndAnime());
         } catch (IOException | org.json.JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -184,7 +190,13 @@ public class MainActivity extends Activity {
                     if (path.equals("pref")) return text(preferredLanguage);
                     if (path.equals("manrope.woff2")) return asset(path, "font/woff2");
                     if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json"))
-                        return text(MovieSources.catalog(path));
+                        return text(filterTmdbCatalogAntiSlop(MovieSources.catalog(path), path.contains("latest")));
+                    if (path.equals("recommendations")) return text(handleRecommendationsRequest(uri));
+                    if (path.equals("similar")) return text(handleSimilarRequest(uri));
+                    if (path.equals("rec/event")) {
+                        handleRecEventRequest(uri);
+                        return text("ok");
+                    }
                     if (path.equals("releases")) return text(MovieSources.releases(
                         uri.getQueryParameter("language"), uri.getQueryParameter("year")));
                     if (path.equals("origlang")) return text(resolveAndCacheOrigLang(
@@ -239,6 +251,134 @@ public class MainActivity extends Activity {
             "", season, episode, canonOrig != null ? canonOrig : "", reqLang);
         backendResolver.prefetch(prefetchId);
         Log.i(TAG, "Predictive 4K prefetch started for " + prefetchId.displayTitle() + " (" + reqLang + ")");
+    }
+
+    private String handleRecommendationsRequest(android.net.Uri uri) {
+        if (catalogRecommender == null) return "{}";
+        boolean allowNet = "live".equalsIgnoreCase(uri.getQueryParameter("mode"));
+        String posJson = progress.getString("positions", "{}");
+        String savedJson = progress.getString("savedList", "[]");
+        String eventsJson = progress.getString("recEvents", "[]");
+        RecommendationEngine.HomeFeed feed = catalogRecommender.recommend(
+            posJson, savedJson, eventsJson, preferredLanguage, allowNet);
+        Log.i(TAG, "ML RecSys mode=" + (allowNet ? "live" : "fast")
+            + " candidates=" + feed.rawCandidates
+            + " slopRejected=" + feed.filteredOutSlop
+            + " alpha=" + String.format(Locale.US, "%.2f", feed.model.personalizationAlpha)
+            + " pos=" + feed.model.positiveCount + " neg=" + feed.model.negativeCount
+            + " topLangs=" + feed.model.topLanguages(3)
+            + " topGenres=" + feed.model.topGenres(3)
+            + " rails=" + feed.rails.size()
+            + " computeMs=" + feed.computeMs);
+        return MiniJson.stringify(feed.toJsonMap());
+    }
+
+    private String handleSimilarRequest(android.net.Uri uri) {
+        if (catalogRecommender == null) return "[]";
+        String type = uri.getQueryParameter("type");
+        String imdb = uri.getQueryParameter("imdb");
+        String id = uri.getQueryParameter("id");
+        String title = uri.getQueryParameter("title");
+        String posJson = progress.getString("positions", "{}");
+        String savedJson = progress.getString("savedList", "[]");
+        String eventsJson = progress.getString("recEvents", "[]");
+        List<Map<String, Object>> sims = catalogRecommender.similar(
+            type, imdb, id, title, posJson, savedJson, eventsJson, preferredLanguage, 10);
+        return MiniJson.stringify(sims);
+    }
+
+    private void handleRecEventRequest(android.net.Uri uri) {
+        String action = uri.getQueryParameter("action");
+        if (action == null || action.isEmpty()) return;
+        String type = "series".equalsIgnoreCase(uri.getQueryParameter("type")) ? "series" : "movie";
+        String imdb = MediaIdentity.cleanImdb(uri.getQueryParameter("imdb"));
+        String tmdb = MediaIdentity.cleanTmdb(uri.getQueryParameter("id"));
+        String rawId = uri.getQueryParameter("rawId");
+        String title = uri.getQueryParameter("title");
+        String year = uri.getQueryParameter("year");
+        String lang = uri.getQueryParameter("lang");
+        String genres = uri.getQueryParameter("genres");
+        String rating = uri.getQueryParameter("rating");
+        String poster = uri.getQueryParameter("poster");
+        String background = uri.getQueryParameter("background");
+        recordRecSignal(action, type, imdb, tmdb, rawId, title, year, lang, genres, rating, poster, background);
+    }
+
+    private void recordRecSignal(String action, String type, String imdb, String tmdb, String rawId,
+                                 String title, String year, String lang, String genres,
+                                 String rating, String poster, String background) {
+        String cleanImdb = MediaIdentity.cleanImdb(imdb);
+        String cleanTmdb = MediaIdentity.cleanTmdb(tmdb);
+        String key = !cleanImdb.isEmpty() ? cleanImdb : (!cleanTmdb.isEmpty() ? ("tmdb:" + cleanTmdb) : (rawId != null ? rawId : ""));
+        if (key.isEmpty()) return;
+        synchronized (recEventLock) {
+            try {
+                JSONArray events = new JSONArray(progress.getString("recEvents", "[]"));
+                JSONArray next = new JSONArray();
+                for (int i = 0; i < events.length(); i++) {
+                    JSONObject ev = events.optJSONObject(i);
+                    if (ev == null) continue;
+                    String evId = ev.optString("id", "");
+                    String evImdb = ev.optString("imdb", "");
+                    String evAction = ev.optString("action", "");
+                    boolean same = (!cleanImdb.isEmpty() && cleanImdb.equals(evImdb)) || key.equals(evId);
+                    // Drop stale duplicate of same action, or drop prior save on unsave, or drop dismiss on explicit play/save
+                    if (same && (action.equals(evAction)
+                            || ("unsave".equals(action) && "save".equals(evAction))
+                            || (("play".equals(action) || "save".equals(action)) && "dismiss".equals(evAction)))) {
+                        continue;
+                    }
+                    next.put(ev);
+                }
+                if (!"unsave".equals(action)) {
+                    JSONObject rec = new JSONObject();
+                    rec.put("action", action);
+                    rec.put("type", "series".equalsIgnoreCase(type) ? "series" : "movie");
+                    rec.put("id", key);
+                    if (!cleanImdb.isEmpty()) rec.put("imdb", cleanImdb);
+                    if (!cleanTmdb.isEmpty()) rec.put("tmdb", cleanTmdb);
+                    rec.put("ts", System.currentTimeMillis());
+                    if (title != null && !title.isEmpty()) {
+                        JSONObject meta = new JSONObject();
+                        meta.put("id", key);
+                        if (!cleanImdb.isEmpty()) meta.put("imdb_id", cleanImdb);
+                        if (!cleanTmdb.isEmpty()) meta.put("moviedb_id", cleanTmdb);
+                        meta.put("type", "series".equalsIgnoreCase(type) ? "series" : "movie");
+                        meta.put("name", title);
+                        if (year != null && !year.isEmpty()) meta.put("releaseInfo", year);
+                        if (lang != null && !lang.isEmpty()) meta.put("lang", lang);
+                        if (genres != null && !genres.isEmpty()) meta.put("genre", genres);
+                        if (rating != null && !rating.isEmpty()) meta.put("imdbRating", rating);
+                        if (poster != null && !poster.isEmpty()) meta.put("poster", poster);
+                        if (background != null && !background.isEmpty()) meta.put("background", background);
+                        rec.put("meta", meta);
+                    }
+                    next.put(rec);
+                }
+                // Keep bounded ring buffer of latest 250 signals
+                JSONArray trimmed = new JSONArray();
+                int start = Math.max(0, next.length() - 250);
+                for (int i = start; i < next.length(); i++) trimmed.put(next.get(i));
+                progress.edit().putString("recEvents", trimmed.toString()).apply();
+                Log.i(TAG, "ML signal recorded: action=" + action + " key=" + key + " title=" + title);
+            } catch (org.json.JSONException ignored) {}
+        }
+    }
+
+    private String filterTmdbCatalogAntiSlop(String rawJson, boolean strictNew) {
+        if (rawJson == null || rawJson.isEmpty()) return rawJson;
+        List<RecommendationEngine.MediaItem> parsed = CatalogRecommender.parseCinemetaMetas(rawJson, "movie", "tmdb");
+        if (parsed.isEmpty()) return rawJson;
+        long nowMs = System.currentTimeMillis();
+        List<Map<String, Object>> clean = new ArrayList<>();
+        for (RecommendationEngine.MediaItem m : parsed) {
+            if (RecommendationEngine.passesAntiSlop(m, nowMs, strictNew)) {
+                clean.add(m.toClientMap(0, "", ""));
+            }
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("metas", clean);
+        return MiniJson.stringify(out);
     }
 
     private boolean libraryPaused;
@@ -329,6 +469,8 @@ public class MainActivity extends Activity {
         deviceFailed4kDecode = false;
         deviceUnsupportedDolbyAudio = false;
         playPressedElapsedMs = SystemClock.uptimeMillis();
+        recordRecSignal("play", mediaType, currentImdbId, currentTmdbId, currentMovieId,
+            currentMovieTitle, currentYear, currentOriginalLanguage, "", "", currentPoster, currentBackground);
 
         if ("DeepSearch".equalsIgnoreCase(site)) {
             startOptInWebSearch(null);

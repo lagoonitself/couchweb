@@ -66,6 +66,83 @@ final class MiniJson {
         return def;
     }
 
+    static double numDouble(Map<String, Object> obj, String key, double def) {
+        if (obj == null) return def;
+        Object v = obj.get(key);
+        if (v instanceof Number) return ((Number) v).doubleValue();
+        if (v instanceof String) {
+            String s = ((String) v).trim();
+            if (!s.isEmpty()) {
+                try { return Double.parseDouble(s); } catch (NumberFormatException ignored) {}
+            }
+        }
+        return def;
+    }
+
+    static String stringify(Object value) {
+        StringBuilder sb = new StringBuilder(256);
+        writeJson(sb, value);
+        return sb.toString();
+    }
+
+    private static void writeJson(StringBuilder sb, Object value) {
+        if (value == null) {
+            sb.append("null");
+        } else if (value instanceof Boolean) {
+            sb.append((Boolean) value ? "true" : "false");
+        } else if (value instanceof Number) {
+            double d = ((Number) value).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) sb.append("0");
+            else if (value instanceof Integer || value instanceof Long) sb.append(value);
+            else sb.append(value);
+        } else if (value instanceof String) {
+            writeEscaped(sb, (String) value);
+        } else if (value instanceof Map<?, ?>) {
+            sb.append('{');
+            boolean first = true;
+            for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) {
+                if (e.getKey() == null) continue;
+                if (!first) sb.append(',');
+                first = false;
+                writeEscaped(sb, String.valueOf(e.getKey()));
+                sb.append(':');
+                writeJson(sb, e.getValue());
+            }
+            sb.append('}');
+        } else if (value instanceof Iterable<?>) {
+            sb.append('[');
+            boolean first = true;
+            for (Object item : (Iterable<?>) value) {
+                if (!first) sb.append(',');
+                first = false;
+                writeJson(sb, item);
+            }
+            sb.append(']');
+        } else {
+            writeEscaped(sb, String.valueOf(value));
+        }
+    }
+
+    private static void writeEscaped(StringBuilder sb, String text) {
+        sb.append('"');
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        sb.append('"');
+    }
+
     private void skipWs() {
         while (pos < s.length()) {
             char c = s.charAt(pos);

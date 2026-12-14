@@ -11,6 +11,8 @@ javac --release 11 -d build/checks \
   src/StreamBackend.java \
   src/BackendResolver.java \
   src/MovieSources.java \
+  src/RecommendationEngine.java \
+  src/CatalogRecommender.java \
   tests/{PlaybackWatch,Checks,Providers}.java
 java -ea -cp build/checks com.freedooom.tv.Checks
 "${PYTHON:-python3}" tests/providers.py

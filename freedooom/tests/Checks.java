@@ -511,6 +511,9 @@ public class Checks {
         // ParallelRangeFetcher: real localhost HTTP 206 multi-connection assembly, seek, and HTTP 200 bypass
         verifyParallelRangeFetcher();
 
+        // On-device ML RecommendationEngine: anti-slop gate, Empirical-Bayes, SGD logistic regression, negative learning, MMR, item-item similarity
+        verifyRecommendationEngine();
+
         // Monotonic cancellation suppresses late completion callback
         java.util.concurrent.atomic.AtomicBoolean leakedCallback = new java.util.concurrent.atomic.AtomicBoolean(false);
         StreamBackend.Provider slowProvider = new StreamBackend.Provider() {
@@ -699,5 +702,239 @@ public class Checks {
         } finally {
             server.stop(0);
         }
+    }
+
+    private static RecommendationEngine.MediaItem mkItem(
+            String imdb, String type, String name, String year, String released,
+            double rating, String lang, String country, String[] genres, String[] dirs,
+            String[] cast, String desc, int runtimeMin, double trakt, int sitelinks) {
+        RecommendationEngine.MediaItem m = new RecommendationEngine.MediaItem();
+        m.id = imdb;
+        m.imdbId = imdb;
+        m.type = type;
+        m.name = name;
+        m.releaseInfo = year;
+        m.year = RecommendationEngine.extractYear(year, released);
+        m.released = released;
+        m.releasedEpochMs = RecommendationEngine.parseReleasedEpochMs(released);
+        m.imdbRating = rating;
+        m.lang = lang;
+        m.country = country;
+        m.genres = new java.util.ArrayList<>(Arrays.asList(genres));
+        m.directors = new java.util.ArrayList<>(Arrays.asList(dirs));
+        m.cast = new java.util.ArrayList<>(Arrays.asList(cast));
+        m.description = desc;
+        m.runtime = runtimeMin > 0 ? (runtimeMin + " min") : "";
+        m.runtimeMin = runtimeMin;
+        m.poster = "https://img.example/" + imdb + ".jpg";
+        m.background = "https://img.example/" + imdb + "_bg.jpg";
+        m.trakt = trakt;
+        m.sitelinks = sitelinks;
+        m.sourceTag = "test";
+        return m;
+    }
+
+    private static void verifyRecommendationEngine() {
+        long nowMs = RecommendationEngine.parseReleasedEpochMs("2026-12-14T12:00:00.000Z");
+
+        // 1. Anti-slop gate rejects future unreleased, low-rated slop, unrated placeholders, and short non-doc clips
+        RecommendationEngine.MediaItem futureSlop = mkItem(
+            "tt9000001", "movie", "Avengers: Doomsday", "2026", "2026-12-20T00:00:00.000Z",
+            0.0, "English", "United States", new String[]{"Action", "Sci-Fi"}, new String[]{"Russo"},
+            new String[]{"Actor A"}, "Future unreleased blockbuster.", 150, 800, 30);
+        RecommendationEngine.MediaItem lowRatedSlop = mkItem(
+            "tt23790696", "movie", "The Raja Saab", "2026", "2026-01-09T00:00:00.000Z",
+            3.1, "Telugu", "India", new String[]{"Action", "Comedy"}, new String[]{"Maruthi"},
+            new String[]{"Prabhas"}, "Low rated slop.", 140, 64, 6);
+        RecommendationEngine.MediaItem unratedPlaceholder = mkItem(
+            "tt9000002", "movie", "The Mosquito Bowl", "2026", "",
+            0.0, "English", "United States", new String[]{"Drama"}, new String[]{},
+            new String[]{}, "No votes yet.", 110, 12, 0);
+        RecommendationEngine.MediaItem shortPromo = mkItem(
+            "tt9000003", "movie", "Random Behind The Scenes", "2025", "2025-05-01T00:00:00.000Z",
+            7.5, "English", "United States", new String[]{"Drama"}, new String[]{"Dir"},
+            new String[]{"Star"}, "Short promo clip.", 25, 100, 5);
+        RecommendationEngine.MediaItem acclaimedNew = mkItem(
+            "tt34365591", "movie", "Mahavatar Narsimha", "2025", "2025-08-01T00:00:00.000Z",
+            8.5, "Telugu", "India", new String[]{"Action", "Drama"}, new String[]{"Ashwin Kumar"},
+            new String[]{"Aditya Raj Sharma"}, "Mythological epic warrior battle for dharma.", 135, 120, 12);
+
+        assert !RecommendationEngine.passesAntiSlop(futureSlop, nowMs, false) : "Future unreleased movie must be rejected";
+        assert !RecommendationEngine.passesAntiSlop(lowRatedSlop, nowMs, false) : "3.1-rated slop must be rejected";
+        assert !RecommendationEngine.passesAntiSlop(unratedPlaceholder, nowMs, false) : "Unrated placeholder must be rejected";
+        assert !RecommendationEngine.passesAntiSlop(shortPromo, nowMs, false) : "25-min non-doc movie must be rejected";
+        assert RecommendationEngine.passesAntiSlop(acclaimedNew, nowMs, false) : "Acclaimed released hit must pass";
+        assert RecommendationEngine.passesAntiSlop(acclaimedNew, nowMs, true) : "Acclaimed 2025 hit must pass strict new release";
+
+        // 2. Empirical-Bayes rating shrinkage tames tiny-vote 9.7 outliers below high-notoriety 8.5 classics
+        RecommendationEngine.MediaItem tinyVoteOutlier = mkItem(
+            "tt9000004", "movie", "Itllu Arjuna", "2026", "2026-03-01T00:00:00.000Z",
+            9.7, "Telugu", "India", new String[]{"Action"}, new String[]{"Mahesh Uppala"},
+            new String[]{"Newcomer"}, "Tiny sample rating.", 130, 3, 0);
+        RecommendationEngine.MediaItem sitaRamam = mkItem(
+            "tt20850406", "movie", "Sita Ramam", "2022", "2022-08-05T00:00:00.000Z",
+            8.5, "Telugu", "India", new String[]{"Action", "Drama", "Romance"}, new String[]{"Hanu Raghavapudi"},
+            new String[]{"Dulquer Salmaan", "Mrunal Thakur", "Rashmika Mandanna"},
+            "An orphan soldier in Kashmir receives love letters from a mysterious woman across war borders.", 163, 260, 18);
+        assert RecommendationEngine.bayesianQuality(sitaRamam) > RecommendationEngine.bayesianQuality(tinyVoteOutlier)
+            : "Bayesian shrinkage must rank high-notoriety 8.5 above tiny-vote 9.7 outlier";
+
+        // 3. Build rich pool for SGD Logistic Regression, People Graph, Language Preference, and MMR checks
+        RecommendationEngine.MediaItem pushpa = mkItem(
+            "tt9389998", "movie", "Pushpa: The Rise", "2021", "2021-12-17T00:00:00.000Z",
+            7.6, "Telugu", "India", new String[]{"Action", "Crime", "Drama"}, new String[]{"Sukumar"},
+            new String[]{"Allu Arjun", "Rashmika Mandanna", "Fahadh Faasil"},
+            "A labourer rises through the smuggling syndicate of red sandalwood forests.", 179, 310, 22);
+        RecommendationEngine.MediaItem rrr = mkItem(
+            "tt8178634", "movie", "RRR", "2022", "2022-03-25T00:00:00.000Z",
+            7.8, "Telugu", "India", new String[]{"Action", "Adventure", "Drama"}, new String[]{"S. S. Rajamouli"},
+            new String[]{"N. T. Rama Rao Jr.", "Ram Charan", "Alia Bhatt"},
+            "Two fearless revolutionaries fight colonial rule in an epic friendship.", 187, 500, 35);
+        RecommendationEngine.MediaItem hiNanna = mkItem(
+            "tt25433734", "movie", "Hi Nanna", "2023", "2023-12-07T00:00:00.000Z",
+            8.2, "Telugu", "India", new String[]{"Drama", "Romance"}, new String[]{"Shouryuv"},
+            new String[]{"Nani", "Mrunal Thakur"},
+            "A devoted father tells his daughter the heartfelt love story of her mother.", 155, 180, 14);
+        RecommendationEngine.MediaItem hanuNext = mkItem(
+            "tt9000010", "movie", "Fauji", "2026", "2026-04-10T00:00:00.000Z",
+            7.9, "Telugu", "India", new String[]{"Action", "Drama", "Romance"}, new String[]{"Hanu Raghavapudi"},
+            new String[]{"Dulquer Salmaan", "Rashmika Mandanna"},
+            "A fearless soldier writes letters during wartime romance across borders.", 162, 150, 10);
+        RecommendationEngine.MediaItem genericTelugu = mkItem(
+            "tt9000011", "movie", "Other Telugu Film", "2026", "2026-04-10T00:00:00.000Z",
+            7.9, "Telugu", "India", new String[]{"Action", "Drama", "Romance"}, new String[]{"Unknown Director"},
+            new String[]{"Unrelated Star A", "Unrelated Star B"},
+            "A standard story set in a coastal town.", 162, 150, 10);
+        RecommendationEngine.MediaItem dhurandhar = mkItem(
+            "tt39139925", "movie", "Dhurandhar: The Revenge", "2026", "2026-03-19T00:00:00.000Z",
+            8.2, "Hindi", "India", new String[]{"Action", "Crime", "Thriller"}, new String[]{"Aditya Dhar"},
+            new String[]{"Ranveer Singh", "Akshaye Khanna"},
+            "An undercover intelligence operative dismantles a terror syndicate.", 158, 190, 16);
+        RecommendationEngine.MediaItem horrorA = mkItem(
+            "tt9000020", "movie", "Haunted Basement", "2025", "2025-10-15T00:00:00.000Z",
+            7.4, "English", "United States", new String[]{"Horror", "Mystery"}, new String[]{"Horror Dir"},
+            new String[]{"Scream Actor"}, "A demonic ghost haunts a cursed farmhouse in the woods.", 94, 210, 12);
+        RecommendationEngine.MediaItem horrorB = mkItem(
+            "tt9000021", "movie", "Cursed Attic", "2025", "2025-10-20T00:00:00.000Z",
+            7.5, "English", "United States", new String[]{"Horror", "Mystery"}, new String[]{"Horror Dir"},
+            new String[]{"Scream Actor"}, "A cursed ghost terrorizes a family in a dark farmhouse.", 92, 220, 12);
+        RecommendationEngine.MediaItem frenchComedy = mkItem(
+            "tt9000022", "movie", "Parisian Pastry", "2024", "2024-05-12T00:00:00.000Z",
+            7.3, "French", "France", new String[]{"Comedy"}, new String[]{"Chef Dir"},
+            new String[]{"French Comic"}, "A clumsy baker competes in a hilarious croissant tournament.", 96, 170, 11);
+        RecommendationEngine.MediaItem dune2 = mkItem(
+            "tt15239678", "movie", "Dune: Part Two", "2024", "2024-03-01T00:00:00.000Z",
+            8.4, "English", "United States", new String[]{"Sci-Fi", "Adventure", "Action"}, new String[]{"Denis Villeneuve"},
+            new String[]{"Timothee Chalamet", "Zendaya"}, "Paul Atreides unites with the Fremen across desert wars.", 166, 600, 40);
+        RecommendationEngine.MediaItem breakingBad = mkItem(
+            "tt0903747", "series", "Breaking Bad", "2008", "2008-01-20T00:00:00.000Z",
+            9.5, "English", "United States", new String[]{"Crime", "Drama", "Thriller"}, new String[]{"Vince Gilligan"},
+            new String[]{"Bryan Cranston", "Aaron Paul"}, "A chemistry teacher builds a crime empire.", 49, 900, 60);
+        RecommendationEngine.MediaItem onePiece = mkItem(
+            "tt0388629", "series", "One Piece", "1999", "1999-10-20T00:00:00.000Z",
+            9.0, "Japanese", "Japan", new String[]{"Animation", "Action", "Adventure"}, new String[]{"Konosuke Uda"},
+            new String[]{"Mayumi Tanaka"}, "Pirate crew sails for the greatest treasure.", 24, 850, 55);
+
+        java.util.List<RecommendationEngine.MediaItem> pool = Arrays.asList(
+            futureSlop, lowRatedSlop, unratedPlaceholder, shortPromo, acclaimedNew, tinyVoteOutlier,
+            sitaRamam, pushpa, rrr, hiNanna, hanuNext, genericTelugu, dhurandhar,
+            horrorA, horrorB, frenchComedy, dune2, breakingBad, onePiece);
+
+        // User completed Sita Ramam + watched 75% of Pushpa + saved RRR
+        java.util.List<RecommendationEngine.UserSignal> signals = Arrays.asList(
+            new RecommendationEngine.UserSignal("movie:tt20850406", "tt20850406", "", "movie",
+                1.0, 1.25, nowMs - 86_400_000L, "complete", sitaRamam),
+            new RecommendationEngine.UserSignal("movie:tt9389998", "tt9389998", "", "movie",
+                0.78, 1.05, nowMs - 2 * 86_400_000L, "watch", pushpa),
+            new RecommendationEngine.UserSignal("movie:tt8178634", "tt8178634", "", "movie",
+                0.85, 1.0, nowMs - 3 * 86_400_000L, "save", rrr)
+        );
+
+        RecommendationEngine.HomeFeed feed = RecommendationEngine.buildHomeFeed(
+            pool, signals, "Original", CatalogRecommender.ALL_LANGUAGES, nowMs);
+
+        // Slop rejected count must include futureSlop, lowRatedSlop, unratedPlaceholder, shortPromo
+        assert feed.filteredOutSlop >= 4 : "Expected >=4 slop items rejected, got " + feed.filteredOutSlop;
+        // Model learned Telugu as #1 language and Action/Drama as top genres
+        assert "Telugu".equals(feed.languageOrder.get(0)) : "Expected Telugu #1 language, got " + feed.languageOrder;
+        assert feed.model.topGenres(3).contains("Action") && feed.model.topGenres(3).contains("Drama")
+            : "Expected Action & Drama learned, got " + feed.model.topGenres(4);
+
+        // Director + Cast graph check: Fauji (same director Hanu Raghavapudi & Dulquer/Rashmika) MUST beat identical genericTelugu!
+        RecommendationEngine.ScoredItem scHanu = RecommendationEngine.scoreItem(hanuNext, feed.model, nowMs, false);
+        RecommendationEngine.ScoredItem scGeneric = RecommendationEngine.scoreItem(genericTelugu, feed.model, nowMs, false);
+        RecommendationEngine.ScoredItem scHorror = RecommendationEngine.scoreItem(horrorA, feed.model, nowMs, false);
+        RecommendationEngine.ScoredItem scFrench = RecommendationEngine.scoreItem(frenchComedy, feed.model, nowMs, false);
+        assert scHanu.totalScore > scGeneric.totalScore
+            : "Director+cast match must outscore generic same-genre film: " + scHanu.totalScore + " vs " + scGeneric.totalScore;
+        assert scHanu.modelProb > scHorror.modelProb + 0.15
+            : "SGD Logistic Regression must predict much higher probability for Telugu Action-Drama than English Horror: "
+                + scHanu.modelProb + " vs " + scHorror.modelProb;
+        assert scGeneric.totalScore > scFrench.totalScore : "Telugu Action-Drama must beat unrelated French Comedy";
+
+        // Verify Home rails exist & zero slop leaks into ANY rail
+        boolean hasTopPicks = false, hasNewAcclaimed = false, hasBecauseWatched = false;
+        for (RecommendationEngine.Rail r : feed.rails) {
+            if ("top_picks".equals(r.id)) hasTopPicks = true;
+            if ("new_acclaimed".equals(r.id)) {
+                hasNewAcclaimed = true;
+                for (RecommendationEngine.ScoredItem si : r.items) {
+                    assert si.item.imdbRating >= RecommendationEngine.MIN_NEW_RELEASE_FLOOR
+                        : "New & acclaimed leaked low rating: " + si.item.name;
+                    assert si.item.releasedEpochMs <= nowMs : "New & acclaimed leaked future movie: " + si.item.name;
+                }
+            }
+            if ("because_watched".equals(r.id)) {
+                hasBecauseWatched = true;
+                assert r.title.contains("Sita Ramam") : "Expected Because you watched Sita Ramam, got " + r.title;
+            }
+            for (RecommendationEngine.ScoredItem si : r.items) {
+                assert !"tt9000001".equals(si.item.imdbId) : "Future slop leaked into rail " + r.id;
+                assert !"tt23790696".equals(si.item.imdbId) : "Low-rated slop leaked into rail " + r.id;
+                assert !"tt9000002".equals(si.item.imdbId) : "Unrated slop leaked into rail " + r.id;
+            }
+        }
+        assert hasTopPicks && hasNewAcclaimed && hasBecauseWatched
+            : "Expected top_picks, new_acclaimed, and because_watched rails";
+
+        // 4. Online Negative Learning ("Not for me"): dismissing horrorA hides it AND lowers SGD probability for unseen horrorB!
+        double horrorBProbBefore = RecommendationEngine.scoreItem(horrorB, feed.model, nowMs, false).modelProb;
+        java.util.List<RecommendationEngine.UserSignal> withDismiss = new java.util.ArrayList<>(signals);
+        withDismiss.add(new RecommendationEngine.UserSignal("movie:tt9000020", "tt9000020", "", "movie",
+            -1.0, 1.35, nowMs, "dismiss", horrorA));
+        RecommendationEngine.HomeFeed feedAfterDismiss = RecommendationEngine.buildHomeFeed(
+            pool, withDismiss, "Original", CatalogRecommender.ALL_LANGUAGES, nowMs);
+        double horrorBProbAfter = RecommendationEngine.scoreItem(horrorB, feedAfterDismiss.model, nowMs, false).modelProb;
+        assert horrorBProbAfter < horrorBProbBefore
+            : "Dismissing Horror A must lower SGD probability for unseen Horror B: "
+                + horrorBProbAfter + " vs " + horrorBProbBefore;
+        for (RecommendationEngine.Rail r : feedAfterDismiss.rails) {
+            for (RecommendationEngine.ScoredItem si : r.items) {
+                assert !"tt9000020".equals(si.item.imdbId) : "Dismissed movie must never reappear in any rail";
+            }
+        }
+
+        // 5. Item-item similarity ("More like this") for Sita Ramam ranks Fauji/Hi Nanna above Horror
+        java.util.List<RecommendationEngine.ScoredItem> sims = RecommendationEngine.similarTo(
+            sitaRamam, pool, feed.model, nowMs, 5);
+        assert !sims.isEmpty() && ("tt9000010".equals(sims.get(0).item.imdbId) || "tt25433734".equals(sims.get(0).item.imdbId))
+            : "Top similar to Sita Ramam should be Fauji or Hi Nanna, got " + (sims.isEmpty() ? "empty" : sims.get(0).item.name);
+
+        // 6. Real progress/event JSON round-trip parser + Wikidata release parser
+        String progJson = "{\"movie:tt20850406\":{\"seconds\":8500,\"duration\":9600,\"completed\":true,\"updated\":" + nowMs
+            + ",\"meta\":{\"id\":\"tt20850406\",\"imdb_id\":\"tt20850406\",\"type\":\"movie\",\"name\":\"Sita Ramam\",\"lang\":\"Telugu\"}}}";
+        String evJson = "[{\"action\":\"dismiss\",\"type\":\"movie\",\"id\":\"tt9000020\",\"imdb\":\"tt9000020\",\"ts\":" + nowMs + "}]";
+        java.util.List<RecommendationEngine.UserSignal> parsedSigs = RecommendationEngine.parseSignalsFromState(
+            progJson, "[]", evJson, nowMs);
+        assert parsedSigs.size() == 2 && parsedSigs.get(0).label == 1.0 && parsedSigs.get(1).label == -1.0;
+
+        String wdJson = "{\"results\":{\"bindings\":[{\"imdb\":{\"value\":\"tt34365591\"},\"sitelinks\":{\"value\":\"12\"}}]}}";
+        java.util.Map<String, Integer> wdParsed = CatalogRecommender.parseWikidataReleases(wdJson);
+        assert wdParsed.getOrDefault("tt34365591", 0) == 12 : "Wikidata release parser failed";
+
+        // 7. MiniJson.stringify round-trip on complete HomeFeed JSON
+        String feedJson = MiniJson.stringify(feed.toJsonMap());
+        java.util.Map<String, Object> roundTrip = MiniJson.asObject(MiniJson.parse(feedJson));
+        assert roundTrip != null && MiniJson.asArray(roundTrip.get("rails")).size() == feed.rails.size();
     }
 }

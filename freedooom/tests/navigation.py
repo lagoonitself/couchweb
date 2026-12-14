@@ -218,6 +218,39 @@ with sync_playwright() as pw:
         page.evaluate('nativeProgress("tt1727587",0);nativeProgress("movie:tt20850406",0);nativeProgress("series:tt11737520:s1e1",0)')
         assert page.locator('.watching').count() == 0
 
+        if w == 1920:
+            # 10. ML Recommendation Engine UI integration: Top picks, New & acclaimed, Because you watched, More like this, Not for me
+            rec_events = []
+            ml_feed = {
+                'hero': {**movies[1], '_match': 96, '_badge': '96% · ★8.5'},
+                'rails': [
+                    {'id': 'top_picks', 'title': 'Top picks for you', 'subtitle': 'Tuned for your taste: Telugu · Action', 'type': 'movie',
+                     'items': [{**movies[0], '_match': 95, '_badge': '95% · ★7.8'}, {**movies[2], '_match': 91, '_badge': '91% · ★8.3'}]},
+                    {'id': 'new_acclaimed', 'title': 'New & acclaimed', 'subtitle': 'Verified releases · ★6.4+ only', 'type': 'movie',
+                     'items': [{**movies[3], '_badge': 'New · ★8.1'}]},
+                    {'id': 'because_watched', 'title': 'Because you watched Sita Ramam', 'subtitle': 'Matched by genre, cast & director', 'type': 'movie',
+                     'items': [{**movies[4], '_match': 93, '_badge': '93% · ★8.0'}]},
+                    {'id': 'watch_free', 'title': 'Watch free now', 'subtitle': '', 'type': 'movie', 'items': [movies[5]]},
+                    {'id': 'shows', 'title': 'Shows', 'subtitle': '', 'type': 'series', 'items': []},
+                ],
+                'languageOrder': ['Telugu', 'Hindi', 'Tamil', 'Malayalam', 'English']
+            }
+            page.route('**/recommendations*', lambda r: r.fulfill(json=ml_feed))
+            page.route('**/similar*', lambda r: r.fulfill(json=[{**movies[6], '_match': 92, '_badge': '92% · ★8.2'}]))
+            page.route('**/rec/event*', lambda r: (rec_events.append(r.request.url), r.fulfill(body='ok')))
+            page.reload()
+            page.locator('h2', has_text='Top picks for you').wait_for(timeout=3000)
+            assert page.locator('h2', has_text='New & acclaimed').count() == 1
+            assert page.locator('h2', has_text='Because you watched Sita Ramam').count() == 1
+            assert '96% Match' in page.locator('.hero .meta').inner_text()
+            # Open a recommended card -> verify More like this + Not for me sends dismiss signal
+            page.locator('section .poster').first.click()
+            page.locator('.similar-host h2', has_text='More like this').wait_for(timeout=3000)
+            assert page.locator('.similar-host .poster').count() == 1
+            page.locator('aside button', has_text='Not for me').click()
+            page.wait_for_timeout(400)
+            assert any('action=dismiss' in u for u in rec_events), rec_events
+
         assert not errors, errors
         print(w, 'passed')
         page.close()

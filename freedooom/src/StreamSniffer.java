@@ -30,33 +30,61 @@ final class StreamSniffer {
     private static final Pattern NOISE_URL = Pattern.compile(
         "(?i)(?:doubleclick|googlesyndication|googleadservices|adsystem|adservice|analytics|telemetry|beacon|pixel|1x1|" +
         "thumb|thumbnail|sprite|storyboard|preview|trailer|teaser|poster|banner|logo|intro-ad|preroll|vast|vmap|imasdk|" +
+        "(?:^|[/\\\\_-])(?:audio|sub|subs|subtitle|subtitles|caption|captions)(?:[_\\-.][^/]*)?\\.m3u8(?:[?#].*)?$|" +
         "\\.ts(?:[?#].*)?$|\\.m4s(?:[?#].*)?$|\\.vtt(?:[?#].*)?$|\\.srt(?:[?#].*)?$|\\.jpg|\\.png|\\.webp|\\.gif|\\.woff|\\.css|\\.js(?:[?#].*)?$)");
-    private static final Pattern RES_RE = Pattern.compile("RESOLUTION=\\d+x(\\d+)");
+    private static final Pattern RES_RE = Pattern.compile("RESOLUTION=(\\d+)x(\\d+)");
     private static final Pattern BANDWIDTH_RE = Pattern.compile("BANDWIDTH=(\\d+)");
     private static final Pattern MEDIA_RE = Pattern.compile("#EXT-X-MEDIA:([^\r\n]+)");
     private static final Pattern ATTR_RE = Pattern.compile("([A-Z0-9-]+)=(?:\"([^\"]*)\"|([^,\r\n]*))");
     private static final Pattern URL_HEIGHT_RE = Pattern.compile("(?i)(?:^|[^0-9])(2160|1440|1080|720|540|480|360)p(?:[^a-z0-9]|$)");
+    private static final Pattern SUB_SEGMENT_RE = Pattern.compile("(?i)\\.(?:vtt|srt)(?:[?#\\s]|$)");
 
     private static final Map<String, String[]> LANG_CODES = new LinkedHashMap<>();
     static {
-        LANG_CODES.put("Telugu", new String[]{"te", "tel", "telugu"});
-        LANG_CODES.put("Tamil", new String[]{"ta", "tam", "tamil"});
-        LANG_CODES.put("Hindi", new String[]{"hi", "hin", "hindi"});
-        LANG_CODES.put("Malayalam", new String[]{"ml", "mal", "malayalam"});
-        LANG_CODES.put("Kannada", new String[]{"kn", "kan", "kannada"});
-        LANG_CODES.put("Marathi", new String[]{"mr", "mar", "marathi"});
-        LANG_CODES.put("Punjabi", new String[]{"pa", "pan", "punjabi"});
-        LANG_CODES.put("Bengali", new String[]{"bn", "ben", "bengali"});
+        LANG_CODES.put("Telugu", new String[]{"te", "tel", "telugu", "తెలుగు"});
+        LANG_CODES.put("Tamil", new String[]{"ta", "tam", "tamil", "தமிழ்"});
+        LANG_CODES.put("Hindi", new String[]{"hi", "hin", "hindi", "हिन्दी", "हिंदी"});
+        LANG_CODES.put("Malayalam", new String[]{"ml", "mal", "malayalam", "മലയാളം"});
+        LANG_CODES.put("Kannada", new String[]{"kn", "kan", "kannada", "ಕನ್ನಡ"});
+        LANG_CODES.put("Marathi", new String[]{"mr", "mar", "marathi", "मराठी"});
+        LANG_CODES.put("Punjabi", new String[]{"pa", "pan", "punjabi", "ਪੰਜਾਬੀ"});
+        LANG_CODES.put("Bengali", new String[]{"bn", "ben", "bangla", "bengali", "বাংলা"});
         LANG_CODES.put("English", new String[]{"en", "eng", "english"});
-        LANG_CODES.put("Korean", new String[]{"ko", "kor", "korean"});
-        LANG_CODES.put("Japanese", new String[]{"ja", "jpn", "japanese"});
-        LANG_CODES.put("Spanish", new String[]{"es", "spa", "spanish"});
-        LANG_CODES.put("French", new String[]{"fr", "fra", "fre", "french"});
+        LANG_CODES.put("Korean", new String[]{"ko", "kor", "korean", "한국어"});
+        LANG_CODES.put("Japanese", new String[]{"ja", "jpn", "japanese", "日本語"});
+        LANG_CODES.put("Spanish", new String[]{"es", "spa", "spanish", "español"});
+        LANG_CODES.put("French", new String[]{"fr", "fra", "fre", "french", "français"});
+    }
+
+    enum AudioEvidence {
+        CONFIRMED,
+        UNVERIFIED,
+        MISMATCH
+    }
+
+    static final class RankedResult {
+        final List<StreamInfo> streams;
+        final boolean languageFallback;
+        final AudioEvidence topEvidence;
+        final List<String> availableLanguages;
+
+        RankedResult(List<StreamInfo> streams, boolean languageFallback) {
+            this(streams, languageFallback, AudioEvidence.UNVERIFIED, Collections.emptyList());
+        }
+
+        RankedResult(List<StreamInfo> streams, boolean languageFallback,
+                     AudioEvidence topEvidence, List<String> availableLanguages) {
+            this.streams = streams;
+            this.languageFallback = languageFallback;
+            this.topEvidence = topEvidence;
+            this.availableLanguages = availableLanguages;
+        }
     }
 
     static final class StreamInfo {
         final String url;
         final Map<String, String> headers;
+        final int maxWidth;
         final int maxHeight;
         final long maxBandwidth;
         final boolean masterPlaylist;
@@ -65,34 +93,144 @@ final class StreamSniffer {
         final String siteName;
         final String pageUrl;
         final boolean hls;
+        final boolean dash;
+        final String providerId;
+        final String releaseLabel;
+        final long fileSizeBytes;
 
         StreamInfo(String url, Map<String, String> headers, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages) {
-            this(url, headers, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages, "", "", isHls(url));
+            this(url, headers, 0, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                "", "", isHls(url), isDash(url), "", "", 0L);
         }
 
         StreamInfo(String url, Map<String, String> headers, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
                    String siteName, String pageUrl, boolean hls) {
+            this(url, headers, 0, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                siteName, pageUrl, hls, isDash(url), "", "", 0L);
+        }
+
+        StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
+                   boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
+                   String siteName, String pageUrl, boolean hls) {
+            this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                siteName, pageUrl, hls, isDash(url), "", "", 0L);
+        }
+
+        StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
+                   boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
+                   String siteName, String pageUrl, boolean hls, boolean dash,
+                   String providerId, String releaseLabel, long fileSizeBytes) {
             this.url = url;
-            this.headers = headers;
+            this.headers = headers != null ? headers : Collections.emptyMap();
+            this.maxWidth = maxWidth;
             this.maxHeight = maxHeight;
             this.maxBandwidth = maxBandwidth;
             this.masterPlaylist = masterPlaylist;
-            this.audioLanguages = audioLanguages;
-            this.subtitleLanguages = subtitleLanguages;
+            this.audioLanguages = audioLanguages != null ? audioLanguages : Collections.emptyList();
+            this.subtitleLanguages = subtitleLanguages != null ? subtitleLanguages : Collections.emptyList();
             this.siteName = siteName != null ? siteName : "";
             this.pageUrl = pageUrl != null ? pageUrl : "";
             this.hls = hls;
+            this.dash = dash;
+            this.providerId = providerId != null ? providerId : "";
+            this.releaseLabel = releaseLabel != null ? releaseLabel : "";
+            this.fileSizeBytes = Math.max(0L, fileSizeBytes);
         }
 
         StreamInfo withSite(String site, String page) {
-            return new StreamInfo(url, headers, maxHeight, maxBandwidth, masterPlaylist,
-                audioLanguages, subtitleLanguages, site, page, hls);
+            return new StreamInfo(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist,
+                audioLanguages, subtitleLanguages, site, page, hls, dash, providerId, releaseLabel, fileSizeBytes);
+        }
+
+        StreamInfo withProvider(String nextProviderId, String nextSiteName, String nextReleaseLabel, long nextSize) {
+            return new StreamInfo(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist,
+                audioLanguages, subtitleLanguages,
+                nextSiteName != null && !nextSiteName.isEmpty() ? nextSiteName : siteName,
+                pageUrl, hls, dash,
+                nextProviderId != null && !nextProviderId.isEmpty() ? nextProviderId : providerId,
+                nextReleaseLabel != null && !nextReleaseLabel.isEmpty() ? nextReleaseLabel : releaseLabel,
+                nextSize > 0 ? nextSize : fileSizeBytes);
+        }
+
+        StreamInfo withHints(String langHint, int heightHint) {
+            int newH = Math.max(maxHeight, heightHint);
+            List<String> langs = new ArrayList<>(audioLanguages);
+            if (langHint != null && !langHint.isEmpty()) {
+                for (String canonical : extractLanguagesFromText(langHint)) {
+                    if (!hasAudioLanguage(canonical)) {
+                        langs.add(canonical);
+                    }
+                }
+            }
+            if (newH == maxHeight && langs.size() == audioLanguages.size()) return this;
+            return new StreamInfo(url, headers, maxWidth, newH, maxBandwidth, masterPlaylist,
+                langs, subtitleLanguages, siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes);
+        }
+
+        /** Merges richer evidence (late audio tags, subtitles, resolution, provider metadata) for the same URL. */
+        StreamInfo merge(StreamInfo other) {
+            if (other == null) return this;
+            Set<String> mergedAudio = new LinkedHashSet<>(audioLanguages);
+            for (String a : other.audioLanguages) {
+                if (a == null || a.trim().isEmpty()) continue;
+                String canon = canonicalLanguage(a);
+                boolean dup = false;
+                if (canon != null) {
+                    for (String ex : mergedAudio) {
+                        if (canon.equals(canonicalLanguage(ex))) { dup = true; break; }
+                    }
+                }
+                if (!dup) mergedAudio.add(a);
+            }
+            Set<String> mergedSubs = new LinkedHashSet<>(subtitleLanguages);
+            mergedSubs.addAll(other.subtitleLanguages);
+            Map<String, String> mergedHeaders = new LinkedHashMap<>(headers);
+            for (Map.Entry<String, String> e : other.headers.entrySet()) {
+                if (!mergedHeaders.containsKey(e.getKey()) && e.getValue() != null && !e.getValue().isEmpty()) {
+                    mergedHeaders.put(e.getKey(), e.getValue());
+                }
+            }
+            int w = maxWidth;
+            int h = maxHeight;
+            if (other.effectiveHeight() > effectiveHeight()
+                    || (other.effectiveHeight() == effectiveHeight() && other.maxWidth * (long) other.maxHeight > w * (long) h)) {
+                w = other.maxWidth;
+                h = other.maxHeight;
+            }
+            return new StreamInfo(
+                url,
+                mergedHeaders,
+                w,
+                h,
+                Math.max(maxBandwidth, other.maxBandwidth),
+                masterPlaylist || other.masterPlaylist,
+                new ArrayList<>(mergedAudio),
+                new ArrayList<>(mergedSubs),
+                !siteName.isEmpty() ? siteName : other.siteName,
+                !pageUrl.isEmpty() ? pageUrl : other.pageUrl,
+                hls || other.hls,
+                dash || other.dash,
+                !providerId.isEmpty() ? providerId : other.providerId,
+                !releaseLabel.isEmpty() ? releaseLabel : other.releaseLabel,
+                Math.max(fileSizeBytes, other.fileSizeBytes)
+            );
+        }
+
+        int effectiveHeight() {
+            return StreamSniffer.effectiveHeight(maxWidth, maxHeight);
         }
 
         boolean is4K() {
-            return maxHeight >= 2000;
+            return effectiveHeight() >= 2000;
+        }
+
+        boolean hasConfirmedCanonicalAudio() {
+            for (String a : audioLanguages) {
+                if (canonicalLanguage(a) != null) return true;
+            }
+            return false;
         }
 
         boolean hasAudioLanguage(String preferredLanguage) {
@@ -105,28 +243,69 @@ final class StreamSniffer {
             return false;
         }
 
+        boolean isWrongDub(String originalLanguage) {
+            String orig = canonicalLanguage(originalLanguage);
+            if (orig == null) return false;
+            if (hasAudioLanguage(orig)) return false;
+            for (String a : audioLanguages) {
+                String canon = canonicalLanguage(a);
+                if (canon != null && !canon.equals(orig)) return true;
+            }
+            return false;
+        }
+
+        AudioEvidence audioEvidence(String preferredLanguage, String originalLanguage) {
+            boolean wantsSpecific = preferredLanguage != null && !preferredLanguage.isEmpty()
+                && !"Original".equalsIgnoreCase(preferredLanguage);
+            if (wantsSpecific) {
+                if (hasAudioLanguage(preferredLanguage)) return AudioEvidence.CONFIRMED;
+                return hasConfirmedCanonicalAudio() ? AudioEvidence.MISMATCH : AudioEvidence.UNVERIFIED;
+            }
+            String orig = canonicalLanguage(originalLanguage);
+            if (orig != null) {
+                if (hasAudioLanguage(orig)) return AudioEvidence.CONFIRMED;
+                return isWrongDub(orig) ? AudioEvidence.MISMATCH : AudioEvidence.UNVERIFIED;
+            }
+            return hasConfirmedCanonicalAudio() ? AudioEvidence.CONFIRMED : AudioEvidence.UNVERIFIED;
+        }
+
         int score(String preferredLanguage) {
-            int s = maxHeight > 0 ? maxHeight : 480;
-            if (masterPlaylist) s += 500;
-            if (hasAudioLanguage(preferredLanguage)) s += 10000;
+            return score(preferredLanguage, null);
+        }
+
+        int score(String preferredLanguage, String originalLanguage) {
+            int effH = effectiveHeight();
+            int s = (effH > 0 ? effH : 480) * 4;
+            if (masterPlaylist) s += 900;
+            if (hls || dash) s += 250;
             if (maxBandwidth > 0) s += (int) Math.min(400, maxBandwidth / 50000L);
+            // Prefer reasonable TV-streamable 4K/1080p encodes over massive 40GB+ raw remuxes when quality matches
+            if (fileSizeBytes > 22_000_000_000L) s -= 600;
+            boolean wantsSpecific = preferredLanguage != null && !preferredLanguage.isEmpty()
+                && !"Original".equalsIgnoreCase(preferredLanguage);
+            if (wantsSpecific) {
+                if (hasAudioLanguage(preferredLanguage)) s += 100000;
+                else if (hasAudioLanguage(originalLanguage)) s += 30000;
+                else if (isWrongDub(originalLanguage) || hasConfirmedCanonicalAudio()) s -= 50000;
+            } else {
+                String orig = canonicalLanguage(originalLanguage);
+                if (orig != null) {
+                    if (hasAudioLanguage(orig)) s += 50000;
+                    else if (isWrongDub(orig)) s -= 50000;
+                }
+            }
             return s;
         }
 
         String qualityLabel() {
-            if (maxHeight >= 2000) return "4K";
-            if (maxHeight >= 1400) return "1440p";
-            if (maxHeight >= 1000) return "1080p";
-            if (maxHeight >= 700) return "720p";
-            if (maxHeight > 0) return maxHeight + "p";
-            return "HD";
+            return StreamSniffer.qualityLabel(maxWidth, maxHeight);
         }
 
         String displayBadge(String preferredLanguage) {
             StringBuilder sb = new StringBuilder();
             if (!siteName.isEmpty()) sb.append(siteName);
             String q = qualityLabel();
-            if (maxHeight > 0 || sb.length() == 0) {
+            if (effectiveHeight() > 0 || sb.length() == 0) {
                 if (sb.length() > 0) sb.append(" · ");
                 sb.append(q);
             }
@@ -137,9 +316,66 @@ final class StreamSniffer {
                 if (only != null && !only.isEmpty() && !"und".equalsIgnoreCase(only)) {
                     sb.append(" · ").append(only);
                 }
+            } else if (audioLanguages.size() > 1) {
+                sb.append(" · ").append(audioLanguages.size()).append(" audio");
             }
             return sb.toString();
         }
+    }
+
+    static int effectiveHeight(int width, int height) {
+        if (width >= 3500 || height >= 2000) return Math.max(height, 2160);
+        if ((width >= 2500 && height >= 1200) || height >= 1350) return Math.max(height, 1440);
+        if (width >= 1800 || height >= 950) return Math.max(height, 1080);
+        if (width >= 1200 || height >= 650) return Math.max(height, 720);
+        return height;
+    }
+
+    static String qualityLabel(int width, int height) {
+        int eff = effectiveHeight(width, height);
+        if (eff >= 2000) return "4K";
+        if (eff >= 1400) return "1440p";
+        if (eff >= 1000) return "1080p";
+        if (eff >= 700) return "720p";
+        if (eff > 0) return eff + "p";
+        return "HD";
+    }
+
+    static RankedResult rankStreams(List<StreamInfo> candidates, String preferredLanguage, String originalLanguage) {
+        Map<String, StreamInfo> dedup = new LinkedHashMap<>();
+        for (StreamInfo s : candidates) {
+            if (s == null || s.url == null) continue;
+            StreamInfo prev = dedup.get(s.url);
+            dedup.put(s.url, prev == null ? s : prev.merge(s));
+        }
+        List<StreamInfo> list = new ArrayList<>(dedup.values());
+        Set<String> avail = new LinkedHashSet<>();
+        for (StreamInfo s : list) {
+            for (String a : s.audioLanguages) {
+                String canon = canonicalLanguage(a);
+                if (canon != null) avail.add(canon);
+            }
+        }
+        boolean wantsSpecific = preferredLanguage != null && !preferredLanguage.isEmpty()
+            && !"Original".equalsIgnoreCase(preferredLanguage);
+        boolean anyMatch = false;
+        if (wantsSpecific) {
+            for (StreamInfo s : list) {
+                if (s.hasAudioLanguage(preferredLanguage)) {
+                    anyMatch = true;
+                    break;
+                }
+            }
+        }
+        boolean fallback = wantsSpecific && !anyMatch;
+        String effectivePref = fallback ? "Original" : (preferredLanguage != null ? preferredLanguage : "Original");
+        list.sort((a, b) -> Integer.compare(
+            b.score(effectivePref, originalLanguage),
+            a.score(effectivePref, originalLanguage)));
+        AudioEvidence topEvidence = list.isEmpty()
+            ? AudioEvidence.UNVERIFIED
+            : list.get(0).audioEvidence(preferredLanguage, originalLanguage);
+        return new RankedResult(list, fallback, topEvidence, new ArrayList<>(avail));
     }
 
     static final class SubtitleTrack {
@@ -182,23 +418,96 @@ final class StreamSniffer {
     }
 
     static int inferHeightFromUrl(String url) {
-        if (url == null) return 0;
-        Matcher m = URL_HEIGHT_RE.matcher(url);
-        if (m.find()) {
-            try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) {}
+        return inferHeightFromText(url);
+    }
+
+    /** Extracts resolution height from a URL or Stremio stream label without mistaking "1080p DS4K" for 2160p. */
+    static int inferHeightFromText(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        int bestExplicit = 0;
+        Matcher m = URL_HEIGHT_RE.matcher(text);
+        while (m.find()) {
+            try { bestExplicit = Math.max(bestExplicit, Integer.parseInt(m.group(1))); } catch (NumberFormatException ignored) {}
         }
-        String lower = url.toLowerCase(Locale.ROOT);
-        if (lower.matches(".*(?:^|[^a-z0-9])(4k|uhd)(?:[^a-z0-9]|$).*")) return 2160;
+        if (bestExplicit > 0) return bestExplicit;
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.matches("(?s).*(?:^|[^a-z0-9])(4k|uhd)(?:[^a-z0-9]|$).*")) return 2160;
         return 0;
+    }
+
+    /** Extracts all canonical languages mentioned as whole words in stream metadata or release names. */
+    static List<String> extractLanguagesFromText(String text) {
+        if (text == null || text.isEmpty()) return Collections.emptyList();
+        String norm = text.toLowerCase(Locale.ROOT);
+        List<String> out = new ArrayList<>();
+        for (Map.Entry<String, String[]> entry : LANG_CODES.entrySet()) {
+            String canonical = entry.getKey();
+            boolean matched = hasWord(norm, canonical.toLowerCase(Locale.ROOT));
+            if (!matched) {
+                for (String alias : entry.getValue()) {
+                    // Require >=3 chars when scanning free-form release titles so 2-letter codes like "hi"/"en"/"pa" don't false-match
+                    boolean exactOnly = alias.length() <= 2;
+                    if (exactOnly ? norm.equals(alias) || norm.startsWith(alias + "-") || norm.startsWith(alias + "_")
+                                  : hasWord(norm, alias)) {
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (matched && !out.contains(canonical)) out.add(canonical);
+        }
+        return out;
+    }
+
+    static boolean isDash(String url) {
+        if (url == null) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains(".mpd") || lower.contains("=dash") || lower.contains("manifest.mpd");
+    }
+
+    /** Verifies whether initial response bytes + Content-Type represent real playable video/manifest media. */
+    static boolean isPlayableDirectMedia(byte[] data, int len, String contentType) {
+        String ctl = contentType != null ? contentType.toLowerCase(Locale.ROOT) : "";
+        if (ctl.startsWith("text/html") || ctl.contains("application/json") || ctl.contains("text/javascript")) {
+            return false;
+        }
+        if (len >= 7) {
+            String head = new String(data, 0, Math.min(len, 64), StandardCharsets.ISO_8859_1).trim();
+            if (head.startsWith("#EXTM3U")) return true;
+            if (head.contains("<MPD")) return true;
+            if (head.startsWith("<!DOCTYPE") || head.startsWith("<html") || head.startsWith("<HTML") || head.startsWith("{")) {
+                return false;
+            }
+        }
+        // Matroska / WebM EBML header: 1A 45 DF A3
+        if (len >= 4 && data[0] == 0x1A && data[1] == 0x45 && data[2] == (byte) 0xDF && data[3] == (byte) 0xA3) {
+            return true;
+        }
+        // MP4 / ISO BMFF box (ftyp / moov / moof / wide / mdat)
+        if (len >= 8 && ((data[4] == 'f' && data[5] == 't' && data[6] == 'y' && data[7] == 'p')
+                || (data[4] == 'm' && data[5] == 'o' && data[6] == 'o' && data[7] == 'v')
+                || (data[4] == 'm' && data[5] == 'o' && data[6] == 'o' && data[7] == 'f')
+                || (data[4] == 'w' && data[5] == 'i' && data[6] == 'd' && data[7] == 'e'))) {
+            return true;
+        }
+        // MPEG-TS sync byte
+        if (len >= 1 && data[0] == 0x47) return true;
+        // Ogg
+        if (len >= 4 && data[0] == 'O' && data[1] == 'g' && data[2] == 'g' && data[3] == 'S') return true;
+        // Disguised media behind fake image prefix
+        if (findDisguisedMediaOffset(data, len) > 0) return true;
+        return ctl.startsWith("video/") || ctl.contains("mpegurl") || ctl.contains("dash+xml");
     }
 
     private static String inferLanguageFromUrl(String url) {
         if (url == null) return null;
         String lower = url.toLowerCase(Locale.ROOT);
         for (Map.Entry<String, String[]> entry : LANG_CODES.entrySet()) {
-            String fullName = entry.getValue()[entry.getValue().length - 1];
-            if (lower.matches(".*(?:[/_\\-.=&?]|%20)" + Pattern.quote(fullName) + "(?:[/_\\-.=&?#]|%20|$).*")) {
-                return entry.getKey();
+            for (String alias : entry.getValue()) {
+                if (alias.length() < 4) continue;
+                if (lower.matches(".*(?:[/_\\-.=&?]|%20)" + Pattern.quote(alias) + "(?:[/_\\-.=&?#]|%20|$).*")) {
+                    return entry.getKey();
+                }
             }
         }
         return null;
@@ -296,31 +605,78 @@ final class StreamSniffer {
         return null;
     }
 
+    static String canonicalLanguage(String raw) {
+        if (raw == null) return null;
+        String norm = raw.trim().toLowerCase(Locale.ROOT);
+        if (norm.isEmpty() || "und".equals(norm) || "original".equals(norm) || "default".equals(norm)) return null;
+        for (Map.Entry<String, String[]> entry : LANG_CODES.entrySet()) {
+            if (entry.getKey().toLowerCase(Locale.ROOT).equals(norm)) return entry.getKey();
+            for (String alias : entry.getValue()) {
+                if (hasWord(norm, alias)) return entry.getKey();
+            }
+        }
+        return null;
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static boolean hasWord(String text, String word) {
+        if (text == null || word == null || word.isEmpty()) return false;
+        int from = 0;
+        int wlen = word.length();
+        int tlen = text.length();
+        while (from <= tlen - wlen) {
+            int idx = text.indexOf(word, from);
+            if (idx < 0) return false;
+            boolean leftOk = idx == 0 || !isAsciiLetter(text.charAt(idx - 1));
+            int end = idx + wlen;
+            boolean rightOk = end == tlen || !isAsciiLetter(text.charAt(end));
+            if (leftOk && rightOk) return true;
+            from = idx + 1;
+        }
+        return false;
+    }
+
     static boolean matchesLanguage(String candidate, String preferredLanguage) {
         if (candidate == null || preferredLanguage == null) return false;
         String norm = candidate.trim().toLowerCase(Locale.ROOT);
         if (norm.isEmpty() || "und".equals(norm)) return false;
-        String[] aliases = LANG_CODES.get(preferredLanguage);
+        String canonicalPref = canonicalLanguage(preferredLanguage);
+        String[] aliases = LANG_CODES.get(canonicalPref != null ? canonicalPref : preferredLanguage);
         if (aliases == null) {
-            return norm.contains(preferredLanguage.trim().toLowerCase(Locale.ROOT));
+            return hasWord(norm, preferredLanguage.trim().toLowerCase(Locale.ROOT));
         }
         for (String alias : aliases) {
-            if (norm.equals(alias) || norm.startsWith(alias + "-") || norm.startsWith(alias + "_")
-                    || norm.contains(" " + alias) || norm.startsWith(alias + " ") || norm.contains(aliases[aliases.length - 1])) {
-                return true;
-            }
+            if (hasWord(norm, alias)) return true;
         }
         return false;
     }
 
     static StreamInfo parsePlaylist(String url, Map<String, String> headers, String text) {
+        return parsePlaylist(url, headers, text, false);
+    }
+
+    static StreamInfo parsePlaylist(String url, Map<String, String> headers, String text, boolean allowDisguisedExtension) {
         if (text == null || !text.contains("#EXTM3U")) return null;
+        if (!allowDisguisedExtension && isNoiseUrl(url)) return null;
         boolean master = text.contains("#EXT-X-STREAM-INF");
+        if (!master && SUB_SEGMENT_RE.matcher(text).find()) return null;
+        int maxW = 0;
         int maxH = 0;
         long maxBw = 0;
         Matcher rm = RES_RE.matcher(text);
         while (rm.find()) {
-            try { maxH = Math.max(maxH, Integer.parseInt(rm.group(1))); } catch (NumberFormatException ignored) {}
+            try {
+                int w = Integer.parseInt(rm.group(1));
+                int h = Integer.parseInt(rm.group(2));
+                if (effectiveHeight(w, h) > effectiveHeight(maxW, maxH)
+                        || (effectiveHeight(w, h) == effectiveHeight(maxW, maxH) && w * (long) h > maxW * (long) maxH)) {
+                    maxW = w;
+                    maxH = h;
+                }
+            } catch (NumberFormatException ignored) {}
         }
         if (maxH == 0) {
             maxH = inferHeightFromUrl(url);
@@ -347,7 +703,7 @@ final class StreamSniffer {
             String hint = inferLanguageFromUrl(url);
             if (hint != null) audio.add(hint);
         }
-        return new StreamInfo(url, headers, maxH, maxBw, master, new ArrayList<>(audio), new ArrayList<>(subs), "", "", true);
+        return new StreamInfo(url, headers, maxW, maxH, maxBw, master, new ArrayList<>(audio), new ArrayList<>(subs), "", "", true);
     }
 
     private static Map<String, String> parseAttrs(String line) {
@@ -364,45 +720,232 @@ final class StreamSniffer {
         return inspect(url, headers, false);
     }
 
-    /** Inspects an HLS playlist or verifies a direct stream URL without downloading the video. */
+    /** Inspects an HLS/DASH manifest or verifies a direct MP4/MKV stream URL via byte probe without downloading the video. */
     static StreamInfo inspect(String url, Map<String, String> headers, boolean forceHls) {
-        if (isNoiseUrl(url)) return null;
+        return inspect(url, headers, forceHls, 5000);
+    }
+
+    static StreamInfo inspect(String url, Map<String, String> headers, boolean forceHls, int timeoutMs) {
+        if (url == null || url.length() < 12 || (!forceHls && isNoiseUrl(url))) return null;
         Map<String, String> safeHeaders = headers != null ? new LinkedHashMap<>(headers) : Collections.emptyMap();
         boolean checkHls = forceHls || isHls(url);
-        if (!checkHls) {
-            int h = inferHeightFromUrl(url);
-            List<String> audio = new ArrayList<>();
-            String langHint = inferLanguageFromUrl(url);
-            if (langHint != null) audio.add(langHint);
-            return new StreamInfo(url, safeHeaders, h, 0, false, audio, Collections.emptyList(), "", "", false);
-        }
+        boolean checkDash = !checkHls && isDash(url);
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(url).openConnection();
-            conn.setConnectTimeout(5000);
-            conn.setReadTimeout(5000);
-            conn.setInstanceFollowRedirects(true);
-            for (Map.Entry<String, String> entry : safeHeaders.entrySet()) {
-                if (entry.getValue() != null && !entry.getValue().isEmpty()) {
-                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+            String currentUrl = url;
+            for (int hop = 0; hop < 5; hop++) {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                conn.setInstanceFollowRedirects(false);
+                for (Map.Entry<String, String> entry : safeHeaders.entrySet()) {
+                    if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    }
+                }
+                if (!checkHls && !checkDash) {
+                    conn.setRequestProperty("Range", "bytes=0-32767");
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) return null;
+                    currentUrl = new URL(new URL(currentUrl), loc).toString();
+                    if (!currentUrl.startsWith("https://") && !currentUrl.startsWith("http://")) return null;
+                    continue;
+                }
+                if (code != 200 && code != 206) return null;
+                String ct = conn.getContentType();
+                String ctl = ct != null ? ct.toLowerCase(Locale.ROOT) : "";
+                if (checkHls || ctl.contains("mpegurl")) {
+                    try (InputStream in = conn.getInputStream()) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buf = new byte[4096];
+                        int n;
+                        while (out.size() < 65536 && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        return parsePlaylist(currentUrl, safeHeaders, new String(out.toByteArray(), StandardCharsets.UTF_8), forceHls);
+                    }
+                }
+                if (checkDash || ctl.contains("dash+xml")) {
+                    try (InputStream in = conn.getInputStream()) {
+                        byte[] buf = new byte[4096];
+                        int n = in.read(buf);
+                        if (n <= 0) return null;
+                        String head = new String(buf, 0, n, StandardCharsets.UTF_8);
+                        if (!head.contains("<MPD")) return null;
+                        int h = inferHeightFromUrl(currentUrl);
+                        List<String> audio = new ArrayList<>();
+                        String langHint = inferLanguageFromUrl(currentUrl);
+                        if (langHint != null) audio.add(langHint);
+                        return new StreamInfo(currentUrl, safeHeaders, 0, h, 0, true, audio,
+                            Collections.emptyList(), "", "", false, true, "", "", 0L);
+                    }
+                }
+                try (InputStream in = conn.getInputStream()) {
+                    byte[] head = new byte[32768];
+                    int total = 0;
+                    int n;
+                    while (total < 128 && (n = in.read(head, total, head.length - total)) > 0) {
+                        total += n;
+                    }
+                    if (!isPlayableDirectMedia(head, total, ct)) return null;
+                    String textHead = new String(head, 0, Math.min(total, 64), StandardCharsets.ISO_8859_1).trim();
+                    if (textHead.startsWith("#EXTM3U")) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        out.write(head, 0, total);
+                        byte[] buf = new byte[4096];
+                        while (out.size() < 65536 && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        return parsePlaylist(currentUrl, safeHeaders, new String(out.toByteArray(), StandardCharsets.UTF_8), forceHls);
+                    }
+                    boolean isMkv = total >= 4 && head[0] == 0x1A && head[1] == 0x45
+                        && head[2] == (byte) 0xDF && head[3] == (byte) 0xA3;
+                    if (isMkv) {
+                        // Read up to 32KB (already fetched by Range: bytes=0-32767) to inspect EBML Tracks header
+                        while (total < head.length && (n = in.read(head, total, head.length - total)) > 0) {
+                            total += n;
+                        }
+                        MkvMeta mkv = parseMatroskaTracks(head, total);
+                        if (mkv != null && (mkv.width > 0 || mkv.height > 0 || !mkv.audioLanguages.isEmpty())) {
+                            int h = mkv.height > 0 ? mkv.height : inferHeightFromUrl(currentUrl);
+                            return new StreamInfo(currentUrl, safeHeaders, mkv.width, h, 0, false,
+                                mkv.audioLanguages, mkv.subtitleLanguages, "", "", false, false, "", "", 0L);
+                        }
+                    }
+                    boolean isMpd = textHead.contains("<MPD");
+                    int h = inferHeightFromUrl(currentUrl);
+                    List<String> audio = new ArrayList<>();
+                    String langHint = inferLanguageFromUrl(currentUrl);
+                    if (langHint != null) audio.add(langHint);
+                    return new StreamInfo(currentUrl, safeHeaders, 0, h, 0, isMpd, audio,
+                        Collections.emptyList(), "", "", false, isMpd, "", "", 0L);
                 }
             }
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return null;
-            try (InputStream in = conn.getInputStream()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[4096];
-                int n;
-                while (out.size() < 65536 && (n = in.read(buf)) > 0) {
-                    out.write(buf, 0, n);
-                }
-                String text = new String(out.toByteArray(), StandardCharsets.UTF_8);
-                return parsePlaylist(url, safeHeaders, text);
-            }
+            return null;
         } catch (IOException ignored) {
             return null;
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    static final class MkvMeta {
+        final int width;
+        final int height;
+        final List<String> audioLanguages;
+        final List<String> subtitleLanguages;
+
+        MkvMeta(int width, int height, List<String> audioLanguages, List<String> subtitleLanguages) {
+            this.width = width;
+            this.height = height;
+            this.audioLanguages = audioLanguages;
+            this.subtitleLanguages = subtitleLanguages;
+        }
+    }
+
+    /** Parses Matroska EBML Tracks (0x1654AE6B) for real Video PixelWidth/PixelHeight and Audio (TrackType=2) languages. */
+    static MkvMeta parseMatroskaTracks(byte[] buf, int len) {
+        if (buf == null || len < 16) return null;
+        int search = 0;
+        while (search + 4 < len) {
+            int idx = findBytes4(buf, len, search, (byte) 0x16, (byte) 0x54, (byte) 0xAE, (byte) 0x6B);
+            if (idx < 0) return null;
+            search = idx + 4;
+            long[] sz = readEbmlVint(buf, len, idx + 4, false);
+            if (sz == null || sz[0] < 8) continue;
+            int pos = (int) sz[1];
+            if (pos >= len || (buf[pos] & 0xFF) != 0xAE) continue; // skip SeekHead references to Tracks ID
+            int end = (int) Math.min(len, pos + sz[0]);
+            int vw = 0, vh = 0;
+            List<String> audios = new ArrayList<>();
+            List<String> subs = new ArrayList<>();
+            while (pos < end) {
+                long[] eid = readEbmlVint(buf, end, pos, true);
+                if (eid == null) break;
+                long[] esz = readEbmlVint(buf, end, (int) eid[1], false);
+                if (esz == null) break;
+                int bodyStart = (int) esz[1];
+                int bodyEnd = (int) Math.min(end, bodyStart + esz[0]);
+                if (eid[0] == 0xAEL) { // TrackEntry
+                    int trackType = 0;
+                    String langRaw = "";
+                    int tpos = bodyStart;
+                    while (tpos < bodyEnd) {
+                        long[] tid = readEbmlVint(buf, bodyEnd, tpos, true);
+                        if (tid == null) break;
+                        long[] tsz = readEbmlVint(buf, bodyEnd, (int) tid[1], false);
+                        if (tsz == null) break;
+                        int ts = (int) tsz[1];
+                        int te = (int) Math.min(bodyEnd, ts + tsz[0]);
+                        if (tid[0] == 0x83L && te > ts) { // TrackType (1=Video, 2=Audio, 17=Subtitle)
+                            trackType = (int) readBigEndianUint(buf, ts, te);
+                        } else if ((tid[0] == 0x22B59CL || tid[0] == 0x22B59DL) && (te - ts) <= 16) {
+                            String v = new String(buf, ts, te - ts, StandardCharsets.US_ASCII).replace("\0", "").trim();
+                            if (!v.isEmpty() && (langRaw.isEmpty() || tid[0] == 0x22B59DL)) langRaw = v;
+                        } else if (tid[0] == 0xE0L) { // Video
+                            int vpos = ts;
+                            while (vpos < te) {
+                                long[] vid = readEbmlVint(buf, te, vpos, true);
+                                if (vid == null) break;
+                                long[] vsz = readEbmlVint(buf, te, (int) vid[1], false);
+                                if (vsz == null) break;
+                                int vs = (int) vsz[1];
+                                int ve = (int) Math.min(te, vs + vsz[0]);
+                                if (vid[0] == 0xB0L) vw = (int) readBigEndianUint(buf, vs, ve);
+                                else if (vid[0] == 0xBAL) vh = (int) readBigEndianUint(buf, vs, ve);
+                                vpos = ve;
+                            }
+                        }
+                        tpos = te;
+                    }
+                    if (!langRaw.isEmpty() && !"und".equalsIgnoreCase(langRaw)) {
+                        String canon = canonicalLanguage(langRaw);
+                        String label = canon != null ? canon : langRaw;
+                        if (trackType == 2 && !audios.contains(label)) audios.add(label);
+                        else if (trackType == 17 && !subs.contains(label)) subs.add(label);
+                    }
+                }
+                pos = bodyEnd;
+            }
+            if (vw > 0 || vh > 0 || !audios.isEmpty() || !subs.isEmpty()) {
+                return new MkvMeta(vw, vh, audios, subs);
+            }
+        }
+        return null;
+    }
+
+    private static int findBytes4(byte[] buf, int len, int start, byte b0, byte b1, byte b2, byte b3) {
+        int limit = len - 4;
+        for (int i = start; i <= limit; i++) {
+            if (buf[i] == b0 && buf[i + 1] == b1 && buf[i + 2] == b2 && buf[i + 3] == b3) return i;
+        }
+        return -1;
+    }
+
+    private static long[] readEbmlVint(byte[] buf, int end, int pos, boolean keepMarker) {
+        if (pos >= end) return null;
+        int first = buf[pos] & 0xFF;
+        if (first == 0) return null;
+        int mask = 0x80;
+        int width = 1;
+        while (width <= 8 && (first & mask) == 0) {
+            mask >>= 1;
+            width++;
+        }
+        if (width > 8 || pos + width > end) return null;
+        long val = keepMarker ? first : (first & (mask - 1));
+        for (int i = 1; i < width; i++) {
+            val = (val << 8) | (buf[pos + i] & 0xFF);
+        }
+        return new long[] { val, pos + width };
+    }
+
+    private static long readBigEndianUint(byte[] buf, int start, int end) {
+        long v = 0;
+        for (int i = start; i < end && i < start + 8; i++) {
+            v = (v << 8) | (buf[i] & 0xFF);
+        }
+        return v;
     }
 }

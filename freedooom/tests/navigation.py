@@ -2,143 +2,223 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 import json, shutil
+
 assets = Path(__file__).resolve().parents[1] / 'assets'
 movies = json.loads((assets / 'catalog.json').read_text())
 assert len(set(m['lang'] for m in movies)) == 13
 assert all((assets / m['poster']).is_file() for m in movies)
+
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=shutil.which('chromium'), args=['--no-sandbox'])
-    for w in [1280,1920,3840]:
-        page = browser.new_page(viewport=dict(width=w,height=w*9//16))
-        errors=[]
-        history={}
-        probes=[]
+    for w in [1280, 1920, 3840]:
+        page = browser.new_page(viewport=dict(width=w, height=w * 9 // 16))
+        errors = []
+        history = {}
+        probes = []
         page.on('pageerror', lambda error: errors.append(str(error)))
+
         def route(r):
-            path=r.request.url.split('invalid/')[-1]
-            if path in ('','catalog.json','direct.json','manrope.woff2') or path.startswith('art/'):
+            url = r.request.url
+            path = url.split('invalid/')[-1]
+            if path in ('', 'catalog.json', 'direct.json', 'backends.json', 'manrope.woff2') or path.startswith('art/'):
                 r.fulfill(path=assets / (path or 'index.html'))
-            elif path=='progress':
+            elif path == 'progress':
                 r.fulfill(json=history)
-            elif path=='providers':
-                rows=json.loads((assets/'providers.json').read_text())
+            elif path == 'pref':
+                r.fulfill(body='Original')
+            elif path.startswith('origlang?'):
+                r.fulfill(body='Telugu' if 'tt20850406' in url else '')
+            elif path == 'providers':
+                rows = json.loads((assets / 'providers.json').read_text())
                 for row in rows:
-                    if row['name']=='ArrowTV':row['adapter']='ArrowTV'
+                    if row['name'] == 'ArrowTV':
+                        row['adapter'] = 'ArrowTV'
                 r.fulfill(json=rows)
-            elif path=='sites':
-                r.fulfill(json=['ArrowTV','Catflix','7Movies','LE MOVIE'])
-            elif path.startswith(('check?','measure?')):
+            elif path == 'sites':
+                r.fulfill(json=['ArrowTV', 'Catflix', '7Movies', 'LE MOVIE'])
+            elif path.startswith(('check?', 'measure?')):
                 probes.append(path)
                 r.abort()
             else:
                 r.abort()
-        page.route('**/*',route)
+
+        page.route('**/*', route)
         page.goto('https://movies.freedooom.invalid/')
-        intercept="""() => {window.visits=[]; openSite=(...args)=>visits.push(args)}"""
+        intercept = """() => {window.visits=[]; openSite=(...args)=>visits.push(args)}"""
         page.evaluate(intercept)
         page.wait_for_selector('.play')
+
         def keys(*seq):
-            for key in seq:page.keyboard.press(key)
+            for key in seq:
+                page.keyboard.press(key)
+
         def focus():
             return page.locator(':focus').inner_text()
+
+        # 1. Play-first Hero & Home rails (Watch free now, Indian cinema, Shows, Anime)
         assert 'Play' in focus()
-        keys('ArrowDown','ArrowRight','Enter')
-        assert page.locator('aside h1').inner_text()=='Vikram'
-        keys('ArrowRight','Enter')
+        assert page.locator('h2', has_text='Watch free now').count() == 1
+        assert page.locator('h2', has_text='Shows').count() == 1
+        assert page.locator('h2', has_text='Anime').count() == 1
+
+        # Open a movie from Indian cinema rail, save to My list, and check Play-first detail (no website grid shown!)
+        page.get_by_role('button', name='Vikram 2022').first.click()
+        assert page.locator('aside h1').inner_text() == 'Vikram'
+        assert page.locator('aside .sources').is_hidden()
+        assert page.locator('aside .change').inner_text() == 'More options'
+        keys('ArrowRight', 'Enter')
         assert 'In my list' in focus()
         page.evaluate('goBack()')
-        keys('ArrowUp','ArrowUp','ArrowRight','ArrowRight','Enter')
-        assert focus()=='Telugu',focus()
+
+        # 2. Languages -> Telugu offline selection + Back focus restore
+        page.locator('header button', has_text='Languages').click()
+        assert focus() == 'Telugu', focus()
         keys('Enter')
         page.wait_for_selector('text=Offline selection')
-        assert page.locator('.grid button').count()==7
+        assert page.locator('.grid button').count() == 7
         page.evaluate('goBack()')
-        assert focus()=='Telugu'
+        assert focus() == 'Telugu'
         page.evaluate('goBack()')
-        assert page.locator('.hero').count()==1 and not page.locator('.grid').count()
-        page.locator('header button',has_text='My list').click()
-        assert page.locator('.poster').count()==1
-        keys('Enter','Enter')
+        assert page.locator('.hero').count() == 1 and not page.locator('.grid').count()
+
+        # 3. My list -> Play goes directly to Auto (direct backend resolver)
+        page.locator('header button', has_text='My list').click()
+        assert page.locator('.poster').count() == 1
+        keys('Enter', 'Enter')
         assert page.evaluate('visits.length===1 && visits[0][0]==="Auto" && visits[0][2]==="Vikram"')
         page.evaluate('restoreSource()')
-        assert 'Play Best' in focus()
+        assert 'Play' in focus()
         page.evaluate('goBack()')
-        page.locator('header button',has_text='Search').click()
-        page.locator('input').fill('Matrix')
+
+        # 4. Combined Search (Movies + Shows + Anime)
+        page.locator('header button', has_text='Search').click()
+        page.locator('input').fill('One Piece')
         page.wait_for_selector('text=Search offline')
-        assert page.locator('.poster').count()==1
+        # Must show BOTH One Piece (1999 anime) AND One Piece (Live Action, 2023) without colliding!
+        assert page.locator('.poster').count() == 2
+
         if w == 1920:
-            # An entire batch can have no exact matches; later releases still exist.
+            # 5. Series Detail Screen: Season tabs, separate Specials tab, skipping recaps/specials/future in Next Episode
+            op_meta = {
+                'meta': {
+                    'id': 'tt0388629',
+                    'imdb_id': 'tt0388629',
+                    'moviedb_id': 37854,
+                    'name': 'One Piece',
+                    'description': 'Pirate adventure.',
+                    'videos': [
+                        {'season': 0, 'episode': 1, 'title': 'Special OVA', 'released': '2000-01-01T00:00:00.000Z'},
+                        {'season': 1, 'episode': 1, 'title': 'I am Luffy!', 'released': '1999-10-20T00:00:00.000Z'},
+                        {'season': 1, 'episode': 2, 'title': 'Recap Special Summary', 'released': '1999-10-27T00:00:00.000Z'},
+                        {'season': 1, 'episode': 3, 'title': 'Morgan versus Luffy!', 'released': '1999-11-03T00:00:00.000Z'},
+                        {'season': 2, 'episode': 1, 'title': 'Future Unreleased Episode', 'released': '2099-01-01T00:00:00.000Z'},
+                    ],
+                }
+            }
+            page.route('**/meta/series/tt0388629.json', lambda r: r.fulfill(json=op_meta))
+            page.get_by_role('button', name='One Piece 1999').click()
+            page.locator('.season-tabs button', has_text='Specials').wait_for(timeout=3000)
+            assert page.locator('.season-tabs button', has_text='Season 1').count() == 1
+            assert page.locator('.season-tabs button', has_text='Specials').count() == 1
+            # Playing S1 E1 must compute Next Episode = S1 E3 (skipping S1 E2 Recap and S0 Specials and S2 Future!)
+            page.locator('aside .play').click()
+            last_visit = page.evaluate('visits[visits.length - 1]')
+            assert last_visit[0] == 'Auto' and last_visit[3]['type'] == 'series'
+            assert last_visit[3]['season'] == 1 and last_visit[3]['episode'] == 1
+            assert last_visit[3]['nextSeason'] == 1 and last_visit[3]['nextEpisode'] == 3, last_visit[3]
+            page.evaluate('goBack()')
+
+            # Regional Wikipedia release batch test
             year = page.evaluate('new Date().getFullYear()')
             rows = ''.join(f'<tr><td><i>Film{i}</i></td></tr>' for i in range(13))
             page.route('**/releases?*', lambda r: r.fulfill(body=rows))
+
             def results(r):
                 name = r.request.url.split('search=')[-1].split('.')[0]
-                r.fulfill(json={'metas':[dict(name=name,id='tt1234567',
-                    releaseInfo=year if name=='Film12' else year-1)]})
-            page.route('**/search=Film*.json',results)
-            page.locator('header button',has_text='Languages').click()
-            page.get_by_role('button',name='Telugu',exact=True).click()
-            more = page.get_by_role('button',name='Load more')
+                r.fulfill(json={'metas': [dict(name=name, id='tt1234567',
+                    releaseInfo=year if name == 'Film12' else year - 1)]})
+
+            page.route('**/search=Film*.json', results)
+            page.locator('header button', has_text='Languages').click()
+            page.get_by_role('button', name='Telugu', exact=True).click()
+            more = page.get_by_role('button', name='Load more')
             more.wait_for(timeout=3000)
             more.click()
-            page.get_by_role('button',name=f'Film12 {year}').wait_for(timeout=3000)
-            assert page.locator('.grid button').count()==8
+            page.get_by_role('button', name=f'Film12 {year}').wait_for(timeout=3000)
+            assert page.locator('.grid button').count() == 8
             assert not more.is_visible()
             page.evaluate('goBack();goBack()')
         else:
             page.evaluate('goBack()')
+
+        # 6. Hero Play + More options (manual override) + Back focus restore
         page.locator('.hero .play').click()
-        assert page.evaluate('visits[1]')==['Auto',579974,'RRR']
+        assert page.evaluate('visits[visits.length-1][0]==="Auto" && visits[visits.length-1][2]==="RRR"')
         page.evaluate('restoreSource(true)')
-        assert focus()=='Auto' and 'could not load' in page.locator('aside small').inner_text()
-        keys('ArrowRight','ArrowRight','ArrowRight','Enter')
-        assert page.evaluate('visits[2]')==['7Movies',579974,'RRR']
+        assert focus() == 'Auto' and 'Direct backends' in page.locator('aside small').inner_text()
+        page.locator('aside .sources button', has_text='7Movies').click()
+        assert page.evaluate('visits[visits.length-1][0]==="7Movies" && visits[visits.length-1][2]==="RRR"')
         page.evaluate('restoreSource();goBack()')
-        page.reload()
-        page.wait_for_selector('.hero .play')
-        page.evaluate(intercept)
-        assert focus()=='Play on 7Movies'
-        keys('Enter','ArrowRight','ArrowRight','Enter')
-        assert focus()=='7Movies'
-        page.evaluate('goBack()')
-        assert focus()=='Change site'
-        page.evaluate('goBack()')
-        assert page.evaluate('visits')==[['7Movies',579974,'RRR']]
-        # Leaving details before an IMDb lookup resolves must not launch a site.
+
+        # 7. Leaving details before async IMDb lookup resolves must NEVER launch playback
+        visits_before = page.evaluate('visits.length')
         page.evaluate("""() => {
           const original=get
           get=()=>new Promise(resolve=>window.finish=()=>resolve({meta:{moviedb_id:603}}))
           openMovie({id:'tt0133093',name:'The Matrix'},true)
           goBack();finish();get=original
         }""")
-        assert page.evaluate('visits.length')==1 and not probes
-        page.locator('header button',has_text='Providers').click()
+        assert page.evaluate('visits.length') == visits_before and not probes
+
+        # 8. FMHY Providers directory stays manual & filterable
+        page.locator('header button', has_text='Providers').click()
         page.locator('.entries button').first.wait_for()
-        assert page.locator('.entries button').count()==12
-        page.get_by_role('button',name='Next',exact=True).click()
+        assert page.locator('.entries button').count() == 12
+        page.get_by_role('button', name='Next', exact=True).click()
         assert page.locator('.directory output').inner_text().startswith('13')
         page.get_by_placeholder('Find a site').fill('arrowtv.net')
-        assert page.locator('.entries button').count()==1
+        assert page.locator('.entries button').count() == 1
         assert '18/18' in page.locator('.entries button').inner_text()
         page.get_by_placeholder('Find a site').fill('not-a-provider')
         assert 'No sites' in page.locator('.directory output').inner_text()
+
+        # 9. Self-contained progress persists across restart for direct movies, search-only movies, AND isolated One Piece 1999 vs 2023 + Next Episodes!
+        history['tt1727587'] = dict(seconds=127, duration=900, updated=10)
+        history['movie:tt20850406'] = dict(
+            seconds=1420, duration=9600, updated=30, completed=False,
+            meta=dict(id='tt20850406', imdb_id='tt20850406', moviedb_id='894803', type='movie',
+                      name='Sita Ramam', releaseInfo='2022', lang='Telugu', poster='', background='')
+        )
+        history['series:tt0388629:s1e12'] = dict(
+            seconds=0, duration=1440, updated=25, completed=True,
+            meta=dict(id='tt0388629', imdb_id='tt0388629', moviedb_id='37854', type='series',
+                      name='One Piece', releaseInfo='1999', lang='Japanese', season=1, episode=12,
+                      nextSeason=1, nextEpisode=13, nextLabel='S1 E13')
+        )
+        history['series:tt11737520:s1e1'] = dict(
+            seconds=605, duration=3600, updated=20, completed=False,
+            meta=dict(id='tt11737520', imdb_id='tt11737520', moviedb_id='111110', type='series',
+                      name='One Piece (Live Action)', releaseInfo='2023', lang='English', season=1, episode=1)
+        )
         page.reload()
-        page.get_by_role('button',name='Sintel 2010').click()
-        assert page.locator('aside .restart').is_hidden()
-        page.evaluate('nativeProgress("tt1727587",127)')
-        assert page.locator('aside .play').inner_text()=='Resume 2:07'
-        history['tt1727587']=dict(seconds=127,updated=1)
-        page.reload()
-        page.locator('.watching button').click()
+        page.wait_for_selector('.watching')
+        # Search-only Sita Ramam + One Piece 2023 + Sintel all appear in Continue Watching
+        assert page.locator('.watching button').count() == 3
+        assert 'Sita Ramam' in page.locator('.watching button').first.get_attribute('aria-label')
+        # Completed One Piece 1999 S1 E12 produces Next Episodes rail with S1 E13 (isolated from 2023 live action!)
+        assert page.locator('.next-eps button').count() == 1
+        assert 'S1 E13' in page.locator('.next-eps button').first.inner_text()
+
+        # Verify Sintel resume & clearing progress restores focus cleanly
+        page.locator('.watching button[aria-label="Sintel 2010"]').click()
         assert page.locator('aside .restart').is_visible()
+        assert page.locator('aside .play').inner_text() == 'Resume 2:07'
         page.evaluate('nativeProgress("tt1727587",141);goBack()')
-        assert page.locator('.watching button:focus').count()==1
-        keys('Enter')
-        page.evaluate('nativeProgress("tt1727587",0);goBack()')
-        assert page.locator('.watching').count()==0
-        assert page.locator('.hero .play:focus').count()==1
-        assert not errors,errors
-        print(w,'passed')
+        assert page.locator('.watching button:focus').count() == 1
+        page.evaluate('nativeProgress("tt1727587",0);nativeProgress("movie:tt20850406",0);nativeProgress("series:tt11737520:s1e1",0)')
+        assert page.locator('.watching').count() == 0
+
+        assert not errors, errors
+        print(w, 'passed')
         page.close()
     browser.close()

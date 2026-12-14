@@ -114,6 +114,53 @@ final class MovieSources {
         return read("https://94c8cb9f702d-tmdb-addon.baby-beamup.club/catalog/movie/" + path);
     }
 
+    /** Resolves trusted original language from TVMaze (series) or Wikidata P345->P364 (movies/fallback); never guesses. */
+    static String originalLanguage(String mediaType, String imdbId) {
+        String clean = MediaIdentity.cleanImdb(imdbId);
+        if (clean.isEmpty()) return "";
+        if ("series".equalsIgnoreCase(mediaType)) {
+            try {
+                String json = StreamBackend.httpGet("https://api.tvmaze.com/lookup/shows?imdb=" + clean,
+                    null, 2500, 3000, 65536);
+                String lang = parseTvMazeLanguage(json);
+                if (!lang.isEmpty()) return lang;
+            } catch (IOException ignored) {}
+        }
+        try {
+            String query = "SELECT ?langLabel WHERE { ?item wdt:P345 \"" + clean
+                + "\"; wdt:P364 ?lang. SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". } } LIMIT 3";
+            String url = "https://query.wikidata.org/sparql?format=json&query="
+                + URLEncoder.encode(query, StandardCharsets.UTF_8.name());
+            Map<String, String> h = Collections.singletonMap("Accept", "application/sparql-results+json");
+            String json = StreamBackend.httpGet(url, h, 2500, 3500, 32768);
+            return parseWikidataLanguage(json);
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    static String parseTvMazeLanguage(String json) {
+        Map<String, Object> obj = MiniJson.asObject(MiniJson.parse(json));
+        if (obj == null) return "";
+        String canon = StreamSniffer.canonicalLanguage(MiniJson.str(obj, "language"));
+        return canon != null ? canon : "";
+    }
+
+    static String parseWikidataLanguage(String json) {
+        Map<String, Object> root = MiniJson.asObject(MiniJson.parse(json));
+        Map<String, Object> results = root != null ? MiniJson.asObject(root.get("results")) : null;
+        List<Object> bindings = results != null ? MiniJson.asArray(results.get("bindings")) : null;
+        if (bindings == null) return "";
+        for (Object item : bindings) {
+            Map<String, Object> row = MiniJson.asObject(item);
+            Map<String, Object> lbl = row != null ? MiniJson.asObject(row.get("langLabel")) : null;
+            String val = MiniJson.str(lbl, "value");
+            String canon = StreamSniffer.canonicalLanguage(val);
+            if (canon != null) return canon;
+        }
+        return "";
+    }
+
     private static String read(String url) throws IOException {
         return read(url,false);
     }

@@ -26,8 +26,8 @@ h1{font-size:4vw;line-height:1.1;letter-spacing:-.045em;max-width:64vw}
 .hero h1{font:900 7.2vw/.95 sans-serif;letter-spacing:-.06em}
 .meta{color:var(--mint);margin:1.8vh 0;font-size:1.42vw}
 p{max-width:43vw;color:#e0e3e7;line-height:1.48;font-size:1.51vw;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.row{margin:3vh 0;flex-wrap:wrap}
-.row button,input{border-radius:3em;background:#30363fef;padding:.68em 1.35em}
+.row{margin:2.6vh 0;flex-wrap:wrap}
+.row button,input{border-radius:3em;background:#30363fef;padding:.68em 1.35em;min-height:44px}
 .row .play{background:white;color:#090d12}
 .row button:focus{background:var(--mint);color:#091411;box-shadow:0 0 0 .21vw #10151b,0 0 0 .42vw white}
 section{position:relative;margin-bottom:2vh}
@@ -39,6 +39,9 @@ h2{font-size:1.93vw;margin:0 5vw;letter-spacing:-.03em}
 .poster img.broken{visibility:hidden}
 .poster:focus img:not(.broken)+small{display:block}
 .poster small{display:none;position:absolute;bottom:0;width:100%;padding:4vw .75vw .8vw;background:linear-gradient(transparent,#050709 75%);color:white;font-size:1.25vw}
+.poster .badge{position:absolute;top:.6vw;left:.6vw;z-index:2;background:#090d12d9;color:var(--mint);padding:.22em .6em;border-radius:99px;font-size:1.05vw;font-weight:700;letter-spacing:.01em;pointer-events:none}
+.poster .prog{position:absolute;left:0;right:0;bottom:0;height:4px;background:#ffffff2e;z-index:2;pointer-events:none}
+.poster .prog i{display:block;height:100%;background:var(--mint)}
 .poster img:not(.broken){position:relative;background:#232933}
 .poster:focus{box-shadow:0 0 0 .34vw var(--mint);transform:scale(1.04);color:white;background:#233337}
 .page{padding:15vh 5vw 5vh}
@@ -50,13 +53,24 @@ input{width:55vw}
 .grid.categories{grid-template-columns:repeat(4,1fr);gap:2.4vh 1.4vw}
 .grid.categories .category{background:linear-gradient(90deg,#10161df5,#10161d70),var(--image) center 28%/cover;text-align:left;padding:8vh 1.6vw 2.4vh;font-size:1.85vw;text-shadow:0 1px 6px black}
 .grid.categories button.category:focus:not(.poster){box-shadow:0 0 0 .34vw var(--mint);color:white;background-color:transparent}
-aside{position:fixed;inset:0;z-index:3;background:var(--night);height:100vh;padding-top:0}
-aside:before{inset:0;background-size:cover,cover,cover;opacity:.72}
-aside p{max-width:54vw;-webkit-line-clamp:4}
-aside .row{max-width:88vw}
-aside .sources:not([hidden]){display:grid;grid-template-columns:repeat(7,minmax(0,1fr));width:88vw;gap:.8vw;max-height:32vh;overflow-y:auto;padding:.5vw;margin-left:-.5vw}
-aside .sources button{font-size:1.32vw;padding:.7em 1em;min-height:44px}
+aside{position:fixed;inset:0;z-index:3;background:var(--night);height:100vh;padding:7vh 5vw 5vh;justify-content:flex-start;overflow-y:auto}
+aside>*{flex-shrink:0}
+aside:before{position:fixed;inset:0;background-size:cover,cover,cover;opacity:.72}
+aside p{max-width:54vw;-webkit-line-clamp:3}
+aside .row{max-width:90vw}
+aside .sources:not([hidden]){display:grid;grid-template-columns:repeat(7,minmax(0,1fr));width:88vw;gap:.8vw;max-height:28vh;overflow-y:auto;padding:.5vw;margin-left:-.5vw}
+aside .sources button{font-size:1.25vw;padding:.65em .95em;min-height:44px}
 aside .sources [data-chosen]:not(:focus){box-shadow:inset 0 0 0 2px var(--mint)}
+.season-tabs{display:flex;gap:.8vw;flex-wrap:wrap;margin:1.5vh 0 1vh;max-width:90vw}
+.season-tabs button{border-radius:2em;background:#222932;padding:.45em 1.05em;font-size:1.25vw;min-height:44px}
+.season-tabs button[aria-pressed=true]:not(:focus){box-shadow:inset 0 0 0 2px var(--mint);color:var(--mint)}
+.episodes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1vw;width:90vw;margin:1vh 0 3vh}
+.ep-card{display:flex;flex-direction:column;align-items:flex-start;gap:.35em;text-align:left;background:#161d26eb;border-radius:.75vw;padding:1.2vh 1.2vw;min-height:68px;border:1px solid #26303d}
+.ep-card b{font-size:1.2vw;color:var(--mint)}
+.ep-card span{font-size:1.3vw;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden}
+.ep-card small{font-size:1.05vw;color:#abb5c1}
+.ep-card:focus b,.ep-card:focus small{color:#091411}
+.ep-card[data-active]:not(:focus){border-color:var(--mint)}
 .directory h1{margin-bottom:1.5vh}
 .directory .row{margin:1.6vh 0;gap:.75vw}
 .directory .row button,.directory input{font-size:1.22vw;padding:.53em .9em}
@@ -82,15 +96,37 @@ const $=s=>document.querySelector(s), main=$('main'), detail=$('aside'), nav=$('
 const tm='/tmdb.'
 const cine='https://v3-cinemeta.strem.io/'
 let films=[],saved=JSON.parse(localStorage.saved||'[]'),tab,prior,epoch=0,request=0,focusBefore
-let direct=[]
-let providers=[], providerButton
-let movieSites=[],preferred
+let direct=[],providers=[],providerButton,movieSites=[],preferred='Auto'
 let progress={}
 let prefLang=localStorage.prefLang||'Original'
+let activeDetailContext=null
+const seriesMetaCache=new Map()
+const origLangCache=JSON.parse(localStorage.origLangCache||'{}')
 const audioLangs=['Original','Telugu','Tamil','Hindi','Malayalam','Kannada','English','Korean','Japanese','Spanish','French']
 const regions={English:'US',Korean:'South Korea',Spanish:'Spain',French:'France',Japanese:'Japan'}
 const languages='Telugu Hindi Tamil Malayalam Kannada English Marathi Bengali Punjabi Korean Japanese Spanish French'.split(' ')
 const genres='Action Adventure Animation Comedy Crime Documentary Drama Family Fantasy Horror Mystery Romance Sci-Fi Thriller War Western'.split(' ')
+
+const starterShows=[
+ {id:'tt0903747',imdb_id:'tt0903747',moviedb_id:1396,type:'series',name:'Breaking Bad',releaseInfo:'2008',lang:'English',imdbRating:'9.5',genre:['Crime','Drama'],description:'A chemistry teacher diagnosed with inoperable lung cancer turns to manufacturing and selling methamphetamine.',poster:'https://images.metahub.space/poster/small/tt0903747/img',background:'https://images.metahub.space/background/medium/tt0903747/img'},
+ {id:'tt12004706',imdb_id:'tt12004706',moviedb_id:101352,type:'series',name:'Panchayat',releaseInfo:'2020',lang:'Hindi',imdbRating:'9.0',genre:['Comedy','Drama'],description:'An engineering graduate takes up a job as secretary of a panchayat office in a remote Indian village.',poster:'https://images.metahub.space/poster/small/tt12004706/img',background:'https://images.metahub.space/background/medium/tt12004706/img'},
+ {id:'tt7366338',imdb_id:'tt7366338',moviedb_id:87108,type:'series',name:'Chernobyl',releaseInfo:'2019',lang:'English',imdbRating:'9.3',genre:['Drama','History'],description:'In April 1986, an explosion at the Chernobyl nuclear power plant becomes one of the worst disasters in history.',poster:'https://images.metahub.space/poster/small/tt7366338/img',background:'https://images.metahub.space/background/medium/tt7366338/img'},
+ {id:'tt5753856',imdb_id:'tt5753856',moviedb_id:70523,type:'series',name:'Dark',releaseInfo:'2017',lang:'German',imdbRating:'8.7',genre:['Mystery','Sci-Fi'],description:'A family saga with a supernatural twist set in a German town where the disappearance of two young children exposes dark secrets.',poster:'https://images.metahub.space/poster/small/tt5753856/img',background:'https://images.metahub.space/background/medium/tt5753856/img'},
+ {id:'tt4574334',imdb_id:'tt4574334',moviedb_id:66732,type:'series',name:'Stranger Things',releaseInfo:'2016',lang:'English',imdbRating:'8.7',genre:['Sci-Fi','Horror'],description:'When a young boy vanishes, a small town uncovers a mystery involving secret experiments and supernatural forces.',poster:'https://images.metahub.space/poster/small/tt4574334/img',background:'https://images.metahub.space/background/medium/tt4574334/img'},
+ {id:'tt11737520',imdb_id:'tt11737520',moviedb_id:111110,type:'series',name:'One Piece (Live Action)',releaseInfo:'2023',lang:'English',imdbRating:'8.3',genre:['Action','Adventure'],description:'With his straw hat and ragtag crew, young pirate Monkey D. Luffy goes on an epic voyage for treasure.',poster:'https://images.metahub.space/poster/small/tt11737520/img',background:'https://images.metahub.space/background/medium/tt11737520/img'},
+ {id:'tt9544034',imdb_id:'tt9544034',moviedb_id:93352,type:'series',name:'The Family Man',releaseInfo:'2019',lang:'Hindi',imdbRating:'8.7',genre:['Action','Thriller'],description:'A middle-class man secretly works as an intelligence officer for the Threat Analysis and Surveillance Cell.',poster:'https://images.metahub.space/poster/small/tt9544034/img',background:'https://images.metahub.space/background/medium/tt9544034/img'},
+ {id:'tt0944947',imdb_id:'tt0944947',moviedb_id:1399,type:'series',name:'Game of Thrones',releaseInfo:'2011',lang:'English',imdbRating:'9.2',genre:['Action','Fantasy'],description:'Nine noble families fight for control over the lands of Westeros while an ancient enemy returns.',poster:'https://images.metahub.space/poster/small/tt0944947/img',background:'https://images.metahub.space/background/medium/tt0944947/img'}
+]
+
+const starterAnime=[
+ {id:'tt0388629',imdb_id:'tt0388629',moviedb_id:37854,type:'series',name:'One Piece',releaseInfo:'1999',lang:'Japanese',imdbRating:'9.0',genre:['Animation','Adventure'],description:'Monkey D. Luffy sets off on an adventure with his pirate crew in hopes of finding the greatest treasure ever, the One Piece.',poster:'https://images.metahub.space/poster/small/tt0388629/img',background:'https://images.metahub.space/background/medium/tt0388629/img'},
+ {id:'tt9335498',imdb_id:'tt9335498',moviedb_id:85937,type:'series',name:'Demon Slayer: Kimetsu no Yaiba',releaseInfo:'2019',lang:'Japanese',imdbRating:'8.6',genre:['Animation','Action'],description:'A boy joins the Demon Slayer Corps after his family is slaughtered and his younger sister is turned into a demon.',poster:'https://images.metahub.space/poster/small/tt9335498/img',background:'https://images.metahub.space/background/medium/tt9335498/img'},
+ {id:'tt2560140',imdb_id:'tt2560140',moviedb_id:1429,type:'series',name:'Attack on Titan',releaseInfo:'2013',lang:'Japanese',imdbRating:'9.1',genre:['Animation','Action'],description:'After his hometown is destroyed, young Eren Jaeger vows to cleanse the earth of the giant humanoid Titans.',poster:'https://images.metahub.space/poster/small/tt2560140/img',background:'https://images.metahub.space/background/medium/tt2560140/img'},
+ {id:'tt0877057',imdb_id:'tt0877057',moviedb_id:13916,type:'series',name:'Death Note',releaseInfo:'2006',lang:'Japanese',imdbRating:'8.9',genre:['Animation','Mystery'],description:'An intelligent high school student goes on a secret crusade to eliminate criminals using a supernatural notebook.',poster:'https://images.metahub.space/poster/small/tt0877057/img',background:'https://images.metahub.space/background/medium/tt0877057/img'},
+ {id:'tt1355642',imdb_id:'tt1355642',moviedb_id:31911,type:'series',name:'Fullmetal Alchemist: Brotherhood',releaseInfo:'2009',lang:'Japanese',imdbRating:'9.1',genre:['Animation','Adventure'],description:'Two brothers search for a Philosopher’s Stone after an attempt to revive their deceased mother goes awry.',poster:'https://images.metahub.space/poster/small/tt1355642/img',background:'https://images.metahub.space/background/medium/tt1355642/img'},
+ {id:'tt12343534',imdb_id:'tt12343534',moviedb_id:95479,type:'series',name:'Jujutsu Kaisen',releaseInfo:'2020',lang:'Japanese',imdbRating:'8.5',genre:['Animation','Action'],description:'A boy swallows a cursed talisman and enters a shaman’s school to locate the demon’s remaining parts.',poster:'https://images.metahub.space/poster/small/tt12343534/img',background:'https://images.metahub.space/background/medium/tt12343534/img'}
+]
+
 function el(parent,tag,text,cls){
  const node=document.createElement(tag)
  if(text)node.textContent=text
@@ -101,25 +137,71 @@ function el(parent,tag,text,cls){
 function button(parent,name,fn,cls){
  const b=el(parent,'button',name,cls);b.onclick=fn;return b
 }
-function poster(parent,m){
+function mediaType(m){return m&&m.type==='series'?'series':'movie'}
+function getImdb(m){
+ if(!m)return ''
+ if(m.imdb_id&&/^tt\d+$/.test(m.imdb_id))return m.imdb_id
+ if(typeof m.id==='string'&&/^tt\d+$/.test(m.id))return m.id
+ return ''
+}
+function getTmdb(m){
+ if(!m)return ''
+ if(m.moviedb_id&&/^[1-9]\d*$/.test(String(m.moviedb_id)))return String(m.moviedb_id)
+ if(typeof m.id==='string'&&m.id.startsWith('tmdb:'))return m.id.slice(5)
+ return ''
+}
+function canonicalId(m){
+ return getImdb(m)||(getTmdb(m)?'tmdb:'+getTmdb(m):String(m?.id||''))
+}
+function sameMovie(a,b){
+ if(!a||!b)return false
+ if(mediaType(a)!==mediaType(b))return false
+ const ia=getImdb(a),ib=getImdb(b)
+ if(ia&&ib)return ia===ib
+ const ta=getTmdb(a),tb=getTmdb(b)
+ if(ta&&tb)return ta===tb
+ return a.id===b.id
+}
+function progressKey(m,season=0,episode=0){
+ const type=mediaType(m),cid=canonicalId(m)
+ if(type==='series'&&episode>0)return `series:${cid}:s${season}e${episode}`
+ return `movie:${cid}`
+}
+function findMovieProgress(m){
+ const k=progressKey(m)
+ if(progress[k])return {key:k,rec:progress[k]}
+ const t=getTmdb(m)
+ if(t&&progress['tmdb:'+t])return {key:'tmdb:'+t,rec:progress['tmdb:'+t]}
+ if(m.id&&progress[m.id])return {key:m.id,rec:progress[m.id]}
+ return null
+}
+function formatTime(sec){
+ const s=Math.max(0,Math.floor(sec||0))
+ const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),r=s%60
+ return h>0?`${h}:${String(m).padStart(2,'0')}:${String(r).padStart(2,'0')}`:`${m}:${String(r).padStart(2,'0')}`
+}
+function poster(parent,m,badgeText='',progFrac=0){
  const b=button(parent,'',()=>openMovie(m),'poster')
  b.movie=m
  b.setAttribute('aria-label',m.name+' '+(m.releaseInfo||''))
  el(b,'span',m.name)
  const img=el(b,'img');img.alt='';img.loading='lazy';img.onerror=()=>img.className='broken'
  img.src=m.poster||'missing'
- el(b,'small',m.name)
+ el(b,'small',m.name+(badgeText?' · '+badgeText:''))
+ if(badgeText)el(b,'div',badgeText,'badge')
+ if(progFrac>0.01&&progFrac<0.98){
+  const bar=el(b,'div','','prog')
+  const fill=el(bar,'i')
+  fill.style.width=Math.round(progFrac*100)+'%'
+ }
+ return b
 }
 function info(parent,m){
  parent.style.setProperty('--art','url('+JSON.stringify(m.background||m.poster||'')+')')
  el(parent,'h1',m.name)
- el(parent,'div',[m.releaseInfo||m.year,m.lang,m.runtime,...(m.genre||m.genres||[]).slice(0,2),m.imdbRating&&'★ '+m.imdbRating].filter(Boolean).join('   ·   '),'meta')
+ const typeTag=mediaType(m)==='series'?'Series':''
+ el(parent,'div',[typeTag,m.releaseInfo||m.year,m.lang,m.runtime,...(m.genre||m.genres||[]).slice(0,2),m.imdbRating&&'★ '+m.imdbRating].filter(Boolean).join('   ·   '),'meta')
  el(parent,'p',m.description)
-}
-function sameMovie(a,b){
- const tmdb=m=>m.moviedb_id||(m.id.startsWith('tmdb:')&&m.id.slice(5))
- const imdb=m=>m.imdb_id||(m.id.startsWith('tt')&&m.id)
- return a.id===b.id || (tmdb(a)&&String(tmdb(a))===String(tmdb(b))) || (imdb(a)&&imdb(a)===imdb(b))
 }
 function saveButton(row,m){
  const label=()=>saved.some(x=>sameMovie(x,m))?'✓  In my list':'+  My list'
@@ -136,59 +218,175 @@ async function get(url,timeout=10000){
   return await res.json()
  }finally{clearTimeout(timer)}
 }
-async function feed(url,timeout=18000){
+async function feed(url,timeout=16000,defaultType='movie'){
  const data=(await get(url,timeout)).metas.filter(m=>m.name&&m.id)
- return data.map(({name,id,imdb_id,moviedb_id,poster,background,genre,releaseInfo,runtime,imdbRating,description})=>
- ({name,id,imdb_id,moviedb_id,poster,background,genre,releaseInfo,runtime,imdbRating,description}))
+ return data.map(({name,id,type,imdb_id,moviedb_id,poster,background,genre,releaseInfo,runtime,imdbRating,description})=>
+ ({name,id,type:type||defaultType,imdb_id:imdb_id||(id.startsWith('tt')?id:undefined),moviedb_id,poster,background,genre,releaseInfo,runtime,imdbRating,description}))
 }
-function rail(title,list,url){
+function rail(title,list,url,defaultType='movie'){
  const s=el(main,'section'),h=el(s,'h2',title),r=el(s,'div','','strip')
  function paint(items){r.replaceChildren();items.slice(0,20).forEach(m=>poster(r,m))}
  paint(list)
- if(url)feed(url).then(items=>{
-  if(items.length&&s.isConnected&&!r.contains(document.activeElement)){paint(items);h.textContent=url.includes('latest')?'Latest releases':'Trending now'}
+ if(url)feed(url,16000,defaultType).then(items=>{
+  if(items.length&&s.isConnected&&!r.contains(document.activeElement)){
+   paint(items)
+   if(url.includes('latest'))h.textContent='Latest releases'
+   else if(url.includes('trending'))h.textContent='Watch free now'
+  }
  }).catch(()=>{})
  return s
 }
-function progressKey(m){
- return m.moviedb_id?'tmdb:'+m.moviedb_id:m.id
+function isRecapOrSpecial(v){
+ if(!v)return true
+ if(Number(v.season)<=0||Number(v.episode)<=0)return true
+ if(/\b(recap|summary|compilation|special|ova|preview|digest)\b/i.test(v.title||v.name||''))return true
+ if(v.released){
+  const t=Date.parse(v.released)
+  if(!Number.isNaN(t)&&t>Date.now())return true
+ }
+ return false
 }
+function nextRegularEpisode(videos,curSeason,curEpisode){
+ const regular=(videos||[]).filter(v=>!isRecapOrSpecial(v))
+  .sort((a,b)=>(Number(a.season)-Number(b.season))||(Number(a.episode)-Number(b.episode)))
+ for(const v of regular){
+  const s=Number(v.season),e=Number(v.episode)
+  if(s>curSeason||(s===curSeason&&e>curEpisode))return v
+ }
+ return null
+}
+function catalogPool(){return [...direct,...films,...starterShows,...starterAnime,...saved]}
+
+function buildContinueItems(){
+ const pool=catalogPool()
+ const out=[]
+ const seen=new Set()
+ const entries=Object.entries(progress).filter(([,rec])=>rec&&typeof rec==='object')
+ entries.sort((a,b)=>(b[1].updated||0)-(a[1].updated||0))
+ for(const [key,rec] of entries){
+  if(!rec.seconds||rec.seconds<=0||rec.completed)continue
+  let item=null
+  if(rec.meta&&rec.meta.name){
+   item={
+    id:rec.meta.id||key,
+    imdb_id:rec.meta.imdb_id||'',
+    moviedb_id:rec.meta.moviedb_id||'',
+    type:rec.meta.type==='series'?'series':'movie',
+    name:rec.meta.name,
+    releaseInfo:rec.meta.releaseInfo||'',
+    poster:rec.meta.poster||'',
+    background:rec.meta.background||'',
+    lang:rec.meta.lang||'',
+    _resumeSeason:rec.meta.season||0,
+    _resumeEpisode:rec.meta.episode||0,
+    _progressKey:key
+   }
+  }
+  const match=pool.find(m=>
+   key===progressKey(m)||(getTmdb(m)&&key==='tmdb:'+getTmdb(m))||key===m.id||
+   (item&&sameMovie(m,item))
+  )
+  const merged=match?{...match,...(item?{_resumeSeason:item._resumeSeason,_resumeEpisode:item._resumeEpisode,_progressKey:key}:{})}:item
+  if(!merged||!merged.name)continue
+  const dedupKey=mediaType(merged)+':'+canonicalId(merged)
+  if(seen.has(dedupKey))continue
+  seen.add(dedupKey)
+  const badge=merged._resumeEpisode>0?`S${merged._resumeSeason} E${merged._resumeEpisode} · ${formatTime(rec.seconds)}`:formatTime(rec.seconds)
+  const frac=rec.duration>0?Math.min(1,rec.seconds/rec.duration):0
+  out.push({movie:merged,badge,frac,updated:rec.updated||0})
+ }
+ return out
+}
+
+function buildNextEpisodeItems(){
+ const pool=catalogPool()
+ const out=[]
+ const seen=new Set()
+ const entries=Object.entries(progress).filter(([,rec])=>rec&&rec.meta&&rec.meta.type==='series'&&rec.meta.nextEpisode>0)
+ entries.sort((a,b)=>(b[1].updated||0)-(a[1].updated||0))
+ for(const [key,rec] of entries){
+  const cid=rec.meta.id||rec.meta.imdb_id||key
+  if(seen.has(cid))continue
+  seen.add(cid)
+  const ns=rec.meta.nextSeason,ne=rec.meta.nextEpisode
+  // Skip if user already has active mid-episode progress on the next episode (shown in Continue Watching)
+  const nextKey=`series:${cid}:s${ns}e${ne}`
+  if(progress[nextKey]&&progress[nextKey].seconds>0)continue
+  const base=pool.find(m=>mediaType(m)==='series'&&(getImdb(m)===rec.meta.imdb_id||canonicalId(m)===cid))
+  const item={
+   ...(base||{}),
+   id:rec.meta.id||base?.id||cid,
+   imdb_id:rec.meta.imdb_id||base?.imdb_id||'',
+   moviedb_id:rec.meta.moviedb_id||base?.moviedb_id||'',
+   type:'series',
+   name:rec.meta.name||base?.name||'',
+   releaseInfo:rec.meta.releaseInfo||base?.releaseInfo||'',
+   poster:rec.meta.poster||base?.poster||'',
+   background:rec.meta.background||base?.background||'',
+   lang:rec.meta.lang||base?.lang||'',
+   _resumeSeason:ns,
+   _resumeEpisode:ne
+  }
+  if(!item.name)continue
+  out.push({movie:item,badge:`Next · S${ns} E${ne}`})
+ }
+ return out
+}
+
 function watching(){
  if(tab!=='Home')return
  const current=main.querySelector('.watching')
- const focused=focusBefore?.closest('.watching')&&focusBefore.movie
+ const currentNext=main.querySelector('.next-eps')
+ const focused=focusBefore?.closest('.watching,.next-eps')&&focusBefore.movie
  current?.remove()
- const seen=new Set()
- const pool=[...direct,...films].filter(m=>{
-  const k=progressKey(m)
-  if(!progress[k]&&!progress[m.id])return false
-  if(seen.has(k))return false
-  seen.add(k);return true
- })
- const list=pool.sort((a,b)=>(progress[progressKey(b)]||progress[b.id]).updated-(progress[progressKey(a)]||progress[a.id]).updated)
- if(!list.length){
-  if(focused)focusBefore=main.querySelector('.hero .play')
-  return
+ currentNext?.remove()
+ const items=buildContinueItems()
+ const nextItems=buildNextEpisodeItems()
+ const anchor=main.querySelector('.hero')
+ let insertAfter=anchor
+ if(items.length){
+  const s=el(main,'section','','watching')
+  el(s,'h2','Continue watching')
+  const r=el(s,'div','','strip')
+  items.slice(0,20).forEach(({movie,badge,frac})=>poster(r,movie,badge,frac))
+  insertAfter.after(s)
+  insertAfter=s
+  if(focused)focusBefore=[...s.querySelectorAll('button')].find(b=>sameMovie(b.movie,focused))||s.querySelector('button')
+ }else if(focused){
+  focusBefore=main.querySelector('.hero .play')
  }
- const section=rail('Continue watching',list)
- section.classList.add('watching')
- main.querySelector('.hero').after(section)
- if(focused)focusBefore=[...section.querySelectorAll('button')].find(b=>b.movie.id===focused.id)||section.querySelector('button')
+ if(nextItems.length){
+  const s=el(main,'section','','next-eps')
+  el(s,'h2','Next episodes')
+  const r=el(s,'div','','strip')
+  nextItems.slice(0,20).forEach(({movie,badge})=>poster(r,movie,badge,0))
+  insertAfter.after(s)
+ }
 }
-function nativeProgress(id,seconds){
- if(seconds>0)progress[id]={seconds,updated:Date.now()}
- else delete progress[id]
+
+function nativeProgress(id,seconds,rec){
+ if(rec&&typeof rec==='object'){
+  progress[id]=rec
+ }else if(seconds>0){
+  progress[id]={...(progress[id]||{}),seconds,updated:Date.now(),completed:false}
+ }else{
+  delete progress[id]
+ }
  watching()
  if(!detail.hidden)updateResume(id)
 }
 function updateResume(id){
- const seconds=progress[id]?.seconds
- const minutes=seconds?Math.floor(seconds/60):0
- detail.querySelector('.play').textContent=seconds?'Resume '+minutes+':'+String(seconds%60).padStart(2,'0'):'▶   Play'
+ const playBtn=detail.querySelector('.play')
+ if(!playBtn)return
+ const seconds=progress[id]?.seconds||0
+ const prefix=activeDetailContext&&activeDetailContext.epTag?(activeDetailContext.epTag+' · '):''
+ playBtn.textContent=seconds?('Resume '+prefix+formatTime(seconds)):(activeDetailContext&&activeDetailContext.epTag?'▶   Play '+activeDetailContext.epTag:'▶   Play')
  const restart=detail.querySelector('.restart')
  if(restart)restart.hidden=!seconds
 }
-function playLabel(){return preferred==='Auto'?'▶   Play Best':'Play on '+preferred}
+function playLabel(){
+ return preferred==='Auto'?'▶   Play':'▶   Play ('+preferred+')'
+}
 function home(){
  main.replaceChildren();main.scrollTop=0
  const hero=el(main,'div','','hero'),m=films[0]
@@ -196,9 +394,11 @@ function home(){
  const actions=el(hero,'div','','row')
  button(actions,playLabel(),()=>openMovie(m,true),'play').focus()
  saveButton(actions,m)
- rail('Spotlight',[33,17,23,14,26,39,45,31,11,6,9,41].map(i=>films[i]),tm+'trending.json')
+ const freeNow=[...direct,...[33,17,23,14,26,39,45,31,11,6,9,41].map(i=>films[i]).filter(Boolean)]
+ rail('Watch free now',freeNow,tm+'trending.json')
  rail('Indian cinema',films.slice(1,20),tm+'latest.json')
- if(direct.length)rail('Open movies',direct)
+ rail('Shows',starterShows,cine+'catalog/series/top.json','series')
+ rail('Anime',starterAnime,cine+'catalog/series/top/genre=Animation.json','series')
  rail('Top rated',[...films].sort((a,b)=>b.imdbRating-a.imdbRating))
  languages.slice(0,6).forEach(lang=>rail(lang,films.filter(m=>m.lang===lang)))
  watching()
@@ -245,7 +445,7 @@ function directory(p){
    el(b,'small',site.host+' · '+(site.adapter?'Movie links':'Browse manually'))
    el(b,'b',site.score==null?'Not graded':site.score+'/18')
   }
-  output.textContent=rows.length?`${offset+1}–${Math.min(offset+12,rows.length)} of ${rows.length} sites and mirrors · FMHY grades · OK opens the website`:'No sites found. Try another name or filter.'
+  output.textContent=rows.length?`${offset+1}–${Math.min(offset+12,rows.length)} of ${rows.length} sites and mirrors · FMHY directory · Manual browse`:'No sites found. Try another name or filter.'
   prev.hidden=!offset;next.hidden=offset+12>=rows.length
   if(move)(list.firstChild||q).focus()
  }
@@ -261,38 +461,48 @@ function select(name){
  const p=page(name)
  if(name==='Providers')return directory(p)
  if(name==='Search'){
-  const q=el(p,'input');q.type='search';q.placeholder='Search movies';q.setAttribute('aria-label',q.placeholder)
+  const q=el(p,'input');q.type='search';q.placeholder='Search movies, shows & anime';q.setAttribute('aria-label',q.placeholder)
   const status=el(p,'div','','meta'),grid=el(p,'div','','grid')
   let timer
   q.oninput=()=>{
    clearTimeout(timer);const key=++epoch,v=q.value.trim()
    grid.replaceChildren();status.textContent=v?'Searching…':''
    if(!v)return
-   const local=[...direct,...films].filter(m=>m.name.toLowerCase().includes(v.toLowerCase()))
-   local.forEach(m=>poster(grid,m))
+   const local=[...direct,...films,...starterShows,...starterAnime].filter(m=>m.name.toLowerCase().includes(v.toLowerCase()))
+   local.forEach(m=>poster(grid,m,mediaType(m)==='series'?('Series · '+(m.releaseInfo||'')):''))
    timer=setTimeout(async()=>{
-    try{
-     const found=await feed(cine+'catalog/movie/top/search='+encodeURIComponent(v)+'.json')
-     if(epoch!==key)return
-     found.filter(m=>!local.some(x=>sameMovie(x,m))).forEach(m=>poster(grid,m))
-     status.textContent=grid.childElementCount?'':'No matches. Try another title.'
-    }catch{if(epoch===key)status.textContent='Search offline · showing saved catalog only'}
-   },350)
+    const encoded=encodeURIComponent(v)
+    const [mRes,sRes]=await Promise.allSettled([
+     feed(cine+'catalog/movie/top/search='+encoded+'.json',10000,'movie'),
+     feed(cine+'catalog/series/top/search='+encoded+'.json',10000,'series')
+    ])
+    if(epoch!==key)return
+    if(mRes.status==='rejected'&&sRes.status==='rejected'){
+     status.textContent='Search offline · showing saved catalog only'
+     return
+    }
+    const found=[...(mRes.status==='fulfilled'?mRes.value:[]),...(sRes.status==='fulfilled'?sRes.value:[])]
+    for(const m of found){
+     if(![...grid.children].some(b=>sameMovie(b.movie,m))){
+      poster(grid,m,mediaType(m)==='series'?('Series'+(m.releaseInfo?' · '+m.releaseInfo:'')):'')
+     }
+    }
+    status.textContent=grid.childElementCount?'':'No matches. Try another title.'
+   },320)
   }
   q.onkeydown=e=>{if(e.key==='Enter'&&grid.firstChild)grid.firstChild.focus()}
   q.focus();return
  }
  const grid=el(p,'div','','grid')
  if(name==='My list'){
-  saved.forEach(m=>poster(grid,m))
-  if(!saved.length)el(p,'p','Select + My list on a film to save it here.')
+  saved.forEach(m=>poster(grid,m,mediaType(m)==='series'?'Series':''))
+  if(!saved.length)el(p,'p','Select + My list on a title to save it here.')
  }else{
-  const options=name==='Languages'?languages:name==='Genres'?genres:['Trending','Latest releases','Popular','Top rated']
+  const options=name==='Languages'?languages:name==='Genres'?genres:['Trending','Latest releases','Shows','Anime','Popular','Top rated']
   grid.classList.add('categories');options.forEach(x=>category(grid,x))
  }
  ;(grid.firstChild||$('.current')).focus()
 }
-// Fetch one page of candidates at a time. Never execute markup from a film list.
 async function releaseIndex(language,year){
  const response=await fetch('/releases?'+new URLSearchParams({language,year}))
  const html=await response.text()
@@ -314,14 +524,13 @@ async function resolveTitles(language,year,titles,key){
  for(let i=0;i<titles.length&&epoch===key;i+=4){
   const part=await Promise.all(titles.slice(i,i+4).map(async name=>{
    try{
-    const matches=await feed(cine+'catalog/movie/top/search='+encodeURIComponent(name)+'.json',5500)
+    const matches=await feed(cine+'catalog/movie/top/search='+encodeURIComponent(name)+'.json',5500,'movie')
     const movie=matches.find(m=>String(m.releaseInfo)===String(year)&&normalizeTitle(m.name)===normalizeTitle(name))
     if(movie)return {...movie,lang:regions[language]?undefined:language}
    }catch{failed=true}
   }))
   results.push(...part.filter(Boolean))
  }
- // Retry network failures, but let a completed page with no matches advance.
  if(failed&&!results.length)throw Error()
  return results
 }
@@ -329,14 +538,15 @@ function collection(x){
  prior=x
  const p=page(x),status=el(p,'small','Refreshing…'),grid=el(p,'div','','grid'),row=el(p,'div','','row')
  const key=++epoch,lang=languages.includes(x),genre=genres.includes(x)
+ const isSeriesCat=x==='Shows'||x==='Anime'
  const base=lang?'releases/'+x:genre?cine+'catalog/movie/top/genre='+encodeURIComponent(x):
- ({Trending:tm+'trending','Latest releases':tm+'latest',Popular:cine+'catalog/movie/top','Top rated':cine+'catalog/movie/imdbRating'})[x]
+ ({Trending:tm+'trending','Latest releases':tm+'latest',Shows:cine+'catalog/series/top',Anime:cine+'catalog/series/top/genre=Animation',Popular:cine+'catalog/movie/top','Top rated':cine+'catalog/movie/imdbRating'})[x]
  let skip=0,index,offset=0
  const regional=lang
  let year=new Date().getFullYear()
- const fallback=films.filter(m=>lang?m.lang===x:genre?(m.genre||[]).includes(x):false)
+ const fallback=x==='Shows'?starterShows:x==='Anime'?starterAnime:films.filter(m=>lang?m.lang===x:genre?(m.genre||[]).includes(x):false)
  const cached=JSON.parse(localStorage.getItem(base)||'null')
- function draw(items){items.forEach(m=>poster(grid,m))}
+ function draw(items){items.forEach(m=>poster(grid,m,isSeriesCat?'Series':''))}
  draw(cached||fallback)
  const more=button(row,'Retry',load)
  ;(grid.firstChild||more).focus()
@@ -356,7 +566,7 @@ function collection(x){
     }
     items=await resolveTitles(x,year,index.slice(offset,offset+12),key)
     offset+=12
-   }else items=await feed(base+(skip?(base.includes('genre=')?'&':'/')+'skip='+skip:'')+'.json')
+   }else items=await feed(base+(skip?(base.includes('genre=')?'&':'/')+'skip='+skip:'')+'.json',16000,isSeriesCat?'series':'movie')
    if(epoch!==key)return
    if(regional&&!items.length){
     more.hidden=offset>=index.length
@@ -375,129 +585,375 @@ function collection(x){
     try{localStorage.setItem(base,JSON.stringify(items))}catch{}
    }
    const start=grid.childElementCount
-   for(const m of items)if(![...grid.children].some(b=>sameMovie(b.movie,m)))poster(grid,m)
+   for(const m of items)if(![...grid.children].some(b=>sameMovie(b.movie,m)))poster(grid,m,isSeriesCat?'Series':'')
    const previous=i<0?null:[...grid.children].find(b=>sameMovie(b.movie,active.movie))
    if(!detail.hidden&&previous)focusBefore=previous
    if(detail.hidden&&(document.activeElement===more||i>=0||!document.activeElement.closest('button')))(previous||grid.children[skip?start:0]||grid.lastChild)?.focus()
    skip+=items.length
    more.hidden=regional?offset>=index.length:start===grid.childElementCount
-   more.textContent='Load more';status.textContent=grid.childElementCount+' movies'+(regional?' · '+year+' '+(regions[x]||x)+' picks and favorites · Wikipedia / Cinemeta':'')
+   more.textContent='Load more';status.textContent=grid.childElementCount+(isSeriesCat?' series':' movies')+(regional?' · '+year+' '+(regions[x]||x)+' picks and favorites · Wikipedia / Cinemeta':'')
   }catch{status.textContent=skip?'Couldn’t load more':cached?'Last saved results':fallback.length?'Offline selection':'Feed unavailable';more.textContent='Retry'}
   finally{more.removeAttribute('aria-busy');if(!grid.childElementCount&&detail.hidden&&document.activeElement===document.body)more.focus()}
  }
  load()
 }
-let pendingResumeSec=null
-function openSite(site,id,title){
- const sec=pendingResumeSec!==null?pendingResumeSec:(progress['tmdb:'+id]?.seconds||0)
- pendingResumeSec=null
- location.href='freedooom://watch?'+new URLSearchParams({site,id,title,seconds:String(sec||0)})
+
+let pendingWatchExtra=null
+function openSite(site,id,title,extra){
+ const ex=extra||pendingWatchExtra||{}
+ pendingWatchExtra=null
+ const params={
+  site:site||'Auto',
+  type:ex.type||'movie',
+  id:String(id||''),
+  imdb:ex.imdb||'',
+  title:title||'',
+  year:ex.year||'',
+  seconds:String(ex.seconds||0),
+  lang:prefLang
+ }
+ if(ex.origLang)params.origLang=ex.origLang
+ if(ex.type==='series'){
+  params.season=String(ex.season||1)
+  params.episode=String(ex.episode||1)
+  if(ex.nextLabel){
+   params.nextLabel=ex.nextLabel
+   params.nextSeason=String(ex.nextSeason||0)
+   params.nextEpisode=String(ex.nextEpisode||0)
+  }
+ }
+ if(ex.poster)params.poster=ex.poster
+ if(ex.background)params.background=ex.background
+ location.href='freedooom://watch?'+new URLSearchParams(params)
 }
+
+async function fetchTrustedOrigLang(type,imdb){
+ if(!imdb)return ''
+ if(origLangCache[imdb])return origLangCache[imdb]
+ try{
+  const r=await fetch('/origlang?'+new URLSearchParams({type,imdb}))
+  if(!r.ok)return ''
+  const txt=(await r.text()).trim()
+  if(txt){
+   origLangCache[imdb]=txt
+   try{localStorage.origLangCache=JSON.stringify(origLangCache)}catch{}
+  }
+  return txt
+ }catch{return ''}
+}
+
+function playNextEpisode(season,episode){
+ if(!activeDetailContext||!activeDetailContext.playEpisode)return
+ activeDetailContext.playEpisode(season,episode,0)
+}
+
 function openMovie(m,play=false){
  focusBefore=document.activeElement;detail.hidden=false;detail.replaceChildren()
  const token=++request
+ const type=mediaType(m)
  info(detail,m)
  const row=el(detail,'div','','row')
  main.inert=nav.inert=true
- const nativeMovie=direct.find(x=>sameMovie(x,m))
- let id=m.moviedb_id||(m.id.startsWith('tmdb:')&&m.id.slice(5))
+ const nativeMovie=type==='movie'?direct.find(x=>sameMovie(x,m)):null
+ let id=getTmdb(m)
+ let imdb=getImdb(m)
+ let origLang=m.lang||(imdb&&origLangCache[imdb])||''
  let metadata,pendingVisit
+ let allVideos=[]
+ let curSeason=m._resumeSeason||1
+ let curEpisode=m._resumeEpisode||1
+
+ activeDetailContext={movie:m,type,epTag:type==='series'?`S${curSeason} E${curEpisode}`:'',playEpisode:null}
+
+ function refreshMetaHeader(){
+  const metaDiv=detail.querySelector('.meta')
+  if(!metaDiv)return
+  const typeTag=type==='series'?'Series':''
+  metaDiv.textContent=[typeTag,m.releaseInfo||m.year,origLang,m.runtime,...(m.genre||m.genres||[]).slice(0,2),m.imdbRating&&'★ '+m.imdbRating].filter(Boolean).join('   ·   ')
+ }
+
  function resolveMovie(){
-  if(!metadata)metadata=get(cine+'meta/movie/'+m.id+'.json').then(({meta})=>{
-   if(request!==token)return
-   if(meta.description)detail.querySelector('p').textContent=meta.description
-   if(meta.moviedb_id)id=m.moviedb_id=meta.moviedb_id
-  }).catch(()=>{}).finally(()=>{metadata=null})
+  if(metadata)return metadata
+  const lookupId=imdb||m.id
+  if(!lookupId||(!lookupId.startsWith('tt')&&type==='movie')){
+   return Promise.resolve()
+  }
+  metadata=(async()=>{
+   try{
+    let meta=seriesMetaCache.get(type+':'+lookupId)
+    if(!meta){
+     const res=await get(cine+'meta/'+type+'/'+lookupId+'.json',10000)
+     meta=res.meta
+     if(meta&&type==='series')seriesMetaCache.set(type+':'+lookupId,meta)
+    }
+    if(request!==token||!meta)return
+    if(meta.description)detail.querySelector('p').textContent=meta.description
+    if(meta.moviedb_id)id=m.moviedb_id=String(meta.moviedb_id)
+    if(meta.imdb_id&&/^tt\d+$/.test(meta.imdb_id))imdb=m.imdb_id=meta.imdb_id
+    if(!origLang&&meta.language){
+     const first=String(meta.language).split(/[,/]/)[0].trim()
+     if(first&&!/^(original|default|und)$/i.test(first))origLang=m.lang=first
+    }
+    if(type==='series'&&Array.isArray(meta.videos)&&meta.videos.length){
+     allVideos=meta.videos
+     renderEpisodesSection()
+    }
+    refreshMetaHeader()
+   }catch{}
+   if(!origLang&&imdb&&request===token){
+    const trusted=await fetchTrustedOrigLang(type,imdb)
+    if(trusted&&request===token){origLang=m.lang=trusted;refreshMetaHeader()}
+   }
+  })().finally(()=>{metadata=null})
   return metadata
  }
- if(m.id.startsWith('tt')&&(!m.description||!id))resolveMovie()
- const action=button(row,nativeMovie?'Play':playLabel(),start,'play')
+
+ // Always resolve trusted metadata when description, tmdbId, origLang, or series episode list is missing
+ if((imdb||m.id.startsWith('tt'))&&(type==='series'||!m.description||!id||!origLang))resolveMovie()
+
+ const action=button(row,nativeMovie?'▶   Play':playLabel(),start,'play')
  const restartBtn=button(row,'Start over',()=>nativeMovie?launch(0):visit(preferred,0),'restart')
  restartBtn.hidden=true
  saveButton(row,m)
- const change=button(row,nativeMovie?'Websites':'Change site',()=>showSites(sources.hidden),'change')
- button(row,'Back',goBack)
  const langBtn=button(row,'Audio: '+prefLang,()=>{
   prefLang=localStorage.prefLang=audioLangs[(audioLangs.indexOf(prefLang)+1)%audioLangs.length]
   langBtn.textContent='Audio: '+prefLang
   location.href='freedooom://pref?'+new URLSearchParams({lang:prefLang})
  },'lang')
+ const moreBtn=button(row,'More options',()=>showSites(sources.hidden),'change')
+ button(row,'Back',goBack)
  action.focus()
+
  const status=el(detail,'small'),sources=el(detail,'div','','row sources')
+ const epHost=el(detail,'div','','ep-host')
+
  function remoteHint(){
-  if(nativeMovie)return 'Plays in Freedooom   ·   OK: Play/Pause   ·   Left/Right: Scrub   ·   Down: Settings'
-  return 'Auto-picks highest quality & preferred audio across sites   ·   Native TV Player   ·   Down: Audio / Subs / Quality / Sources'
+  if(nativeMovie)return 'Plays natively in Freedooom   ·   OK: Play/Pause   ·   Left/Right: Scrub   ·   Down: Settings'
+  return 'Direct free backend resolver -> 4K Native TV Player   ·   Down: Audio / Subtitles / Quality / Sources'
  }
  status.setAttribute('role','status')
  status.textContent=remoteHint()
  sources.hidden=true
- change.setAttribute('aria-expanded','false')
- const pKey=nativeMovie?nativeMovie.id:(id?'tmdb:'+id:m.id)
- if(progress[pKey])updateResume(pKey)
+ moreBtn.setAttribute('aria-expanded','false')
+
+ function currentProgressKey(){
+  if(nativeMovie)return nativeMovie.id
+  if(type==='series')return progressKey(m,curSeason,curEpisode)
+  const found=findMovieProgress(m)
+  return found?found.key:progressKey(m)
+ }
+
+ function syncPlayButton(){
+  activeDetailContext.epTag=type==='series'?(curSeason===0?`Special E${curEpisode}`:`S${curSeason} E${curEpisode}`):''
+  const pk=currentProgressKey()
+  const sec=progress[pk]?.seconds||0
+  if(type==='series'){
+   action.textContent=sec?`Resume ${activeDetailContext.epTag} · ${formatTime(sec)}`:`▶   Play ${activeDetailContext.epTag}`
+  }else if(nativeMovie){
+   action.textContent=sec?`Resume ${formatTime(sec)}`:'▶   Play'
+  }else{
+   action.textContent=sec?`Resume ${formatTime(sec)}`:playLabel()
+  }
+  restartBtn.hidden=!sec
+ }
+ syncPlayButton()
+
+ function renderEpisodesSection(){
+  epHost.replaceChildren()
+  if(type!=='series'||!allVideos.length)return
+  const bySeason=new Map()
+  for(const v of allVideos){
+   const s=Number(v.season||0)
+   if(!bySeason.has(s))bySeason.set(s,[])
+   bySeason.get(s).push(v)
+  }
+  for(const list of bySeason.values())list.sort((a,b)=>Number(a.episode)-Number(b.episode))
+  const seasonNums=[...bySeason.keys()].sort((a,b)=>{
+   if(a===0)return 1
+   if(b===0)return -1
+   return a-b
+  })
+  // Default to last watched / in-progress episode if not explicitly specified
+  if(!m._resumeEpisode){
+   let latestEp=null,latestTs=-1
+   const prefix=`series:${canonicalId(m)}:s`
+   for(const [k,rec] of Object.entries(progress)){
+    if(!k.startsWith(prefix)||!rec)continue
+    const match=k.match(/:s(\d+)e(\d+)$/)
+    if(match&&(rec.updated||0)>latestTs){
+     latestTs=rec.updated||0
+     latestEp={s:Number(match[1]),e:Number(match[2]),completed:!!rec.completed,seconds:rec.seconds||0}
+    }
+   }
+   if(latestEp){
+    if(latestEp.completed){
+     const nxt=nextRegularEpisode(allVideos,latestEp.s,latestEp.e)
+     if(nxt){curSeason=Number(nxt.season);curEpisode=Number(nxt.episode)}
+     else{curSeason=latestEp.s;curEpisode=latestEp.e}
+    }else{
+     curSeason=latestEp.s;curEpisode=latestEp.e
+    }
+   }else{
+    const firstReg=seasonNums.find(s=>s>0)??seasonNums[0]
+    const firstEp=bySeason.get(firstReg)?.[0]
+    if(firstEp){curSeason=Number(firstEp.season);curEpisode=Number(firstEp.episode)}
+   }
+  }
+  if(!bySeason.has(curSeason))curSeason=seasonNums[0]
+  syncPlayButton()
+
+  let selectedSeason=curSeason
+  let chunkOffset=0
+  const CHUNK=36
+  const tabBar=el(epHost,'div','','season-tabs')
+  const chunkBar=el(epHost,'div','','season-tabs')
+  const epGrid=el(epHost,'div','','episodes')
+
+  function paintSeason(sNum,offset=0){
+   selectedSeason=sNum;chunkOffset=offset
+   for(const b of tabBar.children)b.setAttribute('aria-pressed',String(Number(b.dataset.season)===sNum))
+   const eps=bySeason.get(sNum)||[]
+   chunkBar.replaceChildren()
+   chunkBar.hidden=eps.length<=CHUNK
+   if(eps.length>CHUNK){
+    for(let i=0;i<eps.length;i+=CHUNK){
+     const end=Math.min(eps.length,i+CHUNK)
+     const firstNum=eps[i].episode,lastNum=eps[end-1].episode
+     const cb=button(chunkBar,`Ep ${firstNum}–${lastNum}`,()=>paintSeason(sNum,i))
+     cb.setAttribute('aria-pressed',String(i===offset))
+    }
+   }
+   epGrid.replaceChildren()
+   for(const ep of eps.slice(offset,offset+CHUNK)){
+    const s=Number(ep.season),e=Number(ep.episode)
+    const pk=progressKey(m,s,e)
+    const rec=progress[pk]
+    const epBtn=button(epGrid,'',()=>{
+     curSeason=s;curEpisode=e;syncPlayButton();visit('Auto',rec?.seconds||0)
+    },'ep-card')
+    epBtn.toggleAttribute('data-active',s===curSeason&&e===curEpisode)
+    const tag=s===0?`Special ${e}`:`E${e}`
+    const stateNote=rec?.completed?' ✓ Watched':(rec?.seconds>0?` · Resume ${formatTime(rec.seconds)}`:'')
+    el(epBtn,'b',tag+stateNote)
+    el(epBtn,'span',ep.title||ep.name||`Episode ${e}`)
+    if(ep.released){
+     const d=String(ep.released).slice(0,10)
+     const future=Date.parse(ep.released)>Date.now()
+     el(epBtn,'small',future?`Upcoming · ${d}`:d)
+    }
+   }
+  }
+
+  for(const sNum of seasonNums){
+   const label=sNum===0?'Specials':`Season ${sNum}`
+   const sb=button(tabBar,label,()=>paintSeason(sNum,0))
+   sb.dataset.season=String(sNum)
+  }
+  const initEps=bySeason.get(selectedSeason)||[]
+  const idx=Math.max(0,initEps.findIndex(x=>Number(x.episode)===curEpisode))
+  paintSeason(selectedSeason,Math.floor(idx/CHUNK)*CHUNK)
+ }
+
  function showSites(show){
   if(pendingVisit&&show)return
   pendingVisit=null
-  if(!sources.childElementCount)for(const site of movieSites){
-   const b=button(sources,site,()=>visit(site))
-   b.dataset.site=site
-   b.toggleAttribute('data-chosen',site===preferred)
+  if(!sources.childElementCount){
+   const deepBtn=button(sources,'Deeper web search',()=>visit('DeepSearch'))
+   deepBtn.dataset.site='DeepSearch'
+   for(const site of movieSites){
+    const b=button(sources,site,()=>visit(site))
+    b.dataset.site=site
+    b.toggleAttribute('data-chosen',site===preferred)
+   }
   }
   sources.hidden=!show
-  change.setAttribute('aria-expanded',String(show))
-  status.textContent=show?'Choose a site to play now and use next time.':remoteHint()
-  if(show)sources.querySelector('[data-chosen]').focus()
-  else change.focus()
+  moreBtn.setAttribute('aria-expanded',String(show))
+  status.textContent=show?'Manual options: choose Auto, Deeper web search, or a specific website.':remoteHint()
+  if(show)(sources.querySelector('[data-chosen]')||sources.firstChild)?.focus()
+  else moreBtn.focus()
  }
+
  function launch(seconds){
   location.href='freedooom://native/'+nativeMovie.id+'?seconds='+seconds
  }
+
  function start(){
   if(nativeMovie)launch(progress[nativeMovie.id]?.seconds||0)
-  else visit(preferred,progress[id?'tmdb:'+id:m.id]?.seconds||0)
+  else visit(preferred,progress[currentProgressKey()]?.seconds||0)
  }
+
+ activeDetailContext.playEpisode=(ns,ne,sec=0)=>{
+  curSeason=ns;curEpisode=ne
+  syncPlayButton()
+  if(allVideos.length)renderEpisodesSection()
+  visit('Auto',sec)
+ }
+
  async function visit(site,seconds){
   if(pendingVisit)return
-  if(!id&&m.id.startsWith('tt')){
+  if((!id&&!imdb&&m.id.startsWith('tt'))||(type==='movie'&&!id&&m.id.startsWith('tt'))){
    const visitToken=pendingVisit={}
-   status.textContent='Finding the movie…'
+   status.textContent='Resolving title metadata…'
    await resolveMovie()
    if(token!==request||pendingVisit!==visitToken)return
    pendingVisit=null
   }
-  if(!/^[1-9]\d{0,9}$/.test(id)){
-   status.textContent='No movie link found. Try again or search in Providers.'
+  const hasAnyId=(id&&/^[1-9]\d{0,9}$/.test(id))||(imdb&&/^tt\d+$/.test(imdb))
+  if(!hasAnyId){
+   status.textContent='No stream identifier found for this title. Try searching in Providers.'
    return
   }
-  const resumeSec=seconds===undefined?(progress['tmdb:'+id]?.seconds||0):seconds
-  preferred=localStorage.movieSite=site
-  if(!nativeMovie)action.textContent=resumeSec?'Resume '+Math.floor(resumeSec/60)+':'+String(resumeSec%60).padStart(2,'0'):playLabel()
+  const pk=currentProgressKey()
+  const resumeSec=seconds===undefined?(progress[pk]?.seconds||0):seconds
+  if(site!=='DeepSearch'){
+   preferred=localStorage.movieSite=site
+   for(const b of sources.children)b.toggleAttribute('data-chosen',b.dataset.site===site)
+  }
+  syncPlayButton()
   if($('.hero .play'))$('.hero .play').textContent=playLabel()
-  for(const b of sources.children)b.toggleAttribute('data-chosen',b.dataset.site===site)
   sources.hidden=true
-  change.setAttribute('aria-expanded','false')
+  moreBtn.setAttribute('aria-expanded','false')
   status.textContent=remoteHint()
   action.focus()
-  pendingResumeSec=resumeSec
-  openSite(site,id,m.name)
+  const nextEp=type==='series'?nextRegularEpisode(allVideos,curSeason,curEpisode):null
+  const extra={
+   type,
+   imdb,
+   year:String(m.releaseInfo||m.year||''),
+   seconds:resumeSec,
+   origLang,
+   season:curSeason,
+   episode:curEpisode,
+   nextLabel:nextEp?`S${nextEp.season} E${nextEp.episode}${nextEp.title?' · '+nextEp.title:''}`:'',
+   nextSeason:nextEp?Number(nextEp.season):0,
+   nextEpisode:nextEp?Number(nextEp.episode):0,
+   poster:m.poster||'',
+   background:m.background||''
+  }
+  pendingWatchExtra=extra
+  openSite(site,id||0,m.name,extra)
  }
  if(play)start()
 }
+
 function nativeFailed(){
  if(detail.hidden)return
- $('aside small').textContent='Could not play this stream. Try again or choose Websites.'
+ $('aside small').textContent='Could not play this stream. Press Play to retry or open More options.'
  detail.querySelector('.play').focus()
 }
 function restoreSource(failed=false){
  if(detail.hidden)return
  if(failed){
-  detail.querySelector('.change').click()
-  $('aside small').textContent=preferred+' could not load. Choose another site.'
+  const ch=detail.querySelector('.change')
+  if(ch&&detail.querySelector('.sources').hidden)ch.click()
+  $('aside small').textContent='Direct backends could not start playback. Choose Deeper web search or a manual site.'
  }else detail.querySelector('.play').focus()
 }
 function goBack(){
  if(!detail.hidden){
   if(!detail.querySelector('.sources').hidden){detail.querySelector('.change').click();return}
   request++
+  activeDetailContext=null
   detail.hidden=true;main.inert=nav.inert=false
   if(tab==='My list'||focusBefore?.closest('.hero'))select(tab)
   else (focusBefore?.isConnected?focusBefore:main.querySelector('button,input')||$('.current')).focus()
@@ -532,7 +988,7 @@ document.addEventListener('keydown',e=>{
  if(!best&&vertical&&!forward&&detail.hidden){main.scrollTop=0;$('.current').focus();return}
  if(best){
   best.focus({preventScroll:true})
-  if(best.closest('.sources'))best.scrollIntoView({block:'nearest'})
+  if(best.closest('.sources')||best.closest('.ep-host'))best.scrollIntoView({block:'nearest'})
   if(best.closest('main')){
    if(best.closest('.hero'))main.scrollTop=0
    else {
@@ -546,11 +1002,11 @@ Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress'
  if(savedLang&&audioLangs.includes(savedLang.trim()))prefLang=localStorage.prefLang=savedLang.trim()
  providers=sites.map((site,index)=>({...site,index,host:new URL(site.url).hostname}))
  movieSites=['Auto',...links]
- if(!localStorage.autoDefaultV1){localStorage.autoDefaultV1='1';localStorage.movieSite='Auto'}
+ if(!localStorage.autoDefaultV2){localStorage.autoDefaultV2='1';localStorage.movieSite='Auto'}
  preferred=movieSites.includes(localStorage.movieSite)?localStorage.movieSite:'Auto'
  progress=history
- direct=streams.map(({stream,...movie})=>movie)
- films=data
+ direct=streams.map(({stream,...movie})=>({...movie,type:'movie'}))
+ films=data.map(m=>({...m,type:'movie'}))
  for(const name of ['Home','Discover','Languages','Genres','My list','Search','Providers'])button(nav,name,()=>select(name))
  select('Home')
 })

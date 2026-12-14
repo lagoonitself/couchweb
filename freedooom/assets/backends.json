@@ -1,0 +1,76 @@
+[
+  {
+    "id": "lemovie-direct",
+    "name": "LE MOVIE",
+    "type": "lemovie",
+    "baseUrl": "https://embed.lemovie.site",
+    "referer": "https://lemovie.site/",
+    "mediaTypes": ["movie", "series"],
+    "idSchemes": ["tmdb"],
+    "priority": 0,
+    "stage": 1,
+    "maxQuality": "1080p",
+    "enabled": true
+  },
+  {
+    "id": "vegaplay-direct",
+    "name": "VegaPlay",
+    "type": "vegaplay",
+    "baseUrl": "https://vegaplay.im",
+    "referer": "https://vegaplay.im/",
+    "mediaTypes": ["movie", "series"],
+    "idSchemes": ["imdb"],
+    "priority": 1,
+    "stage": 1,
+    "maxQuality": "1080p",
+    "enabled": true
+  },
+  {
+    "id": "plavio-stremio",
+    "name": "PlavioHD",
+    "type": "stremio",
+    "baseUrl": "https://hd.plavio.site",
+    "mediaTypes": ["movie", "series"],
+    "idSchemes": ["imdb"],
+    "priority": 2,
+    "stage": 1,
+    "maxQuality": "4K",
+    "enabled": true
+  },
+  {
+    "id": "hdhub-stremio",
+    "name": "HdHub",
+    "type": "stremio",
+    "baseUrl": "https://hdhub.thevolecitor.qzz.io/eyJ0b3Jib3giOiJ1bnNldCIsInF1YWxpdGllcyI6IjIxNjBwLDEwODBwLDcyMHAiLCJzb3J0IjoiZGVzYyJ9",
+    "mediaTypes": ["movie", "series"],
+    "idSchemes": ["imdb"],
+    "priority": 3,
+    "stage": 1,
+    "maxQuality": "4K",
+    "enabled": true
+  },
+  {
+    "id": "archive-direct",
+    "name": "Archive",
+    "type": "archive-direct",
+    "baseUrl": "https://archive.org",
+    "mediaTypes": ["movie"],
+    "idSchemes": ["imdb", "title"],
+    "priority": 4,
+    "stage": 2,
+    "maxQuality": "4K",
+    "enabled": true
+  },
+  {
+    "id": "yastream-stremio",
+    "name": "Yastream",
+    "type": "stremio",
+    "baseUrl": "https://yastream.tamthai.de",
+    "mediaTypes": ["movie", "series"],
+    "idSchemes": ["imdb"],
+    "priority": 5,
+    "stage": 2,
+    "maxQuality": "1080p",
+    "enabled": true
+  }
+]

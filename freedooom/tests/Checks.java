@@ -117,6 +117,372 @@ public class Checks {
         byte[] cleanTs = new byte[188 * 2];
         cleanTs[0] = 0x47; cleanTs[188] = 0x47;
         assert StreamSniffer.findDisguisedMediaOffset(cleanTs, cleanTs.length) == 0;
-        System.out.println("Playback timer, title matching, directory order, URL and stream sniffer checks passed");
+        // Word-boundary language matching: must not false-positive on substrings like "High" or "Text" or "Tagalog"
+        assert !StreamSniffer.matchesLanguage("Audio High", "Hindi");
+        assert !StreamSniffer.matchesLanguage("Stereo Text", "Telugu");
+        assert !StreamSniffer.matchesLanguage("Tagalog", "Tamil");
+        assert StreamSniffer.matchesLanguage("Orion · Telugu", "Telugu");
+        assert StreamSniffer.matchesLanguage("Bangla", "Bengali");
+        assert StreamSniffer.matchesLanguage("te-IN", "Telugu");
+        // Audio-only and subtitle-only m3u8 playlists must be rejected as video streams
+        assert !StreamSniffer.isStreamCandidate("https://maple6.darkbright6.top/p/abc/audio_telugu.m3u8");
+        assert !StreamSniffer.isStreamCandidate("https://maple6.darkbright6.top/p/abc/subtitles_en.m3u8");
+        assert !StreamSniffer.isStreamCandidate("https://embed.lemovie.site/playlist/movie/579974/audio_0.m3u8?token=x");
+        assert !StreamSniffer.isStreamCandidate("https://embed.lemovie.site/playlist/movie/579974/subs_en.m3u8?token=x");
+        assert StreamSniffer.parsePlaylist("https://cdn.invalid/sub.m3u8", null,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.vtt\n") == null;
+        // CinemaScope widescreen 4K (3840x1600) and 1080p (1920x800) must classify properly
+        String kalki4k = "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Telugu\",DEFAULT=YES,URI=\"audio_telugu.m3u8\"\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Tamil\",DEFAULT=NO,URI=\"audio_tamil.m3u8\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=16179250,RESOLUTION=3840x1600,AUDIO=\"audio\"\nvideo_2160.m3u8\n";
+        var infoKalki = StreamSniffer.parsePlaylist("https://maple6.invalid/index.m3u8", null, kalki4k);
+        assert infoKalki != null && infoKalki.is4K() && "4K".equals(infoKalki.qualityLabel())
+            && infoKalki.hasAudioLanguage("Telugu") && infoKalki.hasAudioLanguage("Tamil") && !infoKalki.hasAudioLanguage("Hindi");
+        String scope1080 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x800\nv.m3u8\n";
+        var infoScope1080 = StreamSniffer.parsePlaylist("https://c.invalid/m.m3u8", null, scope1080);
+        assert infoScope1080 != null && !infoScope1080.is4K() && "1080p".equals(infoScope1080.qualityLabel());
+        // Cross-site ranking & fallback:
+        // 1. Play Best (Original): 4K beats 1080p; wrong-language dub (Hindi for English film) is penalized below Original/unlabeled
+        var matrixHindi1080 = StreamSniffer.parsePlaylist("https://img1.invalid/The_Matrix_Hindi/index.m3u8", null,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nv.m3u8\n").withSite("7Movies", "https://7movies.mn/movie/603/watch");
+        var matrixUnlabeled1080 = StreamSniffer.parsePlaylist("https://cdn.invalid/matrix/master.m3u8", null,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nv.m3u8\n").withSite("Sinya", "https://sinya.st/m/the-matrix-603?w=1");
+        var matrix4k = StreamSniffer.parsePlaylist("https://cat.invalid/matrix/master.m3u8", null,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=16000000,RESOLUTION=3840x2160\nv.m3u8\n").withSite("Catflix", "https://catflix.mov/media/tmdb-movie-603-the-matrix");
+        var rankOrig = StreamSniffer.rankStreams(Arrays.asList(matrixHindi1080, matrixUnlabeled1080, matrix4k), "Original", "English");
+        assert rankOrig.streams.get(0).siteName.equals("Catflix") : "4K must beat 1080p";
+        assert rankOrig.streams.get(1).siteName.equals("Sinya") : "Unlabeled original must beat known Hindi dub for English movie";
+        assert rankOrig.streams.get(2).siteName.equals("7Movies") : "Wrong-language dub must rank last for Original";
+        assert !rankOrig.languageFallback;
+        // 2. Requested audio (Telugu) available at 1080p vs non-Telugu at 4K -> 1080p Telugu must win!
+        var rankTe = StreamSniffer.rankStreams(Arrays.asList(infoTa.withSite("Catflix", ""), infoTe.withSite("LE MOVIE", "")), "Telugu", "Telugu");
+        assert rankTe.streams.get(0).siteName.equals("LE MOVIE") && !rankTe.languageFallback;
+        // 3. Requested audio (Hindi) NOT available anywhere -> must flag languageFallback & pick Original (Telugu) 4K over Tamil 4K!
+        var rrr4kTe = infoKalki.withSite("7Movies", "");
+        var rrr4kTa = infoTa.withSite("Other", "");
+        var rankFallback = StreamSniffer.rankStreams(Arrays.asList(rrr4kTa, rrr4kTe), "Hindi", "Telugu");
+        assert rankFallback.languageFallback : "Missing requested language must flag fallback";
+        assert rankFallback.streams.get(0).siteName.equals("7Movies") : "Fallback must prefer Original language (Telugu) at highest quality";
+        // "Original (und)" must not be penalized as a wrong dub, and must classify as UNVERIFIED (never CONFIRMED)
+        StreamSniffer.StreamInfo undOrig = new StreamSniffer.StreamInfo(
+            "https://cinezo.invalid/m.m3u8", null, 1920, 1080, 4000000, true,
+            Arrays.asList("Original (und)"), java.util.Collections.emptyList(), "Cinezo", "", true);
+        assert !undOrig.isWrongDub("Telugu");
+        assert undOrig.audioEvidence("Original", "Telugu") == StreamSniffer.AudioEvidence.UNVERIFIED;
+
+        // Sita Ramam audio-first guarantee: confirmed 720p Telugu MUST outrank unlabeled 4K AND Tamil 4K for Original (orig=Telugu)
+        StreamSniffer.StreamInfo sitaTelugu720 = new StreamSniffer.StreamInfo(
+            "https://embed.lemovie.site/sita/master.m3u8", null, 1280, 720, 2200000, true,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(), "LE MOVIE", "", true);
+        StreamSniffer.StreamInfo sitaUnlabeled4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/sita/4k.m3u8", null, 3840, 2160, 16000000, true,
+            java.util.Collections.emptyList(), java.util.Collections.emptyList(), "Unlabeled", "", true);
+        StreamSniffer.StreamInfo sitaTamil4k = infoTa.withSite("WrongDub", "");
+        var rankSita = StreamSniffer.rankStreams(Arrays.asList(sitaTamil4k, sitaUnlabeled4k, sitaTelugu720), "Original", "Telugu");
+        assert "LE MOVIE".equals(rankSita.streams.get(0).siteName) : "Confirmed Telugu 720p must beat unlabeled 4K & Tamil 4K";
+        assert rankSita.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED;
+        assert sitaTamil4k.audioEvidence("Original", "Telugu") == StreamSniffer.AudioEvidence.MISMATCH;
+
+        // Evidence-merging deduplication: late language + height metadata for same URL must merge, never drop
+        StreamSniffer.StreamInfo bare = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/shared/master.m3u8", null, 0, 720, 0, true,
+            java.util.Collections.emptyList(), java.util.Collections.emptyList(), "Mirror", "", true);
+        StreamSniffer.StreamInfo lateMeta = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/shared/master.m3u8", null, 3840, 2160, 14000000, true,
+            Arrays.asList("Telugu", "Hindi"), Arrays.asList("English"), "Mirror", "", true);
+        var mergedRank = StreamSniffer.rankStreams(Arrays.asList(bare, lateMeta), "Telugu", "Telugu");
+        assert mergedRank.streams.size() == 1
+            && mergedRank.streams.get(0).is4K()
+            && mergedRank.streams.get(0).hasAudioLanguage("Telugu")
+            && mergedRank.streams.get(0).hasAudioLanguage("Hindi")
+            && mergedRank.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED;
+
+        // Resolution & multi-audio parsing from Stremio release titles (must not confuse "1080p.DS4K" with 4K!)
+        assert StreamSniffer.inferHeightFromText("Pushpa.2021.1080p.DS4K.WEB-DL.Hindi.5.1-Telugu.5.1.mkv") == 1080;
+        assert StreamSniffer.inferHeightFromText("RRR 2022 MoviesHunt 2160p | 4K · Hindi, Telugu") == 2160;
+        assert StreamSniffer.inferHeightFromText("The Matrix UHD HDR") == 2160;
+        var multiLangs = StreamSniffer.extractLanguagesFromText("Sita.Ramam.2022.1080p.WEB-DL.Multi.Audio · Hindi, Tamil, Telugu");
+        assert multiLangs.contains("Hindi") && multiLangs.contains("Tamil") && multiLangs.contains("Telugu");
+        var shortMulti = StreamSniffer.extractLanguagesFromText("[DSM] RRR Multi Auds [Tel + Tam + Kan + Mal + Hin] 4K HEVC");
+        assert shortMulti.contains("Telugu") && shortMulti.contains("Tamil") && shortMulti.contains("Kannada")
+            && shortMulti.contains("Malayalam") && shortMulti.contains("Hindi");
+        assert StreamSniffer.extractLanguagesFromText("Audio High Stereo Text").isEmpty();
+
+        // Direct media byte probe checks (Matroska EBML, MP4 ftyp, HLS, DASH, rejecting HTML/JSON)
+        byte[] mkvHead = new byte[] { 0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0x01, 0x00, 0x00, 0x00 };
+        byte[] mp4Head = new byte[] { 0x00, 0x00, 0x00, 0x20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm' };
+        byte[] htmlHead = "<!DOCTYPE html><html><body>403</body></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assert StreamSniffer.isPlayableDirectMedia(mkvHead, mkvHead.length, "video/matroska");
+        assert StreamSniffer.isPlayableDirectMedia(mp4Head, mp4Head.length, "application/octet-stream");
+        assert !StreamSniffer.isPlayableDirectMedia(htmlHead, htmlHead.length, "text/html");
+        assert StreamSniffer.isDash("https://cdn.invalid/stream/manifest.mpd?t=1");
+
+        // Matroska EBML Tracks header parser: verifies 3840x2160 video + audio-only TrackType=2 (tam, tel), never leaking subtitle TrackType=17 (eng)
+        byte[] syntheticMkv = new byte[] {
+            0x16, 0x54, (byte) 0xAE, 0x6B, (byte) (0x80 | 45),
+            // Track 1: Video 3840x2160 (TrackType=1, Video: PixelWidth=0x0F00, PixelHeight=0x0870)
+            (byte) 0xAE, (byte) (0x80 | 13),
+                (byte) 0x83, (byte) 0x81, 0x01,
+                (byte) 0xE0, (byte) (0x80 | 8), (byte) 0xB0, (byte) 0x82, 0x0F, 0x00, (byte) 0xBA, (byte) 0x82, 0x08, 0x70,
+            // Track 2: Audio Tamil (TrackType=2, Language="tam")
+            (byte) 0xAE, (byte) (0x80 | 10),
+                (byte) 0x83, (byte) 0x81, 0x02,
+                0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 't', 'a', 'm',
+            // Track 3: Audio Telugu (TrackType=2, Language="tel")
+            (byte) 0xAE, (byte) (0x80 | 10),
+                (byte) 0x83, (byte) 0x81, 0x02,
+                0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 't', 'e', 'l',
+            // Track 4: Subtitle English (TrackType=17, Language="eng") — must NOT appear in audioLanguages
+            (byte) 0xAE, (byte) (0x80 | 10),
+                (byte) 0x83, (byte) 0x81, 0x11,
+                0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 'e', 'n', 'g'
+        };
+        // Recalculate exact outer Tracks payload length (15 + 12 + 12 + 12 = 51)
+        syntheticMkv[4] = (byte) (0x80 | 51);
+        StreamSniffer.MkvMeta parsedMkv = StreamSniffer.parseMatroskaTracks(syntheticMkv, syntheticMkv.length);
+        assert parsedMkv != null && parsedMkv.width == 3840 && parsedMkv.height == 2160
+            && parsedMkv.audioLanguages.equals(Arrays.asList("Tamil", "Telugu"))
+            && parsedMkv.subtitleLanguages.equals(Arrays.asList("English"))
+            : "MKV header parser must read 4K + audio-only tracks without leaking subtitles";
+
+        // Canonical MediaIdentity: One Piece 1999 anime vs One Piece 2023 live action stay 100% isolated
+        MediaIdentity opAnime = new MediaIdentity("series", "tt0388629", "37854", "One Piece", "1999", "", 1, 12, "Japanese", "Original");
+        MediaIdentity opLive = new MediaIdentity("series", "tt11737520", "111110", "One Piece", "2023", "", 1, 1, "English", "Original");
+        assert !opAnime.canonicalTitleId().equals(opLive.canonicalTitleId());
+        assert "series:tt0388629:s1e12".equals(opAnime.progressKey());
+        assert "series:tt11737520:s1e1".equals(opLive.progressKey());
+        assert "tt0388629:1:12".equals(opAnime.stremioId());
+        assert "tt11737520:1:1".equals(opLive.stremioId());
+        MediaIdentity sitaId = new MediaIdentity("movie", "tt20850406", "894803", "Sita Ramam", "2022", "", 0, 0, "Telugu", "Original");
+        assert "movie:tt20850406".equals(sitaId.progressKey()) && "tmdb:894803".equals(sitaId.legacyMovieKey());
+
+        // ProviderHealth circuit breaker: empty clears streak; 5 failures trip 2-min cooldown; dead URLs & mislabel flags expire cleanly
+        final long[] now = new long[] { 1_000_000L };
+        ProviderHealth health = new ProviderHealth(() -> now[0]);
+        for (int i = 0; i < 4; i++) health.recordFailure("p1");
+        assert !health.isInCooldown("p1") && health.consecutiveFailures("p1") == 4;
+        health.recordEmpty("p1", 120L);
+        assert health.consecutiveFailures("p1") == 0 && !health.isInCooldown("p1");
+        for (int i = 0; i < 5; i++) health.recordFailure("p1");
+        assert health.isInCooldown("p1");
+        now[0] += ProviderHealth.PROVIDER_COOLDOWN_MS + 1L;
+        assert !health.isInCooldown("p1");
+        health.markUrlDead("https://dead.invalid/1.mkv");
+        assert health.isUrlDead("https://dead.invalid/1.mkv");
+        health.flagMislabeledAudio("tt20850406", "https://bad.invalid/tamil.m3u8");
+        assert health.isMislabeledAudio("tt20850406", "https://bad.invalid/tamil.m3u8");
+        health.rememberWinner(sitaId.rememberedKey(), "lemovie-direct");
+        health.setManualAudioOverride("tt20850406", "Telugu");
+        ProviderHealth restored = new ProviderHealth(() -> now[0]);
+        restored.loadRemembered(health.serializeRemembered());
+        restored.loadManualAudio(health.serializeManualAudio());
+        assert "lemovie-direct".equals(restored.rememberedProvider(sitaId.rememberedKey()));
+        assert "Telugu".equals(restored.manualAudioOverride("tt20850406"));
+
+        // Packaged assets/backends.json validation + Stremio/VegaPlay/ArchiveDirect/OpenSubtitles/Wikidata/TVMaze parsers
+        String backendsJson = java.nio.file.Files.readString(java.nio.file.Path.of("assets/backends.json"));
+        var specs = StreamBackend.loadSpecs(backendsJson);
+        assert specs.size() >= 6;
+        assert specs.stream().allMatch(sp -> sp.baseUrl.startsWith("https://"));
+        assert specs.stream().anyMatch(sp -> "vegaplay".equals(sp.type) && sp.supports(sitaId));
+        assert specs.stream().anyMatch(sp -> "archive-direct".equals(sp.type) && sp.supports(sitaId));
+        assert specs.stream().anyMatch(sp -> sp.supports4K && sp.supports(sitaId));
+        assert specs.stream().anyMatch(sp -> sp.supports(opAnime));
+
+        // VegaPlay pa!~ base64url XOR decoding + multi-audio HLS parsing
+        String sealKey = "test-key";
+        String plainUrl = "https://cdn.example/master.m3u8";
+        byte[] xored = new byte[plainUrl.length()];
+        for (int i = 0; i < plainUrl.length(); i++) xored[i] = (byte) (plainUrl.charAt(i) ^ sealKey.charAt(i % sealKey.length()));
+        String sealed = "pa!~" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(xored);
+        assert plainUrl.equals(StreamBackend.VegaPlayProvider.decodeSealedUrl(sealed, sealKey));
+        String vegaHtml = "<script>window.__PA_SEAL_KEY__=\"" + sealKey + "\";"
+            + "window.__PA_PLAY__={\"streams\":[{\"label\":\"Server 1\",\"m3u8_url\":\"" + sealed + "\","
+            + "\"qualities\":[{\"label\":\"1080p\",\"slug\":\"1080\"}],"
+            + "\"languages\":[{\"name\":\"Telugu\",\"code\":\"te\"},{\"name\":\"Hindi\",\"code\":\"hi\"}]}]};</script>";
+        var vegaParsed = StreamBackend.VegaPlayProvider.parseVegaPlayHtml(vegaHtml, "VegaPlay", java.util.Collections.emptyMap());
+        assert vegaParsed.size() == 1 && plainUrl.equals(vegaParsed.get(0).url)
+            && vegaParsed.get(0).heightHint == 1080
+            && vegaParsed.get(0).audioLanguages.contains("Telugu")
+            && vegaParsed.get(0).audioLanguages.contains("Hindi");
+        // Disguised .js master HLS playlist from VegaPlay must parse when allowDisguisedExtension=true
+        String disguisedHls = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Tamil\",LANGUAGE=\"ta\"\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Telugu\",LANGUAGE=\"te\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1920x804,AUDIO=\"a\"\nv.html\n";
+        assert StreamSniffer.parsePlaylist("https://uprising.best/range/abc.js", java.util.Collections.emptyMap(), disguisedHls) == null;
+        var disguisedParsed = StreamSniffer.parsePlaylist("https://uprising.best/range/abc.js", java.util.Collections.emptyMap(), disguisedHls, true);
+        assert disguisedParsed != null && "1080p".equals(disguisedParsed.qualityLabel())
+            && disguisedParsed.hasAudioLanguage("Tamil") && disguisedParsed.hasAudioLanguage("Telugu");
+
+        // ArchiveDirect strict title/year/junk/runtime filtering & language ordering
+        MediaIdentity pelliId = new MediaIdentity("movie", "tt5824826", "393841", "Pelli Choopulu", "2016", "", 0, 0, "Telugu", "Original");
+        MediaIdentity jerseyId = new MediaIdentity("movie", "tt8948790", "588921", "Jersey", "2019", "", 0, 0, "Telugu", "Original");
+        String archiveSearch = "{\"response\":{\"docs\":["
+            + "{\"identifier\":\"pelli-choopulu-song-clip\",\"title\":\"Pelli Choopulu Video Song 2016\",\"year\":\"2016\"},"
+            + "{\"identifier\":\"pelli-choopulu-hindi-dub\",\"title\":\"Pelli Choopulu 2016 Hindi Dubbed\",\"year\":\"2016\"},"
+            + "{\"identifier\":\"pelli-choopulu-2016\",\"title\":\"Pelli Choopulu 2016\",\"year\":\"2016\"}"
+            + "]}}";
+        var pelliDocs = StreamBackend.ArchiveDirectProvider.selectArchiveDocs(archiveSearch, pelliId);
+        assert pelliDocs.size() == 2 && "pelli-choopulu-2016".equals(pelliDocs.get(0).identifier)
+            : "Song clip must be rejected and neutral/Telugu edition must outrank Hindi dub";
+
+        String jerseyJunkSearch = "{\"response\":{\"docs\":["
+            + "{\"identifier\":\"twitch-vod-v2058864844\",\"title\":\"Jersey stream highlight\",\"year\":\"2024\"},"
+            + "{\"identifier\":\"unrelated-jersey-doc\",\"title\":\"Jersey Shore Memories\",\"year\":\"2011\"}"
+            + "]}}";
+        assert StreamBackend.ArchiveDirectProvider.selectArchiveDocs(jerseyJunkSearch, jerseyId).isEmpty()
+            : "Single-word titles must reject Twitch VODs and wrong-year false positives";
+
+        String archiveMeta = "{\"metadata\":{\"language\":\"\"},\"files\":["
+            + "{\"name\":\"Pelli-Choopulu-2016.ia.mp4\",\"length\":\"7133\",\"size\":\"100000000\",\"height\":\"360\",\"width\":\"640\"},"
+            + "{\"name\":\"trailer.mp4\",\"length\":\"140\",\"size\":\"15000000\",\"height\":\"720\",\"width\":\"1280\"},"
+            + "{\"name\":\"Pelli-Choopulu-2016.mp4\",\"length\":\"7133.67\",\"size\":\"709937563\",\"height\":\"480\",\"width\":\"1080\"}"
+            + "]}";
+        var archiveFiles = StreamBackend.ArchiveDirectProvider.extractArchiveFiles(
+            "https://archive.org", "pelli-choopulu-2016", archiveMeta, "Pelli Choopulu 2016", "Archive");
+        assert archiveFiles.size() == 1
+            && archiveFiles.get(0).url.equals("https://archive.org/download/pelli-choopulu-2016/Pelli-Choopulu-2016.mp4")
+            && archiveFiles.get(0).audioLanguages.isEmpty() : "Missing metadata must stay unverified, never fabricated";
+
+        String sampleStremio = "{\"streams\":["
+            + "{\"name\":\"PenguPlay\",\"title\":\"You must sign in\",\"url\":\"https://pengu.uk/signin.mp4\"},"
+            + "{\"name\":\"Donate\",\"title\":\"Support us\",\"externalUrl\":\"https://ko-fi.com/x\"},"
+            + "{\"name\":\"Torrent\",\"infoHash\":\"abcdef123456\"},"
+            + "{\"name\":\"VidSrc\",\"url\":\"https://vidsrc.xyz/embed/movie?imdb=tt0133093\"},"
+            + "{\"name\":\"PlavioHD 2160p\",\"title\":\"RRR 2022 4K · Hindi, Telugu · 15.6 GB\","
+            + "\"url\":\"https://video-downloads.googleusercontent.com/abc123\","
+            + "\"behaviorHints\":{\"videoSize\":16750372454,\"proxyHeaders\":{\"request\":{\"Referer\":\"https://hd.plavio.site/\"}}}}"
+            + "]}";
+        var parsedStremio = StreamBackend.parseStremioStreams(sampleStremio, "PlavioHD");
+        assert parsedStremio.size() == 1 : "Must filter signin/donate/torrent/embed and keep direct HTTPS only";
+        assert parsedStremio.get(0).heightHint == 2160
+            && parsedStremio.get(0).audioLanguages.contains("Telugu")
+            && parsedStremio.get(0).audioLanguages.contains("Hindi")
+            && "https://hd.plavio.site/".equals(parsedStremio.get(0).headers.get("Referer"));
+
+        // Container truth beats lying Stremio text labels (e.g. Pushpa 4K labeled "Hindi, Telugu" when MKV header only has Hindi)
+        StreamBackend.Spec dummySpec = new StreamBackend.Spec("plavio", "PlavioHD", "stremio", "https://hd.plavio.site", "",
+            new java.util.LinkedHashSet<>(Arrays.asList("movie")),
+            new java.util.LinkedHashSet<>(Arrays.asList("imdb")), 1, 1, true, true);
+        StreamSniffer.StreamInfo mkvHindiOnly4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/pushpa4k.mkv", java.util.Collections.emptyMap(), 3840, 1600, 0L, false,
+            Arrays.asList("Hindi"), java.util.Collections.emptyList(), "", "", false, false, "", "", 0L);
+        StreamBackend.RawStremioCandidate lyingTitle = new StreamBackend.RawStremioCandidate(
+            "https://cdn.invalid/pushpa4k.mkv", java.util.Collections.emptyMap(), "PlavioHD",
+            "4K · Hindi, Tamil, Telugu, Malayalam, Kannada · 12 GB", 2160,
+            Arrays.asList("Hindi", "Tamil", "Telugu", "Malayalam", "Kannada"), 12_000_000_000L, java.util.Collections.emptyList());
+        StreamSniffer.StreamInfo honest4k = StreamBackend.StremioProvider.mergeVerifiedWithHints(mkvHindiOnly4k, lyingTitle, dummySpec);
+        assert honest4k.audioLanguages.equals(Arrays.asList("Hindi"))
+            && honest4k.audioEvidence("Telugu", "Telugu") == StreamSniffer.AudioEvidence.MISMATCH
+            : "Verified MKV container audio must never be overridden by lying provider title labels";
+
+        assert StreamBackend.LeMovieProvider.isImageObfuscatedHeader(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a})
+            && !StreamBackend.LeMovieProvider.isImageObfuscatedHeader(new byte[]{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p'})
+            : "Must detect PNG-obfuscated fMP4 init headers without rejecting valid MP4 ftyp boxes";
+
+        assert StreamBackend.StremioProvider.isMovieJunkCandidate(new StreamBackend.RawStremioCandidate(
+                "https://cdn.invalid/x.m3u8", java.util.Collections.emptyMap(), "Yastream", "Parasite S01E01 | 2 minutes | 720p",
+                720, java.util.Collections.emptyList(), 0L, java.util.Collections.emptyList()))
+            && !StreamBackend.StremioProvider.isMovieJunkCandidate(new StreamBackend.RawStremioCandidate(
+                "https://cdn.invalid/y.mkv", java.util.Collections.emptyMap(), "PlavioHD", "Parasite 2019 2160p WEB-DL 4K",
+                2160, java.util.Collections.emptyList(), 0L, java.util.Collections.emptyList()))
+            : "Must filter S01E01 / 2-minute clip junk from movie streams";
+
+        assert StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("Mirai (2025 ).mp4", "Little Hearts")
+            && !StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("Little Hearts (2025).mp4", "Little Hearts")
+            && !StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("D55_SCN.mp4", "Spirited Away")
+            : "Must reject wrong movie files inside mislabeled Archive bundles while keeping matching/opaque filenames";
+
+        assert "Nuvvu Naaku Nachav".equalsIgnoreCase(StreamBackend.ArchiveDirectProvider.relaxedTranslitQuery("Nuvvu Naaku Nachchav"))
+            && StreamBackend.ArchiveDirectProvider.normalizeFuzzyTitle("Nuvvu Naaku Nachav 2001")
+                .contains(StreamBackend.ArchiveDirectProvider.normalizeFuzzyTitle("Nuvvu Naaku Nachchav"))
+            : "Must normalize Indian transliteration variants like Nachchav -> Nachav";
+
+        String sampleSubs = "{\"subtitles\":["
+            + "{\"url\":\"https://subs5.strem.io/en/1.srt\",\"lang\":\"eng\"},"
+            + "{\"url\":\"https://subs5.strem.io/te/2.srt\",\"lang\":\"tel\"}"
+            + "]}";
+        var parsedSubs = StreamBackend.parseOpenSubtitles(sampleSubs, "Telugu", "Telugu");
+        assert parsedSubs.size() == 2 && "en".equals(parsedSubs.get(0).language) && "te".equals(parsedSubs.get(1).language);
+        assert "English".equals(MovieSources.parseTvMazeLanguage("{\"language\":\"English\"}"));
+        assert "Telugu".equals(MovieSources.parseWikidataLanguage("{\"results\":{\"bindings\":[{\"langLabel\":{\"value\":\"Telugu\"}}]}}"));
+
+        // BackendResolver staged 4K upgrade, warm remembered hit, and monotonic cancellation
+        StreamBackend.Spec fast1080Spec = new StreamBackend.Spec(
+            "fast-1080", "Fast1080", "lemovie", "https://fast.invalid", "",
+            new java.util.LinkedHashSet<>(Arrays.asList("movie", "series")),
+            new java.util.LinkedHashSet<>(Arrays.asList("tmdb", "imdb")), 0, 1, false, true);
+        StreamBackend.Spec fast4kSpec = new StreamBackend.Spec(
+            "fast-4k", "Fast4K", "stremio", "https://4k.invalid", "",
+            new java.util.LinkedHashSet<>(Arrays.asList("movie", "series")),
+            new java.util.LinkedHashSet<>(Arrays.asList("imdb")), 1, 1, true, true);
+        StreamBackend.Provider p1080 = new StreamBackend.Provider() {
+            public StreamBackend.Spec spec() { return fast1080Spec; }
+            public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                return new StreamBackend.FetchResult("fast-1080", "Fast1080",
+                    Arrays.asList(sitaTelugu720.withProvider("fast-1080", "Fast1080", "720p HLS", 0L)),
+                    java.util.Collections.emptyList(), false, 20L);
+            }
+        };
+        StreamBackend.Provider p4k = new StreamBackend.Provider() {
+            public StreamBackend.Spec spec() { return fast4kSpec; }
+            public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                try { Thread.sleep(80); } catch (InterruptedException ignored) {}
+                StreamSniffer.StreamInfo s4k = new StreamSniffer.StreamInfo(
+                    "https://4k.invalid/sita.mkv", null, 3840, 2160, 16000000, false,
+                    Arrays.asList("Telugu", "Hindi"), java.util.Collections.emptyList(),
+                    "Fast4K", "", false, false, "fast-4k", "4K Multi", 12_000_000_000L);
+                return new StreamBackend.FetchResult("fast-4k", "Fast4K", Arrays.asList(s4k),
+                    java.util.Collections.emptyList(), false, 80L);
+            }
+        };
+        ProviderHealth testHealth = new ProviderHealth();
+        BackendResolver mockResolver = new BackendResolver(
+            Arrays.asList(p1080, p4k), testHealth, id -> java.util.Collections.emptyList(),
+            120L, 40L, 250L, 2000L);
+        java.util.concurrent.CountDownLatch latch1 = new java.util.concurrent.CountDownLatch(1);
+        final BackendResolver.Outcome[] out1 = new BackendResolver.Outcome[1];
+        mockResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { out1[0] = o; latch1.countDown(); }
+        });
+        assert latch1.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert out1[0] != null && out1[0].streams.size() == 2 && out1[0].streams.get(0).is4K()
+            && "fast-4k".equals(out1[0].streams.get(0).providerId) : "Cold race must pick verified 4K Telugu";
+
+        // Warm hit on remembered provider resolves immediately with warmHit=true
+        testHealth.rememberWinner(sitaId.rememberedKey(), "fast-1080");
+        java.util.concurrent.CountDownLatch latch2 = new java.util.concurrent.CountDownLatch(1);
+        final BackendResolver.Outcome[] out2 = new BackendResolver.Outcome[1];
+        mockResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { out2[0] = o; latch2.countDown(); }
+        });
+        assert latch2.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert out2[0] != null && out2[0].warmHit && "fast-1080".equals(out2[0].streams.get(0).providerId);
+
+        // Monotonic cancellation suppresses late completion callback
+        java.util.concurrent.atomic.AtomicBoolean leakedCallback = new java.util.concurrent.atomic.AtomicBoolean(false);
+        StreamBackend.Provider slowProvider = new StreamBackend.Provider() {
+            public StreamBackend.Spec spec() { return fast4kSpec; }
+            public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+                return new StreamBackend.FetchResult("fast-4k", "Fast4K", Arrays.asList(sitaTelugu720),
+                    java.util.Collections.emptyList(), false, 250L);
+            }
+        };
+        BackendResolver cancelResolver = new BackendResolver(
+            Arrays.asList(slowProvider), new ProviderHealth(), id -> java.util.Collections.emptyList(),
+            100L, 40L, 100L, 1000L);
+        long cancelledAttempt = cancelResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { leakedCallback.set(true); }
+        });
+        cancelResolver.cancel(cancelledAttempt);
+        Thread.sleep(320);
+        assert !leakedCallback.get() : "Cancelled attempt must never fire onComplete";
+
+        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, and staged resolver checks passed");
     }
 }

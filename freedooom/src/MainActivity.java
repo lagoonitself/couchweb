@@ -1,11 +1,21 @@
 package com.freedooom.tv;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.Log;
 import android.view.*;
 import android.webkit.*;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import java.io.*;
@@ -22,35 +32,66 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import android.util.Log;
 
 public class MainActivity extends Activity {
     private static final String TAG = "Freedooom";
     private static final List<String> AUTO_PRIORITY = Arrays.asList(
-        "7Movies", "Catflix", "Sinya", "7Shows", "Watched", "4Movie", "TaroFlix", "Meowly", "Cno"
+        "LE MOVIE", "7Movies", "TaroFlix", "Catflix", "Sinya", "7Shows", "Cinezo", "Watched", "4Movie", "Meowly", "Cno"
     );
+
     private boolean fromDirectory;
     private boolean siteUiActive;
     private boolean navInFlight;
     private boolean sniffedNativeActive;
     private boolean preferWebPlayer;
+    private boolean refreshedExpiredSession;
+    private boolean deviceFailed4kDecode;
+    private boolean deviceUnsupportedDolbyAudio;
+    private boolean currentWarmHit;
     private long lastRepeatMs;
     private long currentResumeMs;
+    private long activeAttemptId;
+    private long playPressedElapsedMs;
+    private long backendPickedElapsedMs;
+
+    private MediaIdentity currentIdentity;
     private String currentMovieId = "";
     private String currentTmdbId = "";
+    private String currentImdbId = "";
     private String currentMovieTitle = "";
+    private String currentPoster = "";
+    private String currentBackground = "";
+    private String currentYear = "";
+    private String currentNextLabel = "";
+    private int currentNextSeason = 0;
+    private int currentNextEpisode = 0;
     private String currentSiteName = "";
     private String currentSiteUrl = "";
     private String currentWebUserAgent = "";
     private String preferredLanguage = "Original";
+    private String currentOriginalLanguage = "";
+    private String currentAudioNotice = null;
+    private StreamSniffer.AudioEvidence currentAudioEvidence = StreamSniffer.AudioEvidence.UNVERIFIED;
     private int activeStreamIndex = 0;
     private int autoFallbackCount = 0;
+
     private final List<String> fallbackQueue = new ArrayList<>();
     private final List<StreamSniffer.StreamInfo> sniffedStreams = new CopyOnWriteArrayList<>();
     private final List<StreamSniffer.SubtitleTrack> sniffedSubs = new CopyOnWriteArrayList<>();
     private final Set<String> triedStreams = Collections.newSetFromMap(new ConcurrentHashMap<>());
     private final Set<String> seenSubUrls = Collections.newSetFromMap(new ConcurrentHashMap<>());
-    private final ExecutorService snifferExec = Executors.newFixedThreadPool(2);
+    private final ExecutorService snifferExec = Executors.newFixedThreadPool(3);
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ProviderHealth providerHealth = new ProviderHealth();
+
+    private BackendResolver backendResolver;
+    private FrameLayout resolverOverlay;
+    private TextView resolverTitle;
+    private TextView resolverStatus;
+    private TextView resolverDetail;
+    private TextView resolverHint;
+    private AlertDialog activeDialog;
+
     private final Runnable hoverKeepAlive = new Runnable() {
         @Override public void run() {
             if (player != null && nativePlayer == null && pointer != null && siteUiActive) {
@@ -67,6 +108,7 @@ public class MainActivity extends Activity {
             p.postDelayed(this, 1100L);
         }
     };
+
     private AutoStreamPicker autoPicker;
     private SitePointer pointer;
     private String remoteScript;
@@ -81,85 +123,71 @@ public class MainActivity extends Activity {
 
     public void onCreate(Bundle b) {
         super.onCreate(b);
-        progress=getSharedPreferences("playback",MODE_PRIVATE);
-        preferredLanguage=progress.getString("preferredLanguage","Original");
-        try(InputStream in=getAssets().open("site.js");java.util.Scanner scanner=new java.util.Scanner(in,"UTF-8")){
-            remoteScript=scanner.useDelimiter("\\A").next();
-        }catch(IOException e){throw new IllegalStateException(e);}
+        progress = getSharedPreferences("playback", MODE_PRIVATE);
+        preferredLanguage = progress.getString("preferredLanguage", "Original");
+        providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
+        providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
+
         try {
-            direct=readList("direct.json");
-            providers=readList("providers.json");
-            for(int i=0;i<providers.length();i++){
-                JSONObject entry=providers.getJSONObject(i);
-                String adapter=MovieSources.adapter(entry.getString("url"));
-                if(!adapter.isEmpty())entry.put("adapter",adapter);
+            remoteScript = readAssetText("site.js");
+            direct = new JSONArray(readAssetText("direct.json"));
+            providers = new JSONArray(readAssetText("providers.json"));
+            for (int i = 0; i < providers.length(); i++) {
+                JSONObject entry = providers.getJSONObject(i);
+                String adapter = MovieSources.adapter(entry.getString("url"));
+                if (!adapter.isEmpty()) entry.put("adapter", adapter);
             }
-        } catch(IOException | org.json.JSONException e){throw new IllegalStateException(e);}
+            List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
+            backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
+        } catch (IOException | org.json.JSONException e) {
+            throw new IllegalStateException(e);
+        }
+
         root = new FrameLayout(this);
         setContentView(root);
         library = browser();
         library.setWebViewClient(new WebViewClient() {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
-                if(!r.isForMainFrame())return true;
+                if (!r.isForMainFrame()) return true;
                 String url = r.getUrl().toString();
-                if (url.startsWith("freedooom://watch?")){
-                    android.net.Uri uri=r.getUrl();
-                    String site=uri.getQueryParameter("site");
-                    String id=uri.getQueryParameter("id");
-                    String title=uri.getQueryParameter("title");
-                    String secs=uri.getQueryParameter("seconds");
-                    currentTmdbId=id!=null?id:"";
-                    currentMovieId=id!=null?"tmdb:"+id:"";
-                    currentMovieTitle=title!=null?title:"";
-                    currentResumeMs=secs!=null && secs.matches("[0-9]{1,6}")?Long.parseLong(secs)*1000L:0L;
-                    autoFallbackCount=0;
-                    if("Auto".equalsIgnoreCase(site)){
-                        currentSiteName="Auto";
-                        List<String> probeSites=buildSiteList(null);
-                        buildFallbackQueue(null);
-                        startAutoBestPicker(probeSites);
-                    }else{
-                        String target=MovieSources.watchUrl(site,id,title);
-                        if(MovieSources.allowed(target)){
-                            currentSiteName=site!=null?site:"";
-                            currentSiteUrl=target;
-                            buildFallbackQueue(site);
-                            List<String> probeSites=buildSiteList(site);
-                            startAutoBestPicker(probeSites);
-                        }else{
-                            library.evaluateJavascript("restoreSource(true)",null);
-                        }
+                if (url.startsWith("freedooom://watch?")) {
+                    handleWatchRequest(r.getUrl());
+                } else if (url.startsWith("freedooom://pref?")) {
+                    String lang = r.getUrl().getQueryParameter("lang");
+                    if (lang != null && lang.length() <= 24) {
+                        preferredLanguage = lang;
+                        progress.edit().putString("preferredLanguage", lang).apply();
                     }
+                } else if (url.startsWith("freedooom://native/")) {
+                    playNative(r.getUrl());
+                } else if (url.startsWith("freedooom://provider/")) {
+                    browseProvider(r.getUrl().getLastPathSegment());
+                } else if ("freedooom://exit".equals(url)) {
+                    finish();
                 }
-                else if(url.startsWith("freedooom://pref?")){
-                    String lang=r.getUrl().getQueryParameter("lang");
-                    if(lang!=null && lang.length()<=24){
-                        preferredLanguage=lang;
-                        progress.edit().putString("preferredLanguage",lang).apply();
-                    }
-                }
-                else if(url.startsWith("freedooom://native/"))playNative(r.getUrl());
-                else if(url.startsWith("freedooom://provider/"))browseProvider(r.getUrl().getLastPathSegment());
-                else if ("freedooom://exit".equals(url)) finish();
                 return true;
             }
+
             public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
                 android.net.Uri uri = r.getUrl();
                 if (!uri.toString().startsWith(MovieSources.HOME)) return null;
                 String path = uri.getPath().substring(1);
                 try {
-                    if (path.isEmpty()) return asset("index.html","text/html");
-                    if (path.matches("art/[0-9]+(poster|background).jpg")) return asset(path,"image/jpeg");
-                    if (path.equals("catalog.json")) return asset(path,"application/json");
-                    if (path.equals("direct.json")) return asset(path,"application/json");
+                    if (path.isEmpty()) return asset("index.html", "text/html");
+                    if (path.matches("art/[0-9]+(poster|background).jpg")) return asset(path, "image/jpeg");
+                    if (path.equals("catalog.json")) return asset(path, "application/json");
+                    if (path.equals("direct.json")) return asset(path, "application/json");
+                    if (path.equals("backends.json")) return asset(path, "application/json");
                     if (path.equals("providers")) return text(providers.toString());
-                    if (path.equals("progress")) return text(progress.getString("positions","{}"));
+                    if (path.equals("progress")) return text(progress.getString("positions", "{}"));
                     if (path.equals("pref")) return text(preferredLanguage);
-                    if (path.equals("manrope.woff2")) return asset(path,"font/woff2");
+                    if (path.equals("manrope.woff2")) return asset(path, "font/woff2");
                     if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json"))
                         return text(MovieSources.catalog(path));
                     if (path.equals("releases")) return text(MovieSources.releases(
-                            uri.getQueryParameter("language"),uri.getQueryParameter("year")));
+                        uri.getQueryParameter("language"), uri.getQueryParameter("year")));
+                    if (path.equals("origlang")) return text(resolveAndCacheOrigLang(
+                        uri.getQueryParameter("type"), uri.getQueryParameter("imdb")));
                     if (path.equals("sites")) return text(new JSONArray(MovieSources.directory()).toString());
                 } catch (IOException ignored) {}
                 return text("");
@@ -167,17 +195,115 @@ public class MainActivity extends Activity {
         });
         library.loadUrl(MovieSources.HOME);
     }
-    private JSONArray readList(String name) throws IOException,org.json.JSONException {
-        try(InputStream in=getAssets().open(name);java.util.Scanner scanner=new java.util.Scanner(in,"UTF-8")){
-            return new JSONArray(scanner.useDelimiter("\\A").next());
+
+    private String resolveAndCacheOrigLang(String type, String imdb) {
+        String clean = MediaIdentity.cleanImdb(imdb);
+        if (clean.isEmpty()) return "";
+        String key = "origlang_" + clean;
+        String cached = progress.getString(key, null);
+        if (cached != null) return cached;
+        String resolved = MovieSources.originalLanguage(type, clean);
+        if (!resolved.isEmpty()) {
+            progress.edit().putString(key, resolved).apply();
+        }
+        return resolved;
+    }
+
+    private void handleWatchRequest(android.net.Uri uri) {
+        String site = uri.getQueryParameter("site");
+        String mediaType = uri.getQueryParameter("type");
+        if (!"series".equalsIgnoreCase(mediaType)) mediaType = "movie";
+        String id = uri.getQueryParameter("id");
+        String imdb = uri.getQueryParameter("imdb");
+        String title = uri.getQueryParameter("title");
+        String year = uri.getQueryParameter("year");
+        String edition = uri.getQueryParameter("edition");
+        int season = parseIntParam(uri.getQueryParameter("season"), 0);
+        int episode = parseIntParam(uri.getQueryParameter("episode"), 0);
+        String secs = uri.getQueryParameter("seconds");
+        String langParam = uri.getQueryParameter("lang");
+        String origParam = uri.getQueryParameter("origLang");
+        String nextLabel = uri.getQueryParameter("nextLabel");
+        int nextSeason = parseIntParam(uri.getQueryParameter("nextSeason"), 0);
+        int nextEpisode = parseIntParam(uri.getQueryParameter("nextEpisode"), 0);
+        String poster = uri.getQueryParameter("poster");
+        String background = uri.getQueryParameter("background");
+
+        if (langParam != null && !langParam.isEmpty() && langParam.length() <= 24) {
+            preferredLanguage = langParam;
+            progress.edit().putString("preferredLanguage", langParam).apply();
+        }
+
+        String canonOrig = StreamSniffer.canonicalLanguage(origParam);
+        if (canonOrig == null && imdb != null && !imdb.isEmpty()) {
+            String cachedOrig = progress.getString("origlang_" + MediaIdentity.cleanImdb(imdb), "");
+            canonOrig = StreamSniffer.canonicalLanguage(cachedOrig);
+        }
+        currentOriginalLanguage = canonOrig != null ? canonOrig : "";
+        currentAudioNotice = null;
+        currentAudioEvidence = StreamSniffer.AudioEvidence.UNVERIFIED;
+        currentTmdbId = MediaIdentity.cleanTmdb(id);
+        currentImdbId = MediaIdentity.cleanImdb(imdb);
+        currentMovieTitle = title != null ? title : "";
+        currentYear = year != null ? year : "";
+        currentPoster = poster != null ? poster : "";
+        currentBackground = background != null ? background : "";
+        currentNextLabel = nextLabel != null ? nextLabel : "";
+        currentNextSeason = nextSeason;
+        currentNextEpisode = nextEpisode;
+        currentResumeMs = secs != null && secs.matches("[0-9]{1,6}") ? Long.parseLong(secs) * 1000L : 0L;
+        currentIdentity = new MediaIdentity(
+            mediaType, currentImdbId, currentTmdbId, currentMovieTitle, currentYear,
+            edition != null ? edition : "", season, episode, currentOriginalLanguage, preferredLanguage);
+        currentMovieId = currentIdentity.progressKey();
+        autoFallbackCount = 0;
+        refreshedExpiredSession = false;
+        deviceFailed4kDecode = false;
+        deviceUnsupportedDolbyAudio = false;
+        playPressedElapsedMs = SystemClock.uptimeMillis();
+
+        if ("DeepSearch".equalsIgnoreCase(site)) {
+            startOptInWebSearch(null);
+            return;
+        }
+        if (site == null || site.isEmpty() || "Auto".equalsIgnoreCase(site)) {
+            currentSiteName = "Auto";
+            startDirectBackendResolve(currentIdentity);
+            return;
+        }
+        // Explicit manual website chosen from More options
+        String target = MovieSources.watchUrl(site, currentTmdbId, currentMovieTitle);
+        if (MovieSources.allowed(target)) {
+            currentSiteName = site;
+            currentSiteUrl = target;
+            buildFallbackQueue(site);
+            startAutoBestPicker(buildSiteList(site), false);
+        } else {
+            library.evaluateJavascript("restoreSource(true)", null);
         }
     }
-    WebResourceResponse asset(String path,String type) throws IOException {
-        return new WebResourceResponse(type,null,getAssets().open(path));
+
+    private static int parseIntParam(String raw, int def) {
+        if (raw == null || !raw.matches("[0-9]{1,5}")) return def;
+        try { return Integer.parseInt(raw); } catch (NumberFormatException e) { return def; }
     }
+
+    private String readAssetText(String name) throws IOException {
+        try (InputStream in = getAssets().open(name);
+             java.util.Scanner scanner = new java.util.Scanner(in, "UTF-8")) {
+            return scanner.useDelimiter("\\A").next();
+        }
+    }
+
+    WebResourceResponse asset(String path, String type) throws IOException {
+        return new WebResourceResponse(type, null, getAssets().open(path));
+    }
+
     WebResourceResponse text(String value) {
-        return new WebResourceResponse("text/plain","utf-8",new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8)));
+        return new WebResourceResponse("text/plain", "utf-8",
+            new ByteArrayInputStream(value.getBytes(StandardCharsets.UTF_8)));
     }
+
     WebView browser() {
         WebView v = new WebView(this);
         v.setBackgroundColor(0xff090e14);
@@ -190,50 +316,319 @@ public class MainActivity extends Activity {
         v.requestFocus();
         return v;
     }
-    private void playNative(android.net.Uri uri){
-        // The catalog may request an ID, never a stream URL or player credentials.
-        String id=uri.getLastPathSegment();
-        String seconds=uri.getQueryParameter("seconds");
-        long resume=seconds!=null && seconds.matches("[0-9]{1,6}")?Long.parseLong(seconds)*1000L:0;
-        for(int i=0;i<direct.length();i++){
-            JSONObject movie=direct.optJSONObject(i);
-            if(!movie.optString("id").equals(id))continue;
+
+    private void playNative(android.net.Uri uri) {
+        String id = uri.getLastPathSegment();
+        String seconds = uri.getQueryParameter("seconds");
+        long resume = seconds != null && seconds.matches("[0-9]{1,6}") ? Long.parseLong(seconds) * 1000L : 0L;
+        for (int i = 0; i < direct.length(); i++) {
+            JSONObject movie = direct.optJSONObject(i);
+            if (movie == null || !movie.optString("id").equals(id)) continue;
             stopPlayer();
+            currentIdentity = new MediaIdentity("movie", movie.optString("id"), movie.optString("moviedb_id"),
+                movie.optString("name"), movie.optString("releaseInfo"), "", 0, 0, "English", preferredLanguage);
+            currentMovieId = movie.optString("id");
+            currentMovieTitle = movie.optString("name");
+            currentPoster = movie.optString("poster");
+            currentBackground = movie.optString("background");
+            currentYear = movie.optString("releaseInfo");
+            currentNextLabel = "";
             library.setVisibility(View.GONE);
-            controls=new PlayerControls(this,movie.optString("name"),command->nativePlayer.control(command));
-            nativePlayer=new NativePlayer(this,controls,movie,resume,Collections.emptyMap(),preferredLanguage,Collections.emptyList());
-            root.addView(nativePlayer);
-            root.addView(controls);
-            nativePlayer.start();
+            long now = SystemClock.uptimeMillis();
+            controls = new PlayerControls(this, movie.optString("name"), command -> nativePlayer.control(command));
+            String streamUrl = movie.optString("stream");
+            try {
+                JSONObject payload = new JSONObject(movie.toString())
+                    .put("hls", StreamSniffer.isHls(streamUrl))
+                    .put("dash", StreamSniffer.isDash(streamUrl));
+                nativePlayer = new NativePlayer(this, controls, payload, resume, Collections.emptyMap(),
+                    preferredLanguage, "English", Collections.emptyList(), null,
+                    StreamSniffer.AudioEvidence.CONFIRMED, currentIdentity.canonicalTitleId(),
+                    providerHealth.manualAudioOverride(currentIdentity.canonicalTitleId()),
+                    "", ++activeAttemptId, now, now, true);
+                root.addView(nativePlayer);
+                root.addView(controls);
+                nativePlayer.start();
+            } catch (org.json.JSONException ignored) {}
             return;
         }
     }
-    private List<String> buildSiteList(String firstSite){
-        List<String> out=new ArrayList<>();
-        List<String> available=MovieSources.directory();
-        if(firstSite!=null && !firstSite.isEmpty() && available.contains(firstSite))out.add(firstSite);
-        for(String s:AUTO_PRIORITY)if(available.contains(s) && !out.contains(s))out.add(s);
-        for(String s:available)if(!out.contains(s))out.add(s);
+
+    private void showResolverOverlay(String titleText) {
+        hideResolverOverlay();
+        resolverOverlay = new FrameLayout(this);
+        resolverOverlay.setBackgroundColor(0xff090d12);
+        resolverOverlay.setClickable(true);
+        resolverOverlay.setFocusable(true);
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        int padH = dp(64), padV = dp(36);
+        box.setPadding(padH, padV, padH, padV);
+
+        resolverTitle = new TextView(this);
+        resolverTitle.setText(titleText != null && !titleText.isEmpty() ? titleText : "Preparing playback");
+        resolverTitle.setTextColor(0xfffafafa);
+        resolverTitle.setTextSize(30);
+        resolverTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        resolverTitle.setGravity(Gravity.CENTER);
+        box.addView(resolverTitle);
+
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(0xff81f5c7));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(48), dp(48));
+        sp.topMargin = dp(24);
+        sp.bottomMargin = dp(20);
+        box.addView(spinner, sp);
+
+        resolverStatus = new TextView(this);
+        resolverStatus.setText("Finding best native stream…");
+        resolverStatus.setTextColor(0xff81f5c7);
+        resolverStatus.setTextSize(19);
+        resolverStatus.setGravity(Gravity.CENTER);
+        box.addView(resolverStatus);
+
+        resolverDetail = new TextView(this);
+        resolverDetail.setTextColor(0xffabb5c1);
+        resolverDetail.setTextSize(15);
+        resolverDetail.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(-2, -2);
+        dpLp.topMargin = dp(10);
+        box.addView(resolverDetail, dpLp);
+
+        resolverHint = new TextView(this);
+        resolverHint.setText("Press Back to cancel");
+        resolverHint.setTextColor(0xff6b7785);
+        resolverHint.setTextSize(13);
+        resolverHint.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-2, -2);
+        hp.topMargin = dp(28);
+        box.addView(resolverHint, hp);
+
+        resolverOverlay.addView(box, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        root.addView(resolverOverlay, new FrameLayout.LayoutParams(-1, -1));
+        resolverOverlay.requestFocus();
+    }
+
+    private void hideResolverOverlay() {
+        if (resolverOverlay != null) {
+            root.removeView(resolverOverlay);
+            resolverOverlay = null;
+            resolverTitle = null;
+            resolverStatus = null;
+            resolverDetail = null;
+            resolverHint = null;
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    /** Primary Play path: pure direct HTTP backends via BackendResolver (NO WebViews, 1-3s warm / 3-6s cold / <=9s alternatives). */
+    private void startDirectBackendResolve(MediaIdentity identity) {
+        stopPlayer();
+        fromDirectory = false;
+        library.setVisibility(View.GONE);
+        showResolverOverlay(identity.displayTitle());
+
+        long attemptId = backendResolver.start(identity, new BackendResolver.Listener() {
+            @Override public void onProgress(BackendResolver.Progress p) {
+                main.post(() -> {
+                    if (p.attemptId != activeAttemptId || resolverOverlay == null) return;
+                    if (resolverStatus != null) resolverStatus.setText(p.headline);
+                    if (resolverDetail != null) resolverDetail.setText(p.detail);
+                    if (resolverHint != null) {
+                        resolverHint.setText(p.candidateCount > 0
+                            ? "Press OK to play now   ·   Back to cancel"
+                            : "Press Back to cancel");
+                    }
+                });
+            }
+
+            @Override public void onComplete(BackendResolver.Outcome outcome) {
+                main.post(() -> {
+                    if (outcome.attemptId != activeAttemptId) return;
+                    hideResolverOverlay();
+                    handleBackendOutcome(outcome);
+                });
+            }
+        });
+        activeAttemptId = attemptId;
+    }
+
+    private void handleBackendOutcome(BackendResolver.Outcome outcome) {
+        backendPickedElapsedMs = SystemClock.uptimeMillis();
+        currentWarmHit = outcome.warmHit;
+        Log.i(TAG, "Telemetry attempt=" + outcome.attemptId + " resolveMs=" + outcome.elapsedMs
+            + " warm=" + outcome.warmHit + " streams=" + outcome.streams.size()
+            + " subs=" + outcome.subtitles.size() + " evidence=" + outcome.topEvidence
+            + " fallback=" + outcome.languageFallback);
+
+        if (outcome.streams.isEmpty()) {
+            returnToLibraryWithAlternatives(
+                "No direct native stream was available for " + outcome.identity.displayTitle() + " right now.",
+                outcome.availableLanguages, false);
+            return;
+        }
+
+        sniffedStreams.clear();
+        sniffedStreams.addAll(outcome.streams);
+        sniffedSubs.clear();
+        sniffedSubs.addAll(outcome.subtitles);
+        activeStreamIndex = 0;
+
+        StreamSniffer.StreamInfo top = outcome.streams.get(0);
+        // Never silently auto-play a confirmed wrong dub or missing requested language — disclose and ask!
+        if (outcome.languageFallback || outcome.topEvidence == StreamSniffer.AudioEvidence.MISMATCH) {
+            showAudioMismatchDialog(outcome, top);
+            return;
+        }
+
+        currentAudioEvidence = outcome.topEvidence;
+        currentAudioNotice = outcome.topEvidence == StreamSniffer.AudioEvidence.UNVERIFIED
+            ? ("Audio unverified · Down → Audio or Sources (" + top.qualityLabel() + ")")
+            : null;
+        if (!top.siteName.isEmpty()) currentSiteName = top.siteName;
+        startNativeFromSniffed(top);
+    }
+
+    private void showAudioMismatchDialog(BackendResolver.Outcome outcome, StreamSniffer.StreamInfo top) {
+        dismissDialog();
+        library.setVisibility(View.VISIBLE);
+        String wanted = outcome.identity.wantsSpecificLanguage()
+            ? outcome.identity.requestedLanguage
+            : (!outcome.identity.originalLanguage.isEmpty() ? outcome.identity.originalLanguage : "Requested");
+        String avail = outcome.availableLanguages.isEmpty()
+            ? "Unverified audio only"
+            : String.join(", ", outcome.availableLanguages);
+        String topBadge = top.displayBadge("Original");
+
+        List<String> options = new ArrayList<>();
+        options.add("Play " + topBadge + " (" + avail + ")");
+        if (!outcome.identity.isSeries() && !currentTmdbId.isEmpty()) {
+            options.add("Try deeper web search for " + wanted + " audio");
+        }
+        options.add("Back to details");
+
+        activeDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(wanted + " audio not verified")
+            .setItems(options.toArray(new String[0]), (d, which) -> {
+                String picked = options.get(which);
+                if (picked.startsWith("Play ")) {
+                    library.setVisibility(View.GONE);
+                    currentAudioEvidence = outcome.topEvidence;
+                    currentAudioNotice = wanted + " audio unavailable · Playing " + avail;
+                    startNativeFromSniffed(top);
+                } else if (picked.startsWith("Try deeper")) {
+                    startOptInWebSearch(null);
+                } else {
+                    library.requestFocus();
+                    library.evaluateJavascript("restoreSource(false)", null);
+                }
+            })
+            .setOnCancelListener(d -> {
+                library.requestFocus();
+                library.evaluateJavascript("restoreSource(false)", null);
+            })
+            .show();
+    }
+
+    private void returnToLibraryWithAlternatives(String reason, List<String> availableLangs, boolean isMidPlaybackFailure) {
+        dismissDialog();
+        stopPlayer();
+        library.setVisibility(View.VISIBLE);
+        List<String> options = new ArrayList<>();
+        options.add("Retry direct backends");
+        if (currentIdentity != null && !currentIdentity.isSeries() && !currentTmdbId.isEmpty()) {
+            options.add("Try deeper web search (slower)");
+            options.add("Open manual websites list");
+        }
+        options.add("Back to details");
+
+        String title = (isMidPlaybackFailure ? "Playback interrupted" : "No direct free stream found")
+            + (reason != null && !reason.isEmpty() ? (" · " + reason) : "");
+        activeDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(title)
+            .setItems(options.toArray(new String[0]), (d, which) -> {
+                String choice = options.get(which);
+                if (choice.startsWith("Retry")) {
+                    if (currentIdentity != null) startDirectBackendResolve(currentIdentity);
+                } else if (choice.startsWith("Try deeper")) {
+                    startOptInWebSearch(null);
+                } else if (choice.startsWith("Open manual")) {
+                    library.requestFocus();
+                    library.evaluateJavascript("restoreSource(true)", null);
+                } else {
+                    library.requestFocus();
+                    library.evaluateJavascript("restoreSource(false)", null);
+                }
+            })
+            .setOnCancelListener(d -> {
+                library.requestFocus();
+                library.evaluateJavascript("restoreSource(false)", null);
+            })
+            .show();
+    }
+
+    private void dismissDialog() {
+        if (activeDialog != null) {
+            try { activeDialog.dismiss(); } catch (Exception ignored) {}
+            activeDialog = null;
+        }
+    }
+
+    private void startOptInWebSearch(String firstSite) {
+        if (currentTmdbId.isEmpty()) {
+            library.setVisibility(View.VISIBLE);
+            library.requestFocus();
+            library.evaluateJavascript("restoreSource(true)", null);
+            return;
+        }
+        List<String> probeSites = buildSiteList(firstSite);
+        // Limit opt-in web scan to top 6 embeds so it stays responsive on 2 GB TVs
+        if (probeSites.size() > 6) probeSites = new ArrayList<>(probeSites.subList(0, 6));
+        buildFallbackQueue(firstSite);
+        startAutoBestPicker(probeSites, true);
+    }
+
+    private List<String> buildSiteList(String firstSite) {
+        List<String> out = new ArrayList<>();
+        List<String> available = MovieSources.directory();
+        if (firstSite != null && !firstSite.isEmpty() && available.contains(firstSite)) out.add(firstSite);
+        for (String s : AUTO_PRIORITY) if (available.contains(s) && !out.contains(s)) out.add(s);
+        for (String s : available) if (!out.contains(s)) out.add(s);
         return out;
     }
-    private void buildFallbackQueue(String startSite){
+
+    private void buildFallbackQueue(String startSite) {
         fallbackQueue.clear();
-        List<String> all=buildSiteList(null);
-        for(String s:all)if(startSite==null || !s.equals(startSite))fallbackQueue.add(s);
+        List<String> all = buildSiteList(null);
+        for (String s : all) if (startSite == null || !s.equals(startSite)) fallbackQueue.add(s);
     }
-    private void startAutoBestPicker(List<String> sites){
+
+    private void startAutoBestPicker(List<String> sites, boolean scanAllSites) {
         stopPlayer();
-        fromDirectory=false;
+        fromDirectory = false;
         library.setVisibility(View.GONE);
-        AutoStreamPicker picker=new AutoStreamPicker(
-            this, root, remoteScript, currentTmdbId, currentMovieTitle, preferredLanguage, sites,
+        AutoStreamPicker picker = new AutoStreamPicker(
+            this, root, remoteScript, currentTmdbId, currentMovieTitle, preferredLanguage,
+            currentOriginalLanguage, sites, scanAllSites,
             new AutoStreamPicker.Callback() {
-                @Override public void onPicked(List<StreamSniffer.StreamInfo> streams, List<StreamSniffer.SubtitleTrack> subs) {
+                @Override public void onPicked(List<StreamSniffer.StreamInfo> streams,
+                                               List<StreamSniffer.SubtitleTrack> subs,
+                                               String resolvedOriginalLanguage,
+                                               String audioFallbackNotice) {
                     if (autoPicker == null) return;
                     autoPicker = null;
+                    if (resolvedOriginalLanguage != null && !resolvedOriginalLanguage.isEmpty()) {
+                        currentOriginalLanguage = resolvedOriginalLanguage;
+                    }
+                    currentAudioNotice = audioFallbackNotice;
                     if (streams.isEmpty()) {
-                        String fallbackSite = sites.isEmpty() ? "Catflix" : sites.get(0);
-                        openSite(MovieSources.watchUrl(fallbackSite, currentTmdbId, currentMovieTitle), false, false);
+                        returnToLibraryWithAlternatives("Deeper web search found no direct native stream.",
+                            Collections.emptyList(), false);
                         return;
                     }
                     sniffedStreams.clear();
@@ -242,568 +637,884 @@ public class MainActivity extends Activity {
                     sniffedSubs.addAll(subs);
                     activeStreamIndex = 0;
                     StreamSniffer.StreamInfo winner = sniffedStreams.get(0);
+                    currentAudioEvidence = winner.audioEvidence(preferredLanguage, currentOriginalLanguage);
                     if (!winner.siteName.isEmpty()) currentSiteName = winner.siteName;
                     if (!winner.pageUrl.isEmpty()) currentSiteUrl = winner.pageUrl;
                     fallbackQueue.remove(currentSiteName);
                     startNativeFromSniffed(winner);
                 }
+
                 @Override public void onFallback(String siteName, String siteUrl) {
                     if (autoPicker == null) return;
                     autoPicker = null;
-                    if (siteUrl != null && MovieSources.allowed(siteUrl)) {
-                        currentSiteName = siteName;
-                        currentSiteUrl = siteUrl;
-                        openSite(siteUrl, false, false);
-                    } else {
-                        library.setVisibility(View.VISIBLE);
-                        library.requestFocus();
-                        library.evaluateJavascript("restoreSource(true)", null);
-                    }
+                    returnToLibraryWithAlternatives("No direct native stream found on " + siteName + ".",
+                        Collections.emptyList(), false);
                 }
             }
         );
-        autoPicker=picker;
+        autoPicker = picker;
         picker.start();
     }
-    private boolean advanceSiteFallback(String reason){
-        if(fromDirectory || currentTmdbId.isEmpty() || fallbackQueue.isEmpty() || autoFallbackCount>=4)return false;
-        while(!fallbackQueue.isEmpty()){
-            String nextSite=fallbackQueue.remove(0);
-            String nextUrl=MovieSources.watchUrl(nextSite,currentTmdbId,currentMovieTitle);
-            if(!MovieSources.allowed(nextUrl))continue;
+
+    private boolean advanceSiteFallback(String reason) {
+        if (fromDirectory || currentTmdbId.isEmpty() || fallbackQueue.isEmpty() || autoFallbackCount >= 4) return false;
+        while (!fallbackQueue.isEmpty()) {
+            String nextSite = fallbackQueue.remove(0);
+            String nextUrl = MovieSources.watchUrl(nextSite, currentTmdbId, currentMovieTitle);
+            if (!MovieSources.allowed(nextUrl)) continue;
             autoFallbackCount++;
-            String prev=currentSiteName;
-            currentSiteName=nextSite;
-            currentSiteUrl=nextUrl;
-            android.widget.Toast.makeText(this,(prev.isEmpty()?"Site":prev)+" "+reason+" · Switching to "+nextSite,android.widget.Toast.LENGTH_SHORT).show();
-            openSite(nextUrl,false,false);
+            String prev = currentSiteName;
+            currentSiteName = nextSite;
+            currentSiteUrl = nextUrl;
+            android.widget.Toast.makeText(this,
+                (prev.isEmpty() ? "Site" : prev) + " " + reason + " · Switching to " + nextSite,
+                android.widget.Toast.LENGTH_SHORT).show();
+            openSite(nextUrl, false, false);
             return true;
         }
         return false;
     }
-    private JSONArray buildSourceLabels(){
-        JSONArray arr=new JSONArray();
-        for(int i=0;i<sniffedStreams.size();i++){
-            StreamSniffer.StreamInfo s=sniffedStreams.get(i);
-            String base=s.displayBadge(preferredLanguage);
-            if(base.isEmpty())base=(currentSiteName.isEmpty()?"Stream":currentSiteName)+" · "+s.qualityLabel();
-            arr.put(base+(sniffedStreams.size()>1?" (#"+(i+1)+")":""));
+
+    private JSONArray buildSourceLabels() {
+        JSONArray arr = new JSONArray();
+        for (int i = 0; i < sniffedStreams.size(); i++) {
+            StreamSniffer.StreamInfo s = sniffedStreams.get(i);
+            String base = s.displayBadge(preferredLanguage);
+            if (base.isEmpty()) base = (currentSiteName.isEmpty() ? "Stream" : currentSiteName) + " · " + s.qualityLabel();
+            arr.put(base + (sniffedStreams.size() > 1 ? (" (#" + (i + 1) + ")") : ""));
         }
-        arr.put("Website player (switch server / Music)");
-        arr.put("Try next website");
+        arr.put("Flag wrong audio label (try next)");
+        if (currentIdentity == null || !currentIdentity.isSeries()) {
+            arr.put("Try deeper web search");
+            arr.put("Website player (manual)");
+        }
         return arr;
     }
-    private void refreshSourcesInNative(){
-        if(nativePlayer!=null && sniffedNativeActive){
-            nativePlayer.setSources(buildSourceLabels(),activeStreamIndex);
+
+    private void refreshSourcesInNative() {
+        if (nativePlayer != null && sniffedNativeActive) {
+            nativePlayer.setSources(buildSourceLabels(), activeStreamIndex);
         }
     }
-    void selectSource(int index){
-        if(!sniffedNativeActive)return;
-        int streamCount=sniffedStreams.size();
-        if(index>=0 && index<streamCount){
-            if(index==activeStreamIndex)return;
-            long pos=nativePlayer!=null?nativePlayer.currentPositionMs():currentResumeMs;
-            currentResumeMs=pos;
-            activeStreamIndex=index;
-            StreamSniffer.StreamInfo chosen=sniffedStreams.get(index);
-            if(!chosen.siteName.isEmpty())currentSiteName=chosen.siteName;
-            if(!chosen.pageUrl.isEmpty())currentSiteUrl=chosen.pageUrl;
-            if(controls!=null){controls.dispose();root.removeView(controls);controls=null;}
-            if(nativePlayer!=null){NativePlayer old=nativePlayer;nativePlayer=null;root.removeView(old);old.release();}
+
+    void selectSource(int index) {
+        if (!sniffedNativeActive) return;
+        int streamCount = sniffedStreams.size();
+        if (index >= 0 && index < streamCount) {
+            if (index == activeStreamIndex) return;
+            long pos = nativePlayer != null ? nativePlayer.currentPositionMs() : currentResumeMs;
+            currentResumeMs = pos;
+            activeStreamIndex = index;
+            StreamSniffer.StreamInfo chosen = sniffedStreams.get(index);
+            if (!chosen.siteName.isEmpty()) currentSiteName = chosen.siteName;
+            if (!chosen.pageUrl.isEmpty()) currentSiteUrl = chosen.pageUrl;
+            currentAudioEvidence = chosen.audioEvidence(preferredLanguage, currentOriginalLanguage);
+            teardownNativeOnly();
+            currentAudioNotice = null;
             startNativeFromSniffed(chosen);
             return;
         }
-        if(index==streamCount){
-            // Switch to website player so user can pick another internal server or site controls (e.g. Music)
-            long pos=nativePlayer!=null?nativePlayer.currentPositionMs():currentResumeMs;
-            currentResumeMs=pos;
-            if(player!=null){
-                preferWebPlayer=true;
-                sniffedNativeActive=false;
-                if(controls!=null){controls.dispose();root.removeView(controls);controls=null;}
-                if(nativePlayer!=null){
-                    NativePlayer old=nativePlayer;
-                    nativePlayer=null;
-                    root.removeView(old);
-                    old.release();
+        if (index == streamCount) {
+            // Flag wrong audio label: demote this stream URL, forget remembered winner, try next compatible stream
+            long pos = nativePlayer != null ? nativePlayer.currentPositionMs() : currentResumeMs;
+            currentResumeMs = pos;
+            if (activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size()) {
+                StreamSniffer.StreamInfo flagged = sniffedStreams.get(activeStreamIndex);
+                String titleId = currentIdentity != null ? currentIdentity.canonicalTitleId() : currentMovieId;
+                providerHealth.flagMislabeledAudio(titleId, flagged.url);
+                if (currentIdentity != null) {
+                    providerHealth.forgetWinner(currentIdentity.rememberedKey());
+                    persistProviderState();
                 }
+            }
+            int nextIdx = findNextCompatibleStreamIndex(activeStreamIndex + 1);
+            if (nextIdx >= 0) {
+                activeStreamIndex = nextIdx;
+                StreamSniffer.StreamInfo next = sniffedStreams.get(nextIdx);
+                teardownNativeOnly();
+                currentAudioNotice = "Flagged audio mismatch · Switched to " + next.displayBadge(preferredLanguage);
+                startNativeFromSniffed(next);
+            } else {
+                android.widget.Toast.makeText(this, "Flagged · Trying deeper search", android.widget.Toast.LENGTH_SHORT).show();
+                startOptInWebSearch(null);
+            }
+            return;
+        }
+        if (index == streamCount + 1) {
+            if (nativePlayer != null) currentResumeMs = nativePlayer.currentPositionMs();
+            startOptInWebSearch(null);
+            return;
+        }
+        if (index == streamCount + 2) {
+            long pos = nativePlayer != null ? nativePlayer.currentPositionMs() : currentResumeMs;
+            currentResumeMs = pos;
+            if (player != null) {
+                preferWebPlayer = true;
+                sniffedNativeActive = false;
+                teardownNativeOnly();
                 player.setVisibility(View.VISIBLE);
                 player.onResume();
                 player.requestFocus();
-                android.widget.Toast.makeText(this,"Website player · Down/Up highlights servers & controls",android.widget.Toast.LENGTH_SHORT).show();
-            }else if(!currentSiteUrl.isEmpty() && MovieSources.allowed(currentSiteUrl)){
-                openSite(currentSiteUrl,false,true);
-            }
-            return;
-        }
-        if(index==streamCount+1){
-            if(nativePlayer!=null)currentResumeMs=nativePlayer.currentPositionMs();
-            autoFallbackCount=0;
-            if(!advanceSiteFallback("switched")){
-                stopPlayer();
-                library.evaluateJavascript("restoreSource(true)",null);
+            } else if (!currentTmdbId.isEmpty()) {
+                String manualUrl = !currentSiteUrl.isEmpty() && MovieSources.allowed(currentSiteUrl)
+                    ? currentSiteUrl
+                    : MovieSources.watchUrl("LE MOVIE", currentTmdbId, currentMovieTitle);
+                if (MovieSources.allowed(manualUrl)) openSite(manualUrl, false, true);
             }
         }
     }
-    private void onStreamSniffed(WebView p,StreamSniffer.StreamInfo info){
-        if(player!=p || info==null)return;
-        for(StreamSniffer.StreamInfo existing:sniffedStreams){
-            if(existing.url.equals(info.url))return;
+
+    private void teardownNativeOnly() {
+        if (controls != null) {
+            controls.dispose();
+            root.removeView(controls);
+            controls = null;
         }
-        StreamSniffer.StreamInfo tagged=info.siteName.isEmpty()?info.withSite(currentSiteName,currentSiteUrl):info;
+        if (nativePlayer != null) {
+            NativePlayer old = nativePlayer;
+            nativePlayer = null;
+            root.removeView(old);
+            old.release();
+        }
+    }
+
+    private void onStreamSniffed(WebView p, StreamSniffer.StreamInfo info) {
+        if (player != p || info == null) return;
+        StreamSniffer.StreamInfo tagged = info.siteName.isEmpty() ? info.withSite(currentSiteName, currentSiteUrl) : info;
         sniffedStreams.add(tagged);
-        sniffedStreams.sort((a,b)->Integer.compare(b.score(preferredLanguage),a.score(preferredLanguage)));
-        if(nativePlayer!=null && sniffedNativeActive){
+        StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(sniffedStreams, preferredLanguage, currentOriginalLanguage);
+        sniffedStreams.clear();
+        sniffedStreams.addAll(ranked.streams);
+        if (nativePlayer != null && sniffedNativeActive) {
             refreshSourcesInNative();
             return;
         }
-        if(preferWebPlayer || nativePlayer!=null)return;
-        activeStreamIndex=0;
-        startNativeFromSniffed(sniffedStreams.get(0));
+        if (preferWebPlayer || nativePlayer != null) return;
+        activeStreamIndex = 0;
+        StreamSniffer.StreamInfo winner = sniffedStreams.get(0);
+        currentAudioEvidence = ranked.topEvidence;
+        currentAudioNotice = ranked.languageFallback
+            ? (preferredLanguage + " audio not available · Audio " + (ranked.topEvidence == StreamSniffer.AudioEvidence.UNVERIFIED ? "unverified" : "alternate"))
+            : null;
+        startNativeFromSniffed(winner);
     }
-    private void startNativeFromSniffed(StreamSniffer.StreamInfo info){
-        if(nativePlayer!=null || info==null)return;
-        try{
-            JSONObject movie=new JSONObject()
-                .put("id",currentMovieId.isEmpty()?info.url:currentMovieId)
-                .put("name",currentMovieTitle.isEmpty()?currentSiteName:currentMovieTitle)
-                .put("stream",info.url)
-                .put("hls",info.hls);
-            sniffedNativeActive=true;
+
+    private void startNativeFromSniffed(StreamSniffer.StreamInfo info) {
+        if (nativePlayer != null || info == null) return;
+        try {
+            String displayTitle = currentIdentity != null ? currentIdentity.displayTitle() : currentMovieTitle;
+            JSONObject movie = new JSONObject()
+                .put("id", currentMovieId.isEmpty() ? info.url : currentMovieId)
+                .put("name", displayTitle.isEmpty() ? currentSiteName : displayTitle)
+                .put("stream", info.url)
+                .put("hls", info.hls)
+                .put("dash", info.dash);
+            sniffedNativeActive = true;
             stopHoverKeepAlive();
             closeFull();
-            if(pointer!=null)pointer.hidePointer();
-            if(player!=null){
+            if (pointer != null) pointer.hidePointer();
+            if (player != null) {
                 player.removeCallbacks(mediaPoll);
                 player.onPause();
                 player.setVisibility(View.GONE);
             }
-            String badge=info.displayBadge(preferredLanguage);
-            if(badge.isEmpty())badge=currentSiteName;
-            String titleLine=currentMovieTitle.isEmpty()?badge:(currentMovieTitle+"  ·  "+badge);
-            controls=new PlayerControls(this,titleLine,command->nativePlayer.control(command));
-            nativePlayer=new NativePlayer(this,controls,movie,currentResumeMs,info.headers,preferredLanguage,new ArrayList<>(sniffedSubs));
-            nativePlayer.setSources(buildSourceLabels(),activeStreamIndex);
+            StreamSniffer.AudioEvidence evidence = info.audioEvidence(preferredLanguage, currentOriginalLanguage);
+            currentAudioEvidence = evidence;
+            String sourceTag = !info.siteName.isEmpty() ? info.siteName : currentSiteName;
+            String titleLine = displayTitle.isEmpty() ? sourceTag : (displayTitle + "  ·  " + sourceTag);
+            String titleId = currentIdentity != null ? currentIdentity.canonicalTitleId() : currentMovieId;
+            String savedManual = providerHealth.manualAudioOverride(titleId);
+            controls = new PlayerControls(this, titleLine, command -> nativePlayer.control(command));
+            nativePlayer = new NativePlayer(
+                this, controls, movie, currentResumeMs, info.headers,
+                preferredLanguage, currentOriginalLanguage, new ArrayList<>(sniffedSubs),
+                currentAudioNotice, evidence, titleId, savedManual, currentNextLabel,
+                activeAttemptId, playPressedElapsedMs, backendPickedElapsedMs, currentWarmHit);
+            nativePlayer.setSources(buildSourceLabels(), activeStreamIndex);
             root.addView(nativePlayer);
             root.addView(controls);
             nativePlayer.start();
-            android.widget.Toast.makeText(this,"Native TV Player · "+badge+" · Down for Audio/Subs/Quality/Sources",android.widget.Toast.LENGTH_SHORT).show();
-            Log.i(TAG,"NativePlayer started ("+badge+") "+info.url);
-        }catch(org.json.JSONException e){
-            Log.w(TAG,"Failed native handoff",e);
+            Log.i(TAG, "NativePlayer started (" + info.displayBadge(preferredLanguage)
+                + ", evidence=" + evidence + ", host=" + StreamBackend.safeHost(info.url) + ")");
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "Failed native handoff", e);
         }
     }
-    private void drainWebMedia(WebView p){
-        if(player!=p || nativePlayer!=null || preferWebPlayer)return;
-        p.evaluateJavascript("window.freedooomDrainMedia ? window.freedooomDrainMedia() : '[]'",raw->{
-            if(player!=p || nativePlayer!=null || preferWebPlayer || raw==null || raw.length()<4 || "null".equals(raw))return;
-            try{
-                String unquoted=new JSONArray("["+raw+"]").optString(0,"[]");
-                JSONArray items=new JSONArray(unquoted);
-                for(int i=0;i<items.length();i++){
-                    JSONObject item=items.optJSONObject(i);
-                    if(item==null)continue;
-                    String mediaUrl=item.optString("url");
-                    String kind=item.optString("kind");
-                    boolean hls=item.optBoolean("hls",false);
-                    String ref=item.optString("referer",currentSiteUrl);
-                    String playlist=item.optString("playlist","");
-                    if("sub".equals(kind)){
-                        if(StreamSniffer.isSubtitleCandidate(mediaUrl) && seenSubUrls.add(mediaUrl)){
-                            StreamSniffer.SubtitleTrack sub=StreamSniffer.parseSubtitleUrl(mediaUrl);
-                            if(sub!=null)sniffedSubs.add(sub);
+
+    /** Called by NativePlayer after first frame + 5s advancing playback: safe to remember winning backend. */
+    void onPlaybackHealthy(NativePlayer source) {
+        if (source != nativePlayer || currentIdentity == null) return;
+        if (activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size()) {
+            StreamSniffer.StreamInfo winner = sniffedStreams.get(activeStreamIndex);
+            if (!winner.providerId.isEmpty()) {
+                providerHealth.rememberWinner(currentIdentity.rememberedKey(), winner.providerId);
+                persistProviderState();
+            }
+        }
+    }
+
+    void onManualAudioSelected(String canonicalTitleId, String languageLabel) {
+        if (canonicalTitleId == null || canonicalTitleId.isEmpty()) return;
+        providerHealth.setManualAudioOverride(canonicalTitleId, languageLabel);
+        persistProviderState();
+    }
+
+    private void persistProviderState() {
+        progress.edit()
+            .putString("rememberedBackends", providerHealth.serializeRemembered())
+            .putString("manualAudioOverrides", providerHealth.serializeManualAudio())
+            .apply();
+    }
+
+    /** Jumps directly to the next regular episode from NativePlayer's cancellable Up Next countdown. */
+    void playNextEpisodeFromPlayer(NativePlayer source) {
+        if (source != nativePlayer || currentIdentity == null || currentNextEpisode <= 0) return;
+        int ns = currentNextSeason;
+        int ne = currentNextEpisode;
+        stopPlayer();
+        library.setVisibility(View.VISIBLE);
+        library.evaluateJavascript("playNextEpisode(" + ns + "," + ne + ")", null);
+    }
+
+    private void drainWebMedia(WebView p) {
+        if (player != p || nativePlayer != null || preferWebPlayer) return;
+        p.evaluateJavascript("window.freedooomDrainMedia ? window.freedooomDrainMedia() : '[]'", raw -> {
+            if (player != p || nativePlayer != null || preferWebPlayer || raw == null || raw.length() < 4 || "null".equals(raw)) return;
+            try {
+                String unquoted = new JSONArray("[" + raw + "]").optString(0, "[]");
+                JSONArray items = new JSONArray(unquoted);
+                for (int i = 0; i < items.length(); i++) {
+                    JSONObject item = items.optJSONObject(i);
+                    if (item == null) continue;
+                    String kind = item.optString("kind");
+                    if ("meta".equals(kind)) {
+                        String canon = StreamSniffer.canonicalLanguage(item.optString("origLang"));
+                        if (canon != null && currentOriginalLanguage.isEmpty()) currentOriginalLanguage = canon;
+                        continue;
+                    }
+                    String mediaUrl = item.optString("url");
+                    boolean hls = item.optBoolean("hls", false);
+                    String ref = item.optString("referer", currentSiteUrl);
+                    String playlist = item.optString("playlist", "");
+                    String langHint = item.optString("langHint", "");
+                    int heightHint = item.optInt("heightHint", 0);
+                    if ("sub".equals(kind)) {
+                        if (StreamSniffer.isSubtitleCandidate(mediaUrl) && seenSubUrls.add(mediaUrl)) {
+                            StreamSniffer.SubtitleTrack sub = StreamSniffer.parseSubtitleUrl(mediaUrl);
+                            String subLang = item.optString("subLang", "");
+                            String subLabel = item.optString("subLabel", "");
+                            if (sub != null) {
+                                if (!subLabel.isEmpty() || !subLang.isEmpty()) {
+                                    sub = new StreamSniffer.SubtitleTrack(sub.url,
+                                        !subLang.isEmpty() ? subLang : sub.language,
+                                        !subLabel.isEmpty() ? subLabel : sub.label, sub.mimeType);
+                                }
+                                sniffedSubs.add(sub);
+                            }
                         }
-                    }else if(!StreamSniffer.isNoiseUrl(mediaUrl) && triedStreams.add(mediaUrl)){
-                        String cookie=CookieManager.getInstance().getCookie(mediaUrl);
-                        Map<String,String> headers=StreamSniffer.normalizeHeaders(null,ref,currentWebUserAgent,cookie);
-                        Log.i(TAG,"JS sniffed candidate (hls="+hls+", body="+playlist.length()+") "+mediaUrl);
-                        if(playlist.contains("#EXTM3U")){
-                            StreamSniffer.StreamInfo parsed=StreamSniffer.parsePlaylist(mediaUrl,headers,playlist);
-                            if(parsed!=null){
-                                p.post(()->onStreamSniffed(p,parsed));
+                    } else if (!StreamSniffer.isNoiseUrl(mediaUrl) && triedStreams.add(mediaUrl)) {
+                        String cookie = CookieManager.getInstance().getCookie(mediaUrl);
+                        Map<String, String> headers = StreamSniffer.normalizeHeaders(null, ref, currentWebUserAgent, cookie);
+                        if (playlist.contains("#EXTM3U")) {
+                            StreamSniffer.StreamInfo parsed = StreamSniffer.parsePlaylist(mediaUrl, headers, playlist);
+                            if (parsed != null) {
+                                StreamSniffer.StreamInfo hinted = parsed.withHints(langHint, heightHint);
+                                p.post(() -> onStreamSniffed(p, hinted));
                                 continue;
                             }
                         }
-                        snifferExec.execute(()->{
-                            StreamSniffer.StreamInfo info=StreamSniffer.inspect(mediaUrl,headers,hls || StreamSniffer.isHls(mediaUrl));
-                            if(info!=null){
-                                p.post(()->onStreamSniffed(p,info));
+                        snifferExec.execute(() -> {
+                            StreamSniffer.StreamInfo info = StreamSniffer.inspect(mediaUrl, headers, hls || StreamSniffer.isHls(mediaUrl));
+                            if (info != null) {
+                                StreamSniffer.StreamInfo hinted = info.withHints(langHint, heightHint);
+                                p.post(() -> onStreamSniffed(p, hinted));
                             }
                         });
                     }
                 }
-            }catch(Exception ignored){}
+            } catch (Exception ignored) {}
         });
     }
-    private void updateHoverKeepAlive(){
-        if(player==null)return;
+
+    private void updateHoverKeepAlive() {
+        if (player == null) return;
         player.removeCallbacks(hoverKeepAlive);
-        if(nativePlayer==null && siteUiActive){
-            player.postDelayed(hoverKeepAlive,1100L);
-        }else if(nativePlayer==null && pointer!=null){
-            pointer.parkHoverAway(full!=null?full:player);
+        if (nativePlayer == null && siteUiActive) {
+            player.postDelayed(hoverKeepAlive, 1100L);
+        } else if (nativePlayer == null && pointer != null) {
+            pointer.parkHoverAway(full != null ? full : player);
         }
     }
-    private void stopHoverKeepAlive(){
-        if(player!=null)player.removeCallbacks(hoverKeepAlive);
+
+    private void stopHoverKeepAlive() {
+        if (player != null) player.removeCallbacks(hoverKeepAlive);
     }
-    void savePosition(String id,long seconds,boolean finished){
-        try{
-            JSONObject positions=new JSONObject(progress.getString("positions","{}"));
-            if(seconds==0)positions.remove(id);
-            else positions.put(id,new JSONObject().put("seconds",seconds).put("updated",System.currentTimeMillis()));
-            progress.edit().putString("positions",positions.toString()).apply();
-            if(finished)library.evaluateJavascript("nativeProgress("+JSONObject.quote(id)+","+seconds+")",null);
-        }catch(org.json.JSONException e){Log.w(TAG,"Invalid playback history",e);}
+
+    /** Self-contained progress storage so Continue Watching & Next Episodes restore search-only titles after restart. */
+    void savePosition(String id, long seconds, long durationSec, boolean completed, boolean finished) {
+        try {
+            JSONObject positions = new JSONObject(progress.getString("positions", "{}"));
+            if (seconds <= 0 && !completed) {
+                positions.remove(id);
+                if (currentIdentity != null && !currentIdentity.legacyMovieKey().isEmpty()) {
+                    positions.remove(currentIdentity.legacyMovieKey());
+                }
+            } else {
+                JSONObject rec = new JSONObject()
+                    .put("seconds", completed ? 0L : seconds)
+                    .put("duration", Math.max(0L, durationSec))
+                    .put("completed", completed)
+                    .put("updated", System.currentTimeMillis());
+                if (currentIdentity != null) {
+                    JSONObject meta = new JSONObject()
+                        .put("id", currentIdentity.canonicalTitleId())
+                        .put("imdb_id", currentIdentity.imdbId)
+                        .put("moviedb_id", currentIdentity.tmdbId)
+                        .put("type", currentIdentity.mediaType)
+                        .put("name", currentIdentity.title)
+                        .put("releaseInfo", currentIdentity.year)
+                        .put("poster", currentPoster)
+                        .put("background", currentBackground)
+                        .put("lang", currentIdentity.originalLanguage);
+                    if (currentIdentity.isSeries()) {
+                        meta.put("season", currentIdentity.season)
+                            .put("episode", currentIdentity.episode);
+                        if (currentNextEpisode > 0) {
+                            meta.put("nextSeason", currentNextSeason)
+                                .put("nextEpisode", currentNextEpisode)
+                                .put("nextLabel", currentNextLabel);
+                        }
+                    }
+                    rec.put("meta", meta);
+                }
+                if (completed && (currentIdentity == null || !currentIdentity.isSeries())) {
+                    positions.remove(id);
+                    if (currentIdentity != null && !currentIdentity.legacyMovieKey().isEmpty()) {
+                        positions.remove(currentIdentity.legacyMovieKey());
+                    }
+                } else {
+                    positions.put(id, rec);
+                    // Clean legacy duplicate key for movies once migrated to canonical key
+                    if (currentIdentity != null && !currentIdentity.isSeries()) {
+                        String leg = currentIdentity.legacyMovieKey();
+                        if (!leg.isEmpty() && !leg.equals(id)) positions.remove(leg);
+                    }
+                }
+            }
+            progress.edit().putString("positions", positions.toString()).apply();
+            if (finished) {
+                long reportSec = completed ? 0L : seconds;
+                String jsonRec = positions.has(id) ? positions.optJSONObject(id).toString() : "null";
+                library.evaluateJavascript("nativeProgress(" + JSONObject.quote(id) + "," + reportSec + "," + jsonRec + ")", null);
+            }
+        } catch (org.json.JSONException e) {
+            Log.w(TAG, "Invalid playback history", e);
+        }
     }
-    void nativeError(NativePlayer source){
-        if(source!=nativePlayer)return;
-        if(sniffedNativeActive){
-            // Try next ranked stream automatically before falling back to website player
-            int nextIdx=activeStreamIndex+1;
-            if(nextIdx<sniffedStreams.size()){
-                Log.i(TAG,"Stream #"+activeStreamIndex+" failed; trying next ranked stream #"+nextIdx);
-                activeStreamIndex=nextIdx;
-                StreamSniffer.StreamInfo next=sniffedStreams.get(nextIdx);
-                if(!next.siteName.isEmpty())currentSiteName=next.siteName;
-                if(!next.pageUrl.isEmpty())currentSiteUrl=next.pageUrl;
-                if(controls!=null){controls.dispose();root.removeView(controls);controls=null;}
-                nativePlayer=null;
-                root.removeView(source);
-                source.release();
-                startNativeFromSniffed(next);
-                return;
+
+    private boolean isAudioCompatibleForFailover(StreamSniffer.StreamInfo candidate) {
+        if (candidate == null || providerHealth.isUrlDead(candidate.url)) return false;
+        String titleId = currentIdentity != null ? currentIdentity.canonicalTitleId() : currentMovieId;
+        if (providerHealth.isMislabeledAudio(titleId, candidate.url)) return false;
+        StreamSniffer.AudioEvidence ev = candidate.audioEvidence(preferredLanguage, currentOriginalLanguage);
+        // Never silently fail over into a confirmed wrong-language dub!
+        if (ev == StreamSniffer.AudioEvidence.MISMATCH) return false;
+        if (currentIdentity != null && currentIdentity.wantsSpecificLanguage()
+                && currentAudioEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
+            return ev == StreamSniffer.AudioEvidence.CONFIRMED;
+        }
+        return true;
+    }
+
+    private int findNextCompatibleStreamIndex(int fromIdx) {
+        if (deviceUnsupportedDolbyAudio) {
+            // Prefer HLS / non-DDP streams (e.g. LE MOVIE / VegaPlay AAC) when device lacks Dolby E-AC-3/AC-3/DTS decoder
+            for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
+                StreamSniffer.StreamInfo s = sniffedStreams.get(i);
+                if (s.hls && isAudioCompatibleForFailover(s)) return i;
             }
-            sniffedNativeActive=false;
-            if(controls!=null){controls.dispose();root.removeView(controls);controls=null;}
-            nativePlayer=null;
-            root.removeView(source);
-            source.release();
-            if(player!=null){
-                preferWebPlayer=true;
-                player.setVisibility(View.VISIBLE);
-                player.onResume();
-                player.requestFocus();
-                Log.i(TAG,"Sniffed native playback failed; resumed website player");
-                return;
-            }
-            if(!currentSiteUrl.isEmpty() && MovieSources.allowed(currentSiteUrl)){
-                Log.i(TAG,"All sniffed streams failed; opening website player "+currentSiteUrl);
-                openSite(currentSiteUrl,false,true);
-                return;
+            for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
+                StreamSniffer.StreamInfo s = sniffedStreams.get(i);
+                String rel = s.releaseLabel != null ? s.releaseLabel.toLowerCase(java.util.Locale.ROOT) : "";
+                boolean likelyDolby = rel.contains("ddp") || rel.contains("dd+") || rel.contains("eac3") || rel.contains("dts");
+                if (!s.is4K() && !likelyDolby && isAudioCompatibleForFailover(s)) return i;
             }
         }
-        stopPlayer();
-        library.evaluateJavascript("nativeFailed()",null);
+        if (deviceFailed4kDecode) {
+            for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
+                StreamSniffer.StreamInfo s = sniffedStreams.get(i);
+                if (!s.is4K() && isAudioCompatibleForFailover(s)) return i;
+            }
+        }
+        for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
+            if (isAudioCompatibleForFailover(sniffedStreams.get(i))) return i;
+        }
+        return -1;
     }
-    private void browseProvider(String index){
-        if(index==null || !index.matches("[0-9]{1,4}"))return;
-        JSONObject site=providers.optJSONObject(Integer.parseInt(index));
-        if(site==null)return;
-        currentMovieId="";
-        currentTmdbId="";
-        currentMovieTitle="";
-        currentSiteName=site.optString("adapter",site.optString("name"));
-        currentSiteUrl=site.optString("url");
-        currentResumeMs=0L;
-        openSite(currentSiteUrl,true,false);
+
+    /** Fails over cleanly when a stream's audio codec (e.g. Dolby E-AC-3) is unsupported by the device hardware. */
+    boolean nativeUnsupportedAudioCodec(NativePlayer source, String mime) {
+        if (source != nativePlayer || !sniffedNativeActive) return false;
+        deviceUnsupportedDolbyAudio = true;
+        long capturedPos = source.currentPositionMs();
+        if (capturedPos > 0L) currentResumeMs = capturedPos;
+        int nextIdx = findNextCompatibleStreamIndex(activeStreamIndex + 1);
+        if (nextIdx < 0) return false;
+        StreamSniffer.StreamInfo next = sniffedStreams.get(nextIdx);
+        activeStreamIndex = nextIdx;
+        if (!next.siteName.isEmpty()) currentSiteName = next.siteName;
+        currentAudioNotice = "Device lacks " + mime + " decoder · Switched to " + next.displayBadge(preferredLanguage);
+        teardownNativeOnly();
+        startNativeFromSniffed(next);
+        return true;
     }
-    private void openSite(String url,boolean directory,boolean forceWebPlayer){
+
+    /** Automatic position-preserving, audio-safe mid-playback recovery (never dumps to a random site!). */
+    void nativeError(NativePlayer source, int errorCode) {
+        if (source != nativePlayer) return;
+        // 1. Capture live playback position BEFORE tearing down the failed player
+        long capturedPos = source.currentPositionMs();
+        if (capturedPos > 0L) currentResumeMs = capturedPos;
+        boolean wasPlayingMidStream = source.hasRenderedFirstFrame() && capturedPos > 60_000L;
+
+        StreamSniffer.StreamInfo failed = (activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size())
+            ? sniffedStreams.get(activeStreamIndex) : null;
+        if (failed != null) {
+            providerHealth.markUrlDead(failed.url);
+            if (failed.is4K() && errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED) {
+                deviceFailed4kDecode = true;
+            }
+        }
+
+        if (sniffedNativeActive) {
+            // 2. If signed URL expired mid-playback (403/410/IO), try 1 targeted provider refresh first
+            if (wasPlayingMidStream && !refreshedExpiredSession && failed != null
+                    && !failed.providerId.isEmpty() && currentIdentity != null) {
+                refreshedExpiredSession = true;
+                String pid = failed.providerId;
+                MediaIdentity idCopy = currentIdentity;
+                long attemptSnapshot = activeAttemptId;
+                teardownNativeOnly();
+                showResolverOverlay("Refreshing stream…");
+                snifferExec.execute(() -> {
+                    List<StreamSniffer.StreamInfo> refreshed = backendResolver.refreshSingleProvider(pid, idCopy);
+                    main.post(() -> {
+                        if (attemptSnapshot != activeAttemptId) return;
+                        hideResolverOverlay();
+                        for (StreamSniffer.StreamInfo r : refreshed) {
+                            if (isAudioCompatibleForFailover(r)) {
+                                sniffedStreams.add(0, r);
+                                activeStreamIndex = 0;
+                                currentAudioNotice = "Refreshed stream · Resuming at " + formatMinSec(currentResumeMs);
+                                startNativeFromSniffed(r);
+                                return;
+                            }
+                        }
+                        failoverToNextCompatibleOrDialog();
+                    });
+                });
+                return;
+            }
+            teardownNativeOnly();
+            failoverToNextCompatibleOrDialog();
+            return;
+        }
         stopPlayer();
-        String host=android.net.Uri.parse(url).getHost();
-        String originReferer="https://"+host+"/";
-        fromDirectory=directory;
-        preferWebPlayer=forceWebPlayer;
-        currentSiteUrl=url;
+        library.evaluateJavascript("nativeFailed()", null);
+    }
+
+    private void failoverToNextCompatibleOrDialog() {
+        int nextIdx = findNextCompatibleStreamIndex(activeStreamIndex + 1);
+        if (nextIdx >= 0) {
+            StreamSniffer.StreamInfo next = sniffedStreams.get(nextIdx);
+            Log.i(TAG, "Auto-recovering from stream #" + activeStreamIndex + " -> #" + nextIdx
+                + " at " + currentResumeMs + "ms (" + next.displayBadge(preferredLanguage) + ")");
+            activeStreamIndex = nextIdx;
+            if (!next.siteName.isEmpty()) currentSiteName = next.siteName;
+            if (!next.pageUrl.isEmpty()) currentSiteUrl = next.pageUrl;
+            currentAudioNotice = "Switched to " + next.displayBadge(preferredLanguage)
+                + (currentResumeMs > 5000L ? (" · Resuming " + formatMinSec(currentResumeMs)) : "");
+            startNativeFromSniffed(next);
+            return;
+        }
+        sniffedNativeActive = false;
+        if (player != null) {
+            preferWebPlayer = true;
+            player.setVisibility(View.VISIBLE);
+            player.onResume();
+            player.requestFocus();
+            return;
+        }
+        returnToLibraryWithAlternatives(
+            "The active stream stopped and no other compatible native source was available.",
+            Collections.emptyList(), true);
+    }
+
+    private static String formatMinSec(long ms) {
+        long s = Math.max(0L, ms / 1000L);
+        return (s / 60L) + ":" + String.format(java.util.Locale.ROOT, "%02d", s % 60L);
+    }
+
+    private void browseProvider(String index) {
+        if (index == null || !index.matches("[0-9]{1,4}")) return;
+        JSONObject site = providers.optJSONObject(Integer.parseInt(index));
+        if (site == null) return;
+        currentIdentity = null;
+        currentMovieId = "";
+        currentTmdbId = "";
+        currentImdbId = "";
+        currentMovieTitle = "";
+        currentSiteName = site.optString("adapter", site.optString("name"));
+        currentSiteUrl = site.optString("url");
+        currentResumeMs = 0L;
+        openSite(currentSiteUrl, true, false);
+    }
+
+    private void openSite(String url, boolean directory, boolean forceWebPlayer) {
+        stopPlayer();
+        String host = android.net.Uri.parse(url).getHost();
+        String originReferer = "https://" + host + "/";
+        fromDirectory = directory;
+        preferWebPlayer = forceWebPlayer;
+        currentSiteUrl = url;
         library.setVisibility(View.GONE);
-        WebView p=player=browser();
-        currentWebUserAgent=p.getSettings().getUserAgentString();
+        WebView p = player = browser();
+        currentWebUserAgent = p.getSettings().getUserAgentString();
         p.setKeepScreenOn(true);
         p.getSettings().setSupportMultipleWindows(true);
         p.getSettings().setMediaPlaybackRequiresUserGesture(directory);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(p,true);
-        pointer=new SitePointer(this);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(p, true);
+        pointer = new SitePointer(this);
         root.addView(pointer);
-        // Install locally in each frame. No Android bridge or cross-origin access.
-        boolean early=WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
-        if(early)WebViewCompat.addDocumentStartJavaScript(p,remoteScript,Collections.singleton("*"));
-        p.setWebChromeClient(new WebChromeClient(){
-            public void onShowCustomView(View view,CustomViewCallback cb) {
-                if(p!=player || full!=null){cb.onCustomViewHidden();return;}
-                full=view;callback=cb;root.addView(view);pointer.bringToFront();
+        boolean early = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT);
+        if (early) WebViewCompat.addDocumentStartJavaScript(p, remoteScript, Collections.singleton("*"));
+        p.setWebChromeClient(new WebChromeClient() {
+            public void onShowCustomView(View view, CustomViewCallback cb) {
+                if (p != player || full != null) { cb.onCustomViewHidden(); return; }
+                full = view; callback = cb; root.addView(view); pointer.bringToFront();
                 view.requestFocus();
             }
-            public void onHideCustomView(){if(p==player)closeFull();}
+            public void onHideCustomView() { if (p == player) closeFull(); }
         });
-        p.setWebViewClient(new WebViewClient(){
-            public void onPageFinished(WebView v,String pageUrl){
-                if(!early && player==p)p.evaluateJavascript(remoteScript,null);
-                if(player==p && !preferWebPlayer && nativePlayer==null){
+        p.setWebViewClient(new WebViewClient() {
+            public void onPageFinished(WebView v, String pageUrl) {
+                if (!early && player == p) p.evaluateJavascript(remoteScript, null);
+                if (player == p && !preferWebPlayer && nativePlayer == null) {
                     p.removeCallbacks(mediaPoll);
-                    p.postDelayed(mediaPoll,1000L);
+                    p.postDelayed(mediaPoll, 1000L);
                 }
             }
-            public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
-                if(!r.isForMainFrame())return false;
-                android.net.Uri link=r.getUrl();
+            public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                if (!r.isForMainFrame()) return false;
+                android.net.Uri link = r.getUrl();
                 return !"https".equals(link.getScheme()) || !host.equals(link.getHost())
-                    || link.getUserInfo()!=null || (link.getPort()!=-1 && link.getPort()!=443);
+                    || link.getUserInfo() != null || (link.getPort() != -1 && link.getPort() != 443);
             }
-            public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest r){
-                if(player==p && !preferWebPlayer){
-                    String reqUrl=r.getUrl().toString();
-                    if(StreamSniffer.isSubtitleCandidate(reqUrl) && seenSubUrls.add(reqUrl)){
-                        StreamSniffer.SubtitleTrack sub=StreamSniffer.parseSubtitleUrl(reqUrl);
-                        if(sub!=null)sniffedSubs.add(sub);
-                    }else if(StreamSniffer.isStreamCandidate(reqUrl) && triedStreams.add(reqUrl)){
-                        String cookie=CookieManager.getInstance().getCookie(reqUrl);
-                        Map<String,String> headers=StreamSniffer.normalizeHeaders(
-                            r.getRequestHeaders(),originReferer,currentWebUserAgent,cookie);
-                        Log.i(TAG,"Sniffer inspecting "+reqUrl);
-                        snifferExec.execute(()->{
-                            StreamSniffer.StreamInfo info=StreamSniffer.inspect(reqUrl,headers);
-                            if(info!=null){
-                                p.post(()->onStreamSniffed(p,info));
-                            }else{
-                                Log.w(TAG,"Sniffer inspect rejected "+reqUrl);
-                            }
+            public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                if (player == p && !preferWebPlayer) {
+                    String reqUrl = r.getUrl().toString();
+                    if (StreamSniffer.isSubtitleCandidate(reqUrl) && seenSubUrls.add(reqUrl)) {
+                        StreamSniffer.SubtitleTrack sub = StreamSniffer.parseSubtitleUrl(reqUrl);
+                        if (sub != null) sniffedSubs.add(sub);
+                    } else if (StreamSniffer.isStreamCandidate(reqUrl) && triedStreams.add(reqUrl)) {
+                        String cookie = CookieManager.getInstance().getCookie(reqUrl);
+                        Map<String, String> headers = StreamSniffer.normalizeHeaders(
+                            r.getRequestHeaders(), originReferer, currentWebUserAgent, cookie);
+                        snifferExec.execute(() -> {
+                            StreamSniffer.StreamInfo info = StreamSniffer.inspect(reqUrl, headers);
+                            if (info != null) p.post(() -> onStreamSniffed(p, info));
                         });
                     }
                 }
                 return null;
             }
-            public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){
-                if(r.isForMainFrame())p.post(()->{
-                    if(player==p && !advanceSiteFallback("failed"))leaveSite(p,true);
+            public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                if (r.isForMainFrame()) p.post(() -> {
+                    if (player == p && !advanceSiteFallback("failed")) leaveSite(p, true);
                 });
             }
-            public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse response){
-                if(r.isForMainFrame() && response.getStatusCode()>=400)p.post(()->{
-                    if(player==p && !advanceSiteFallback("HTTP "+response.getStatusCode()))leaveSite(p,true);
+            public void onReceivedHttpError(WebView v, WebResourceRequest r, WebResourceResponse response) {
+                if (r.isForMainFrame() && response.getStatusCode() >= 400) p.post(() -> {
+                    if (player == p && !advanceSiteFallback("HTTP " + response.getStatusCode())) leaveSite(p, true);
                 });
             }
         });
-        Log.i(TAG,"Opening "+host+(forceWebPlayer?" (web player)":""));
-        siteUiActive=false;
-        navInFlight=false;
+        siteUiActive = false;
+        navInFlight = false;
         p.loadUrl(url);
-        if(!forceWebPlayer)p.postDelayed(mediaPoll,1500L);
-        android.widget.Toast.makeText(this,
-            forceWebPlayer?"Website player · Down/Up: Highlight controls · Back: Hide / Exit"
-                :"Loading "+host+" · Native player launches automatically when video starts",
-            android.widget.Toast.LENGTH_SHORT).show();
+        if (!forceWebPlayer) p.postDelayed(mediaPoll, 1500L);
     }
-    private void leaveSite(WebView p,boolean failed){
-        if(player!=p)return;
+
+    private void leaveSite(WebView p, boolean failed) {
+        if (player != p) return;
         stopPlayer();
-        library.evaluateJavascript((fromDirectory?"returnToProvider(":"restoreSource(")+failed+")",null);
+        library.evaluateJavascript((fromDirectory ? "returnToProvider(" : "restoreSource(") + failed + ")", null);
     }
-    void closeFull(){
-        if(full!=null){
-            root.removeView(full);full=null;
-            WebChromeClient.CustomViewCallback cb=callback;
-            callback=null;cb.onCustomViewHidden();
-            if(player!=null)player.requestFocus();
+
+    void closeFull() {
+        if (full != null) {
+            root.removeView(full); full = null;
+            WebChromeClient.CustomViewCallback cb = callback;
+            callback = null; cb.onCustomViewHidden();
+            if (player != null) player.requestFocus();
         }
     }
-    void stopPlayer(){
-        if(autoPicker!=null){
-            AutoStreamPicker ap=autoPicker;
-            autoPicker=null;
+
+    void stopPlayer() {
+        activeAttemptId++;
+        if (backendResolver != null) backendResolver.cancelActive();
+        hideResolverOverlay();
+        dismissDialog();
+        if (autoPicker != null) {
+            AutoStreamPicker ap = autoPicker;
+            autoPicker = null;
             ap.cancel();
         }
         stopHoverKeepAlive();
-        if(player!=null)player.removeCallbacks(mediaPoll);
+        if (player != null) player.removeCallbacks(mediaPoll);
         closeFull();
-        siteUiActive=false;
-        navInFlight=false;
-        sniffedNativeActive=false;
-        preferWebPlayer=false;
-        activeStreamIndex=0;
+        siteUiActive = false;
+        navInFlight = false;
+        sniffedNativeActive = false;
+        preferWebPlayer = false;
+        activeStreamIndex = 0;
         sniffedStreams.clear();
         sniffedSubs.clear();
         triedStreams.clear();
         seenSubUrls.clear();
-        if(pointer!=null){pointer.cancelHold();root.removeView(pointer);pointer=null;}
-        if(controls!=null){controls.dispose();root.removeView(controls);controls=null;}
-        if(nativePlayer!=null){
-            NativePlayer old=nativePlayer;
-            nativePlayer=null;
+        if (pointer != null) { pointer.cancelHold(); root.removeView(pointer); pointer = null; }
+        if (controls != null) { controls.dispose(); root.removeView(controls); controls = null; }
+        if (nativePlayer != null) {
+            NativePlayer old = nativePlayer;
+            nativePlayer = null;
             old.release();
             root.removeView(old);
             library.setVisibility(View.VISIBLE);
             library.requestFocus();
         }
-        if(player!=null){
-            WebView p=player; player=null; root.removeView(p); p.destroy(); library.setVisibility(View.VISIBLE); library.requestFocus();
+        if (player != null) {
+            WebView p = player; player = null; root.removeView(p); p.destroy();
+            library.setVisibility(View.VISIBLE); library.requestFocus();
         }
     }
-    private void sendPress(KeyEvent event){
-        super.dispatchKeyEvent(KeyEvent.changeAction(event,KeyEvent.ACTION_DOWN));
-        super.dispatchKeyEvent(KeyEvent.changeAction(event,KeyEvent.ACTION_UP));
+
+    private void sendPress(KeyEvent event) {
+        super.dispatchKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_DOWN));
+        super.dispatchKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_UP));
     }
-    private static String siteCommand(int key){
-        switch(key){
-            case KeyEvent.KEYCODE_DPAD_DOWN:return "ArrowDown";
-            case KeyEvent.KEYCODE_DPAD_UP:return "ArrowUp";
-            case KeyEvent.KEYCODE_DPAD_LEFT:return "ArrowLeft";
-            case KeyEvent.KEYCODE_DPAD_RIGHT:return "ArrowRight";
-            case KeyEvent.KEYCODE_CAPTIONS:return "Subtitles";
+
+    private static String siteCommand(int key) {
+        switch (key) {
+            case KeyEvent.KEYCODE_DPAD_DOWN: return "ArrowDown";
+            case KeyEvent.KEYCODE_DPAD_UP: return "ArrowUp";
+            case KeyEvent.KEYCODE_DPAD_LEFT: return "ArrowLeft";
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return "ArrowRight";
+            case KeyEvent.KEYCODE_CAPTIONS: return "Subtitles";
             case KeyEvent.KEYCODE_MEDIA_AUDIO_TRACK:
-            case KeyEvent.KEYCODE_PROG_YELLOW:return "Audio";
-            case KeyEvent.KEYCODE_PROG_GREEN:return "Quality";
+            case KeyEvent.KEYCODE_PROG_YELLOW: return "Audio";
+            case KeyEvent.KEYCODE_PROG_GREEN: return "Quality";
             case KeyEvent.KEYCODE_INFO:
             case KeyEvent.KEYCODE_GUIDE:
             case KeyEvent.KEYCODE_PROG_RED:
             case KeyEvent.KEYCODE_CHANNEL_UP:
-            case KeyEvent.KEYCODE_CHANNEL_DOWN:return "Controls";
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:return "PlayPause";
-            case KeyEvent.KEYCODE_MEDIA_PLAY:return "Play";
-            case KeyEvent.KEYCODE_MEDIA_PAUSE:return "Pause";
+            case KeyEvent.KEYCODE_CHANNEL_DOWN: return "Controls";
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: return "PlayPause";
+            case KeyEvent.KEYCODE_MEDIA_PLAY: return "Play";
+            case KeyEvent.KEYCODE_MEDIA_PAUSE: return "Pause";
             case KeyEvent.KEYCODE_MEDIA_REWIND:
-            case KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD:return "Rewind";
+            case KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD: return "Rewind";
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-            case KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD:return "Forward";
-            default:return null;
+            case KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD: return "Forward";
+            default: return null;
         }
     }
-    private void dispatchSiteCommand(WebView p,String command,boolean repeat,KeyEvent fallback,boolean pointerIfUnhandled){
-        if(repeat){
-            long now=android.os.SystemClock.uptimeMillis();
-            if(navInFlight || now-lastRepeatMs<68L)return;
-            lastRepeatMs=now;
+
+    private void dispatchSiteCommand(WebView p, String command, boolean repeat, KeyEvent fallback, boolean pointerIfUnhandled) {
+        if (repeat) {
+            long now = SystemClock.uptimeMillis();
+            if (navInFlight || now - lastRepeatMs < 68L) return;
+            lastRepeatMs = now;
         }
-        navInFlight=true;
-        String js="window.freedooomDispatch?freedooomDispatch('"+command+"',"+repeat+"):"
-            +"(window.freedooomRemote?(freedooomRemote('"+command+"',"+repeat+")?'1:0':'0:0'):'0:0')";
-        p.evaluateJavascript(js,raw->{
-            navInFlight=false;
-            if(player!=p)return;
-            String value=raw==null?"":raw.replace("\"","");
-            String[] parts=value.split(":",2);
-            String res=parts.length>0?parts[0]:"";
-            siteUiActive=parts.length>1 && "1".equals(parts[1]);
+        navInFlight = true;
+        String js = "window.freedooomDispatch?freedooomDispatch('" + command + "'," + repeat + "):"
+            + "(window.freedooomRemote?(freedooomRemote('" + command + "'," + repeat + ")?'1:0':'0:0'):'0:0')";
+        p.evaluateJavascript(js, raw -> {
+            navInFlight = false;
+            if (player != p) return;
+            String value = raw == null ? "" : raw.replace("\"", "");
+            String[] parts = value.split(":", 2);
+            String res = parts.length > 0 ? parts[0] : "";
+            siteUiActive = parts.length > 1 && "1".equals(parts[1]);
             updateHoverKeepAlive();
-            View target=full!=null?full:p;
-            if("wake".equals(res)){
-                pointer.reveal(target);
-            }else if("hover".equals(res)){
-                pointer.wakeHover(target);
-            }else if(!"1".equals(res)){
-                if(pointerIfUnhandled)pointer.showPointer(target);
-                else if(fallback!=null)sendPress(fallback);
+            View target = full != null ? full : p;
+            if ("wake".equals(res)) pointer.reveal(target);
+            else if ("hover".equals(res)) pointer.wakeHover(target);
+            else if (!"1".equals(res)) {
+                if (pointerIfUnhandled) pointer.showPointer(target);
+                else if (fallback != null) sendPress(fallback);
             }
         });
     }
+
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (resolverOverlay != null) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) onBackPressed();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled() && backendResolver != null) {
+                    backendResolver.playBestNow();
+                }
+                return true;
+            }
+            return true;
+        }
         if (autoPicker != null && autoPicker.isActive()) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) onBackPressed();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) autoPicker.playBestNow();
+                return true;
+            }
+            return true;
+        }
+        if (nativePlayer != null) {
             if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
                 if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) onBackPressed();
                 return true;
             }
-            return true;
-        }
-        // When a sniffed stream is playing natively in ExoPlayer, route keys to NativePlayer/PlayerControls first.
-        if (nativePlayer!=null) {
-            if(event.getKeyCode()==KeyEvent.KEYCODE_BACK){
-                if(event.getAction()==KeyEvent.ACTION_UP && !event.isCanceled())onBackPressed();
-                return true;
-            }
-            if(controls.key(event))return true;
+            if (controls.key(event)) return true;
             String command = null;
             switch (event.getKeyCode()) {
                 case KeyEvent.KEYCODE_DPAD_CENTER:
                 case KeyEvent.KEYCODE_ENTER:
-                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: command="toggle"; break;
-                case KeyEvent.KEYCODE_MEDIA_PLAY: command="play"; break;
-                case KeyEvent.KEYCODE_MEDIA_PAUSE: command="pause"; break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE: command = "toggle"; break;
+                case KeyEvent.KEYCODE_MEDIA_PLAY: command = "play"; break;
+                case KeyEvent.KEYCODE_MEDIA_PAUSE: command = "pause"; break;
                 case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                case KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD: command="forward"; break;
+                case KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD: command = "forward"; break;
                 case KeyEvent.KEYCODE_MEDIA_REWIND:
-                case KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD: command="rewind"; break;
+                case KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD: command = "rewind"; break;
             }
-            if(command!=null) {
-                if(event.getAction()==KeyEvent.ACTION_DOWN && (event.getRepeatCount()==0 || !"toggle".equals(command)))
+            if (command != null) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && (event.getRepeatCount() == 0 || !"toggle".equals(command))) {
                     nativePlayer.control(command);
+                }
                 return true;
             }
             return true;
         }
-        // A fullscreen WebView can otherwise consume Back before the pointer or site menu does.
-        if(player!=null && event.getKeyCode()==KeyEvent.KEYCODE_BACK){
-            if(event.getAction()==KeyEvent.ACTION_UP && !event.isCanceled())onBackPressed();
+        if (player != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) onBackPressed();
             return true;
         }
-        if(player!=null){
-            WebView p=player;
-            View target=full!=null?full:p;
-            KeyEvent copy=new KeyEvent(event);
-            if(pointer.key(event,target,siteUiActive,
-                ()->dispatchSiteCommand(p,"Enter",false,copy,false),
-                ()->pointer.toggle(target)))return true;
-            String key=siteCommand(event.getKeyCode());
-            if(key!=null){
-                if(event.getAction()==KeyEvent.ACTION_DOWN){
-                    dispatchSiteCommand(p,key,event.getRepeatCount()>0,copy,false);
+        if (player != null) {
+            WebView p = player;
+            View target = full != null ? full : p;
+            KeyEvent copy = new KeyEvent(event);
+            if (pointer.key(event, target, siteUiActive,
+                () -> dispatchSiteCommand(p, "Enter", false, copy, false),
+                () -> pointer.toggle(target))) return true;
+            String key = siteCommand(event.getKeyCode());
+            if (key != null) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    dispatchSiteCommand(p, key, event.getRepeatCount() > 0, copy, false);
                 }
                 return true;
             }
         }
         return super.dispatchKeyEvent(event);
     }
-    public void onBackPressed(){
-        if(autoPicker!=null && autoPicker.isActive()){
+
+    public void onBackPressed() {
+        if (resolverOverlay != null || (backendResolver != null && backendResolver.isActive())) {
             stopPlayer();
             library.setVisibility(View.VISIBLE);
             library.requestFocus();
-            library.evaluateJavascript("restoreSource(false)",null);
+            library.evaluateJavascript("restoreSource(false)", null);
             return;
         }
-        if(pointer!=null && pointer.hidePointer())return;
-        if(controls!=null && controls.back())return;
-        if(nativePlayer!=null) { stopPlayer(); library.evaluateJavascript("restoreSource(false)",null); return; }
-        if(player!=null){
-            WebView p=player;
-            p.evaluateJavascript("window.freedooomDispatch?freedooomDispatch('Close',false):(window.freedooomRemote&&freedooomRemote('Close')?'1:0':'0:0')",raw->{
-                if(player!=p)return;
-                String value=raw==null?"":raw.replace("\"","");
-                String[] parts=value.split(":",2);
-                siteUiActive=parts.length>1 && "1".equals(parts[1]);
-                updateHoverKeepAlive();
-                if(!"1".equals(parts[0])){
-                    if(fromDirectory && p.canGoBack())p.goBack();
-                    else leaveSite(p,false);
-                }
-            });
+        if (autoPicker != null && autoPicker.isActive()) {
+            stopPlayer();
+            library.setVisibility(View.VISIBLE);
+            library.requestFocus();
+            library.evaluateJavascript("restoreSource(false)", null);
+            return;
         }
-        else library.evaluateJavascript("goBack()",null);
+        if (pointer != null && pointer.hidePointer()) return;
+        if (nativePlayer != null && nativePlayer.cancelNextCountdown()) return;
+        if (controls != null && controls.back()) return;
+        if (nativePlayer != null) {
+            stopPlayer();
+            library.evaluateJavascript("restoreSource(false)", null);
+            return;
+        }
+        if (player != null) {
+            WebView p = player;
+            p.evaluateJavascript(
+                "window.freedooomDispatch?freedooomDispatch('Close',false):(window.freedooomRemote&&freedooomRemote('Close')?'1:0':'0:0')",
+                raw -> {
+                    if (player != p) return;
+                    String value = raw == null ? "" : raw.replace("\"", "");
+                    String[] parts = value.split(":", 2);
+                    siteUiActive = parts.length > 1 && "1".equals(parts[1]);
+                    updateHoverKeepAlive();
+                    if (!"1".equals(parts[0])) {
+                        if (fromDirectory && p.canGoBack()) p.goBack();
+                        else leaveSite(p, false);
+                    }
+                });
+        } else {
+            library.evaluateJavascript("goBack()", null);
+        }
     }
-    public void onWindowFocusChanged(boolean focus){
+
+    public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if(focus)getWindow().getDecorView().setSystemUiVisibility(5894);
-        else if(pointer!=null)pointer.cancelHold();
+        if (focus) getWindow().getDecorView().setSystemUiVisibility(5894);
+        else if (pointer != null) pointer.cancelHold();
     }
-    protected void onPause(){
-        if(autoPicker!=null){
-            AutoStreamPicker ap=autoPicker;
-            autoPicker=null;
+
+    protected void onPause() {
+        if (resolverOverlay != null || (backendResolver != null && backendResolver.isActive())) {
+            activeAttemptId++;
+            if (backendResolver != null) backendResolver.cancelActive();
+            hideResolverOverlay();
+            library.setVisibility(View.VISIBLE);
+        }
+        if (autoPicker != null) {
+            AutoStreamPicker ap = autoPicker;
+            autoPicker = null;
             ap.cancel();
             library.setVisibility(View.VISIBLE);
         }
         stopHoverKeepAlive();
-        if(player!=null)player.removeCallbacks(mediaPoll);
-        if(pointer!=null)pointer.cancelHold();
-        if(nativePlayer!=null)nativePlayer.pause();
-        if(player!=null)player.onPause();
+        if (player != null) player.removeCallbacks(mediaPoll);
+        if (pointer != null) pointer.cancelHold();
+        if (nativePlayer != null) nativePlayer.pause();
+        if (player != null) player.onPause();
         super.onPause();
     }
-    protected void onResume(){
+
+    protected void onResume() {
         super.onResume();
-        if(player!=null){
+        if (player != null) {
             player.onResume();
-            if(nativePlayer==null && !preferWebPlayer)player.postDelayed(mediaPoll,1100L);
+            if (nativePlayer == null && !preferWebPlayer) player.postDelayed(mediaPoll, 1100L);
         }
     }
-    protected void onDestroy(){snifferExec.shutdownNow();stopPlayer();root.removeView(library);library.destroy();super.onDestroy();}
+
+    protected void onDestroy() {
+        if (backendResolver != null) backendResolver.cancelActive();
+        snifferExec.shutdownNow();
+        stopPlayer();
+        root.removeView(library);
+        library.destroy();
+        super.onDestroy();
+    }
 }

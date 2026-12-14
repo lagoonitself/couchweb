@@ -125,8 +125,16 @@ final class PlayerControls extends FrameLayout {
         int position=target>=0?target:state.optInt("time");
         bar.setMax(duration);bar.setProgress(position);
         int height=state.optInt("height");
-        clock.setText(time(position)+"  /  "+time(duration)+"      "+host+
-            (height>0?"   "+height+"p":"")+(state.optBoolean("ended")?"   Finished":state.optBoolean("paused")?"   Paused":""));
+        String qTag=state.optString("qualityTag","");
+        if(qTag.isEmpty() && height>0)qTag=height+"p";
+        String activeAudio=state.optString("activeAudio","");
+        StringBuilder meta=new StringBuilder();
+        meta.append(time(position)).append("  /  ").append(time(duration)).append("      ").append(host);
+        if(!qTag.isEmpty())meta.append("   ·   ").append(qTag);
+        if(!activeAudio.isEmpty() && !activeAudio.startsWith("Track "))meta.append("   ·   ").append(activeAudio);
+        if(state.optBoolean("ended"))meta.append("   ·   Finished");
+        else if(state.optBoolean("paused"))meta.append("   ·   Paused");
+        clock.setText(meta.toString());
         int count=visibleTabCount();
         if(tab>=count)tab=count-1;
         for(int i=0;i<tabs.length;i++){
@@ -190,7 +198,8 @@ final class PlayerControls extends FrameLayout {
     private void openChoices(){
         String key=keys[tab];
         JSONArray list=state.optJSONArray(key);
-        AlertDialog.Builder builder=new AlertDialog.Builder(activity).setTitle(names[tab])
+        AlertDialog.Builder builder=new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(names[tab])
             .setNegativeButton("Back",null);
         if(list==null || list.length()==0){
             builder.setMessage("No supported tracks available for this movie.");

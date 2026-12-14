@@ -48,6 +48,27 @@ final class StripPrefixDataSource implements DataSource {
         return offset >= 0 && offset + 188 < len && data[offset] == 0x47 && data[offset + 188] == 0x47;
     }
 
+    static boolean isFmp4At(byte[] data, int offset, int len) {
+        int i = offset + 4;
+        if (offset < 0 || i + 4 > len) return false;
+        return (data[i] == 'f' && data[i + 1] == 't' && data[i + 2] == 'y' && data[i + 3] == 'p')
+            || (data[i] == 's' && data[i + 1] == 't' && data[i + 2] == 'y' && data[i + 3] == 'p')
+            || (data[i] == 'm' && data[i + 1] == 'o' && data[i + 2] == 'o' && data[i + 3] == 'f');
+    }
+
+    private boolean isImageContentType() {
+        Map<String, List<String>> hdrs = upstream.getResponseHeaders();
+        if (hdrs == null) return false;
+        for (Map.Entry<String, List<String>> e : hdrs.entrySet()) {
+            if (e.getKey() != null && "content-type".equals(e.getKey().toLowerCase(Locale.ROOT)) && e.getValue() != null) {
+                for (String v : e.getValue()) {
+                    if (v != null && v.toLowerCase(Locale.ROOT).startsWith("image/")) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     @Override public void addTransferListener(TransferListener transferListener) {
         upstream.addTransferListener(transferListener);
     }
@@ -74,6 +95,9 @@ final class StripPrefixDataSource implements DataSource {
         int skip = findMediaOffset(buf, total);
         if (skip > 0) {
             overrideContentType = isTsAt(buf, skip, total) ? "video/mp2t" : "video/mp4";
+        } else if (isImageContentType()) {
+            if (isTsAt(buf, 0, total)) overrideContentType = "video/mp2t";
+            else if (isFmp4At(buf, 0, total)) overrideContentType = "video/mp4";
         }
         peekBuf = buf;
         peekOffset = skip;

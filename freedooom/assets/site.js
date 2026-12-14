@@ -53,14 +53,29 @@
   const TRANSPORT_RE = /^(?:seek|timeline|progress|play|pause|play\/pause|play or pause|back 10(?: seconds|s)?|forward 10(?: seconds|s)?|full ?screen|exit full ?screen)$/i
   const SKIP_TOOLBAR_RE = /back to (?:home|movies|browse|catalog|library)|^(?:go back|back|seek|timeline|progress|instagram|twitter|facebook|tiktok|discord|reddit|imdb|share|official website|comments?|watch together|download|cast(?: to (?:a )?device)?|picture[- ]in[- ]picture|pip)$/i
 
-  // --- Passive HLS / MP4 / Subtitle sniffer (catches proxy URLs like /api/c?t=... without a JS bridge) ---
-  const MEDIA_NOISE_RE = /(?:doubleclick|googlesyndication|adsystem|analytics|telemetry|thumb|thumbnail|sprite|storyboard|preview|trailer|teaser|poster|banner|logo|preroll|vast|vmap|\.(?:ts|m4s|jpg|jpeg|png|webp|gif|svg|woff2?|css|js)(?:[?#].*)?$)/i
+  // --- Passive HLS / MP4 / Subtitle / JSON API sniffer (catches proxy URLs & multi-audio manifests without a JS bridge) ---
+  const MEDIA_NOISE_RE = /(?:doubleclick|googlesyndication|adsystem|analytics|telemetry|thumb|thumbnail|sprite|storyboard|preview|trailer|teaser|poster|banner|logo|preroll|vast|vmap|(?:^|[/\\_-])(?:audio|sub|subs|subtitle|subtitles|caption|captions)(?:[_\-.][^/]*)?\.m3u8(?:[?#].*)?$|\.(?:ts|m4s|jpg|jpeg|png|webp|gif|svg|woff2?|css|js)(?:[?#].*)?$)/i
   const MEDIA_URL_RE = /(?:\.(?:m3u8|mpd|mp4|mkv|webm)(?:[?#].*)?$|[?&](?:type|format|mime)=(?:m3u8|hls|mp4|dash)\b)/i
   const SUB_URL_RE = /(?:\.(?:vtt|srt)(?:[?#].*)?$|[?&](?:format|type)=(?:vtt|srt)\b)/i
+  const JSON_SKIP_RE = /(?:themoviedb\.org\/3\/|\/(?:images|videos|credits|recommendations|similar|reviews|keywords|title-art)\b)/i
   const capturedMedia = []
   const seenMedia = new Set()
 
-  function recordMedia(url, kind, hls, playlist) {
+  function resolveUrl(raw, base) {
+    if (!raw || typeof raw !== 'string') return ''
+    try { return new URL(raw, base || location.href).href } catch { return '' }
+  }
+
+  function recordMedia(url, kind, hls, playlist, extra) {
+    if (kind === 'meta') {
+      const origLang = extra && extra.origLang
+      if (!origLang || seenMedia.has('meta:' + origLang)) return
+      seenMedia.add('meta:' + origLang)
+      const item = { kind: 'meta', origLang }
+      if (window === window.top) capturedMedia.push(item)
+      else try { window.top.postMessage({ freedooomMedia: item }, '*') } catch {}
+      return
+    }
     if (!url || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return
     if (seenMedia.has(url)) return
     if (kind === 'sub') {
@@ -71,7 +86,13 @@
     seenMedia.add(url)
     const item = { url, kind, hls: !!hls, referer: location.href }
     if (playlist && typeof playlist === 'string' && playlist.includes('#EXTM3U')) {
-      item.playlist = playlist.slice(0, 16384)
+      item.playlist = playlist.slice(0, 32768)
+    }
+    if (extra) {
+      if (extra.langHint) item.langHint = String(extra.langHint).slice(0, 48)
+      if (extra.heightHint > 0) item.heightHint = extra.heightHint | 0
+      if (extra.subLang) item.subLang = String(extra.subLang).slice(0, 16)
+      if (extra.subLabel) item.subLabel = String(extra.subLabel).slice(0, 64)
     }
     if (window === window.top) {
       capturedMedia.push(item)
@@ -83,11 +104,82 @@
   if (window === window.top) {
     addEventListener('message', e => {
       const item = e.data && e.data.freedooomMedia
-      if (item && typeof item.url === 'string' && !seenMedia.has(item.url)) {
-        seenMedia.add(item.url)
+      if (!item) return
+      const key = item.kind === 'meta' ? ('meta:' + (item.origLang || '')) : item.url
+      if (typeof key === 'string' && key && !seenMedia.has(key)) {
+        seenMedia.add(key)
         capturedMedia.push(item)
       }
     })
+  }
+
+  function parseHeightHint(val) {
+    if (typeof val === 'number' && val >= 240 && val <= 4320) return val
+    if (typeof val === 'string') {
+      const m = val.match(/\b(2160|1440|1080|720|540|480|360)p?\b/i)
+      if (m) return parseInt(m[1], 10)
+      if (/\b(?:4k|uhd)\b/i.test(val)) return 2160
+    }
+    return 0
+  }
+
+  function extractJsonMedia(finalUrl, text) {
+    if (!text || text.length > 262144 || JSON_SKIP_RE.test(finalUrl)) return
+    const trimmed = text.trimStart()
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return
+    let data
+    try { data = JSON.parse(trimmed) } catch { return }
+    if (!data || typeof data !== 'object') return
+    const root = (data.meta && typeof data.meta === 'object') ? data.meta : data
+    const origLang = root.lang || root.original_language || data.original_language
+    if (typeof origLang === 'string' && origLang.length >= 2 && origLang.length <= 20) {
+      recordMedia('', 'meta', false, '', { origLang })
+    }
+    for (const key of ['bigbangUrl', 'bigbangFallback', 'evionUrl', 'vexonUrl', 'selfhostUrl']) {
+      const u = resolveUrl(root[key], finalUrl)
+      if (u) recordMedia(u, 'stream', /\.m3u8(?:[?#]|$)/i.test(u) || /\/hls\//i.test(u))
+    }
+    if (data.found === true && typeof data.url === 'string') {
+      const u = resolveUrl(data.url, finalUrl)
+      if (u && (MEDIA_URL_RE.test(u) || /\/hls\//i.test(u))) {
+        recordMedia(u, 'stream', /\.m3u8(?:[?#]|$)/i.test(u))
+      }
+    }
+    for (const subKey of ['bigbangSubtitles', 'subtitles']) {
+      const list = root[subKey] || data[subKey]
+      if (Array.isArray(list)) {
+        for (const s of list) {
+          if (!s || typeof s !== 'object') continue
+          const u = resolveUrl(s.url || s.file, finalUrl)
+          if (u) recordMedia(u, 'sub', false, '', { subLang: s.lang || s.language || '', subLabel: s.label || s.name || '' })
+        }
+      }
+    }
+    for (const arrKey of ['orionStreams', 'streams', 'sources']) {
+      const list = root[arrKey] || data[arrKey]
+      if (!Array.isArray(list) || !list.length) continue
+      const multi = list.length > 1
+      for (const s of list) {
+        if (!s || typeof s !== 'object') continue
+        const raw = s.proxyUrl || s.url || s.file || ''
+        const u = resolveUrl(raw, finalUrl)
+        if (!u) continue
+        const typeStr = String(s.type || '').toLowerCase()
+        const isHls = typeStr === 'hls' || /\.m3u8(?:[?#]|$)/i.test(u) || /\/proxy\?u=|\/api\/c\?/i.test(u)
+        const hHint = parseHeightHint(s.maxRes || s.height || s.quality || data.maxRes || data.quality)
+        const explicitLang = s.lang || s.language || ''
+        const rawName = String(s.name || s.label || '').trim()
+        // Only trust item.name as a language hint when multi-dub list (e.g. Orion) or non-generic label
+        let langHint = explicitLang
+        if (!langHint && rawName) {
+          const clean = rawName.replace(/^orion\s*[·\-:]\s*/i, '').trim()
+          if (multi || (clean && !/^(?:default|original|auto|english|hd|sd|4k|main|server\s*\d*)$/i.test(clean))) {
+            langHint = clean
+          }
+        }
+        recordMedia(u, 'stream', isHls, '', { langHint, heightHint: hHint })
+      }
+    }
   }
 
   function classifyResponse(url, ct, body) {
@@ -100,6 +192,10 @@
     }
     if (type.includes('mpegurl') || head.startsWith('#EXTM3U')) {
       recordMedia(url, 'stream', true, head.startsWith('#EXTM3U') ? body : '')
+      return
+    }
+    if (type.includes('json') && body) {
+      extractJsonMedia(url, body)
       return
     }
     if (type.includes('dash+xml') || type.includes('video/mp4') || type.includes('video/webm') || MEDIA_URL_RE.test(url)) {
@@ -120,6 +216,9 @@
             if (ctl.includes('mpegurl') || /\.m3u8(?:[?#]|$)/i.test(finalUrl)) {
               const clone = res.clone()
               clone.text().then(txt => classifyResponse(finalUrl, ct, txt)).catch(() => classifyResponse(finalUrl, ct, ''))
+            } else if (ctl.includes('json') && !JSON_SKIP_RE.test(finalUrl)) {
+              const clone = res.clone()
+              clone.text().then(txt => extractJsonMedia(finalUrl, txt)).catch(() => {})
             } else if (ctl.includes('text/vtt') || ctl.includes('subrip') || ctl.includes('dash+xml') ||
                 ctl.includes('video/') || MEDIA_URL_RE.test(finalUrl) || SUB_URL_RE.test(finalUrl)) {
               classifyResponse(finalUrl, ct, '')
@@ -147,7 +246,7 @@
           const ct = this.getResponseHeader('content-type') || ''
           let body = ''
           if ((!this.responseType || this.responseType === 'text') && typeof this.responseText === 'string') {
-            body = this.responseText.slice(0, 16384)
+            body = this.responseText.slice(0, ct.toLowerCase().includes('json') ? 262144 : 32768)
           }
           classifyResponse(finalUrl, ct, body)
         } catch {}

@@ -1,11 +1,9 @@
 package com.freedooom.tv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
-import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -14,8 +12,6 @@ import android.util.Log;
 import android.view.*;
 import android.webkit.*;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -91,11 +87,10 @@ public class MainActivity extends Activity {
     private CatalogRecommender catalogRecommender;
     private final Object recEventLock = new Object();
     private FrameLayout resolverOverlay;
-    private TextView resolverTitle;
     private TextView resolverStatus;
     private TextView resolverDetail;
     private TextView resolverHint;
-    private AlertDialog activeDialog;
+    private Dialog activeDialog;
 
     private final Runnable hoverKeepAlive = new Runnable() {
         @Override public void run() {
@@ -189,6 +184,7 @@ public class MainActivity extends Activity {
                     if (path.equals("progress")) return text(progress.getString("positions", "{}"));
                     if (path.equals("pref")) return text(preferredLanguage);
                     if (path.equals("manrope.woff2")) return asset(path, "font/woff2");
+                    if (path.matches("fonts/[a-z0-9-]+\\.woff2")) return asset(path, "font/woff2");
                     if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json"))
                         return text(filterTmdbCatalogAntiSlop(MovieSources.catalog(path), path.contains("latest")));
                     if (path.equals("recommendations")) return text(handleRecommendationsRequest(uri));
@@ -516,7 +512,7 @@ public class MainActivity extends Activity {
 
     WebView browser() {
         WebView v = new WebView(this);
-        v.setBackgroundColor(0xff090e14);
+        v.setBackgroundColor(0xff000000);
         v.getSettings().setJavaScriptEnabled(true);
         v.getSettings().setDomStorageEnabled(true);
         v.getSettings().setAllowFileAccess(false);
@@ -566,57 +562,11 @@ public class MainActivity extends Activity {
 
     private void showResolverOverlay(String titleText) {
         hideResolverOverlay();
-        resolverOverlay = new FrameLayout(this);
-        resolverOverlay.setBackgroundColor(0xff090d12);
-        resolverOverlay.setClickable(true);
-        resolverOverlay.setFocusable(true);
-
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        int padH = dp(64), padV = dp(36);
-        box.setPadding(padH, padV, padH, padV);
-
-        resolverTitle = new TextView(this);
-        resolverTitle.setText(titleText != null && !titleText.isEmpty() ? titleText : "Preparing playback");
-        resolverTitle.setTextColor(0xfffafafa);
-        resolverTitle.setTextSize(30);
-        resolverTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        resolverTitle.setGravity(Gravity.CENTER);
-        box.addView(resolverTitle);
-
-        ProgressBar spinner = new ProgressBar(this);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(0xff81f5c7));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        sp.topMargin = dp(24);
-        sp.bottomMargin = dp(20);
-        box.addView(spinner, sp);
-
-        resolverStatus = new TextView(this);
-        resolverStatus.setText("Finding best native stream…");
-        resolverStatus.setTextColor(0xff81f5c7);
-        resolverStatus.setTextSize(19);
-        resolverStatus.setGravity(Gravity.CENTER);
-        box.addView(resolverStatus);
-
-        resolverDetail = new TextView(this);
-        resolverDetail.setTextColor(0xffabb5c1);
-        resolverDetail.setTextSize(15);
-        resolverDetail.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(-2, -2);
-        dpLp.topMargin = dp(10);
-        box.addView(resolverDetail, dpLp);
-
-        resolverHint = new TextView(this);
-        resolverHint.setText("Press Back to cancel");
-        resolverHint.setTextColor(0xff6b7785);
-        resolverHint.setTextSize(13);
-        resolverHint.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-2, -2);
-        hp.topMargin = dp(28);
-        box.addView(resolverHint, hp);
-
-        resolverOverlay.addView(box, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        TvUi.Loading loading = new TvUi.Loading(this, titleText, "Finding a stream…");
+        resolverOverlay = loading;
+        resolverStatus = loading.status;
+        resolverDetail = loading.detail;
+        resolverHint = loading.hint;
         root.addView(resolverOverlay, new FrameLayout.LayoutParams(-1, -1));
         resolverOverlay.requestFocus();
     }
@@ -625,15 +575,10 @@ public class MainActivity extends Activity {
         if (resolverOverlay != null) {
             root.removeView(resolverOverlay);
             resolverOverlay = null;
-            resolverTitle = null;
             resolverStatus = null;
             resolverDetail = null;
             resolverHint = null;
         }
-    }
-
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
     /** Primary Play path: pure direct HTTP backends via BackendResolver (NO WebViews, 1-3s warm / 3-6s cold / <=9s alternatives). */
@@ -722,9 +667,8 @@ public class MainActivity extends Activity {
         }
         options.add("Back to details");
 
-        activeDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(wanted + " audio not verified")
-            .setItems(options.toArray(new String[0]), (d, which) -> {
+        activeDialog = TvUi.choices(this, wanted + " audio not verified", "Available audio · " + avail,
+            options.toArray(new String[0]), -1, which -> {
                 String picked = options.get(which);
                 if (picked.startsWith("Play ")) {
                     currentAudioEvidence = outcome.topEvidence;
@@ -736,12 +680,10 @@ public class MainActivity extends Activity {
                     resumeLibraryWebView();
                     library.evaluateJavascript("restoreSource(false)", null);
                 }
-            })
-            .setOnCancelListener(d -> {
+            }, () -> {
                 resumeLibraryWebView();
                 library.evaluateJavascript("restoreSource(false)", null);
-            })
-            .show();
+            });
     }
 
     private void returnToLibraryWithAlternatives(String reason, List<String> availableLangs, boolean isMidPlaybackFailure) {
@@ -749,18 +691,15 @@ public class MainActivity extends Activity {
         stopPlayer();
         resumeLibraryWebView();
         List<String> options = new ArrayList<>();
-        options.add("Retry direct backends");
+        options.add("Retry playback");
         if (currentIdentity != null && !currentIdentity.isSeries() && !currentTmdbId.isEmpty()) {
             options.add("Try deeper web search (slower)");
             options.add("Open manual websites list");
         }
         options.add("Back to details");
 
-        String title = (isMidPlaybackFailure ? "Playback interrupted" : "No direct free stream found")
-            + (reason != null && !reason.isEmpty() ? (" · " + reason) : "");
-        activeDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(title)
-            .setItems(options.toArray(new String[0]), (d, which) -> {
+        String title = isMidPlaybackFailure ? "Playback interrupted" : "No stream available";
+        activeDialog = TvUi.choices(this, title, reason, options.toArray(new String[0]), -1, which -> {
                 String choice = options.get(which);
                 if (choice.startsWith("Retry")) {
                     if (currentIdentity != null) startDirectBackendResolve(currentIdentity);
@@ -773,12 +712,10 @@ public class MainActivity extends Activity {
                     resumeLibraryWebView();
                     library.evaluateJavascript("restoreSource(false)", null);
                 }
-            })
-            .setOnCancelListener(d -> {
+            }, () -> {
                 resumeLibraryWebView();
                 library.evaluateJavascript("restoreSource(false)", null);
-            })
-            .show();
+            });
     }
 
     private void dismissDialog() {

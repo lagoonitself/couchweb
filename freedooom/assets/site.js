@@ -418,12 +418,12 @@
       ringEl.dataset.freedooomUi = '1'
       ringEl.style.cssText = [
         'position:fixed', 'top:0', 'left:0', 'pointer-events:none', 'z-index:2147483646',
-        'box-sizing:border-box', 'border:3px solid #81f5c7', 'border-radius:10px',
-        'box-shadow:0 0 0 2px rgba(9,20,17,0.88),0 0 18px rgba(129,245,199,0.42)',
-        'opacity:0', 'will-change:transform,width,height,opacity',
+        'box-sizing:border-box', 'border:2.5px solid #ffffff', 'border-radius:10px',
+        'box-shadow:0 0 0 2px rgba(0,0,0,0.85),0 6px 18px rgba(0,0,0,0.55)',
+        'opacity:0',
         reducedMotion()
           ? 'transition:none'
-          : 'transition:transform 105ms cubic-bezier(0.22,1,0.36,1),width 105ms cubic-bezier(0.22,1,0.36,1),height 105ms cubic-bezier(0.22,1,0.36,1),border-radius 105ms ease-out,opacity 90ms ease-out'
+          : 'transition:transform 120ms cubic-bezier(0.2,0,0,1),width 120ms cubic-bezier(0.2,0,0,1),height 120ms cubic-bezier(0.2,0,0,1),border-radius 120ms cubic-bezier(0.2,0,0,1),opacity 100ms cubic-bezier(0.2,0,0,1)'
       ].join(';')
       host.appendChild(ringEl)
     }
@@ -432,12 +432,12 @@
       tagEl.dataset.freedooomUi = '1'
       tagEl.style.cssText = [
         'position:fixed', 'top:0', 'left:0', 'pointer-events:none', 'z-index:2147483647',
-        'padding:4px 10px', 'border-radius:999px', 'background:rgba(9,13,18,0.92)',
-        'color:#fafafa', 'border:1px solid rgba(129,245,199,0.55)',
-        'font:600 13px/1.25 system-ui,-apple-system,sans-serif', 'letter-spacing:0.01em',
+        'padding:5px 12px', 'border-radius:999px', 'background:rgba(18,18,18,0.94)',
+        'color:#ffffff', 'border:1px solid rgba(255,255,255,0.16)', 'box-shadow:0 8px 24px rgba(0,0,0,0.55)',
+        'font:600 13px/1.25 "Inter",system-ui,-apple-system,sans-serif', 'letter-spacing:-0.01em',
         'white-space:nowrap', 'max-width:260px', 'overflow:hidden', 'text-overflow:ellipsis',
-        'opacity:0', 'will-change:transform,opacity',
-        reducedMotion() ? 'transition:none' : 'transition:transform 105ms cubic-bezier(0.22,1,0.36,1),opacity 90ms ease-out'
+        'opacity:0',
+        reducedMotion() ? 'transition:none' : 'transition:transform 120ms cubic-bezier(0.2,0,0,1),opacity 100ms cubic-bezier(0.2,0,0,1)'
       ].join(';')
       host.appendChild(tagEl)
     }
@@ -445,13 +445,13 @@
       hudEl = document.createElement('div')
       hudEl.dataset.freedooomUi = '1'
       hudEl.style.cssText = [
-        'position:fixed', 'top:22px', 'left:50%', 'transform:translate3d(-50%,-8px,0)',
-        'pointer-events:none', 'z-index:2147483647', 'padding:8px 18px', 'border-radius:999px',
-        'background:rgba(9,13,18,0.92)', 'color:#fafafa',
-        'border:1px solid rgba(129,245,199,0.5)', 'box-shadow:0 8px 28px rgba(0,0,0,0.45)',
-        'font:600 15px/1.25 system-ui,-apple-system,sans-serif', 'font-variant-numeric:tabular-nums',
-        'white-space:nowrap', 'opacity:0', 'will-change:transform,opacity',
-        reducedMotion() ? 'transition:none' : 'transition:transform 140ms cubic-bezier(0.22,1,0.36,1),opacity 140ms ease-out'
+        'position:fixed', 'top:24px', 'left:50%', 'transform:translate3d(-50%,-8px,0)',
+        'pointer-events:none', 'z-index:2147483647', 'padding:9px 20px', 'border-radius:999px',
+        'background:rgba(18,18,18,0.94)', 'color:#ffffff',
+        'border:1px solid rgba(255,255,255,0.16)', 'box-shadow:0 10px 30px rgba(0,0,0,0.55)',
+        'font:600 14.5px/1.25 "Inter",system-ui,-apple-system,sans-serif', 'letter-spacing:-0.01em', 'font-variant-numeric:tabular-nums',
+        'white-space:nowrap', 'opacity:0',
+        reducedMotion() ? 'transition:none' : 'transition:transform 140ms cubic-bezier(0.2,0,0,1),opacity 140ms cubic-bezier(0.2,0,0,1)'
       ].join(';')
       host.appendChild(hudEl)
     }
@@ -512,9 +512,9 @@
   function pulseRing() {
     if (!ringEl || ringEl.style.opacity !== '1' || reducedMotion()) return
     clearTimeout(pressTimer)
-    ringEl.style.boxShadow = '0 0 0 3px #81f5c7,0 0 24px rgba(129,245,199,0.75)'
+    ringEl.style.boxShadow = '0 0 0 3px #ffffff,0 0 0 5px rgba(229,9,20,0.85)'
     pressTimer = setTimeout(() => {
-      if (ringEl) ringEl.style.boxShadow = '0 0 0 2px rgba(9,20,17,0.88),0 0 18px rgba(129,245,199,0.42)'
+      if (ringEl) ringEl.style.boxShadow = '0 0 0 2px rgba(0,0,0,0.85),0 6px 18px rgba(0,0,0,0.55)'
     }, 115)
   }
 
@@ -711,7 +711,7 @@
       const oldOutline = b.style.outline
       const oldOffset = b.style.outlineOffset
       // Keep a subtle inline outline for compatibility & accessibility while the GPU ring provides the primary TV highlight.
-      b.style.outline = '2px solid rgba(129,245,199,0.9)'
+      b.style.outline = '2px solid rgba(255,255,255,0.95)'
       b.style.outlineOffset = '-2px'
       b.addEventListener('blur', () => {
         b.style.outline = oldOutline

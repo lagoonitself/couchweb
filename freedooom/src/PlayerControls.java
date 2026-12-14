@@ -1,92 +1,147 @@
 package com.freedooom.tv;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.res.ColorStateList;
+import android.app.Dialog;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.GradientDrawable;
 import android.os.SystemClock;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.SeekBar;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.Locale;
 import java.util.function.Consumer;
 
-/** Controls for native open films only. */
+/** D-pad controls shared by native playback sessions. */
 final class PlayerControls extends FrameLayout {
-    private static final int MINT=0xff81f5c7;
     private final Activity activity;
-    private final String host;
     private final Consumer<String> send;
     private final LinearLayout panel;
     private final TextView clock, hint;
-    private final SeekBar bar;
+    private final ProgressBar bar;
     private final String[] names;
     private final String[] keys={"audio","subs","quality","speed","fit","sources"};
     private final TextView[] tabs;
     private final GradientDrawable focusedTabBg;
     private final GradientDrawable restingTabBg;
     private JSONObject state=new JSONObject();
-    private AlertDialog dialog;
+    private Dialog dialog;
     private int tab=-1, target=-1;
     private boolean introduced;
     private final Runnable hide=this::hidePanel;
     private long lastStep;
 
     private void hidePanel(){
-        panel.animate().alpha(0f).translationY(dp(18)).setDuration(160).withEndAction(()->{
+        if(!ValueAnimator.areAnimatorsEnabled()){
             if(target<0 && tab<0)setVisibility(GONE);
-        }).start();
+            return;
+        }
+        panel.animate().alpha(0f).translationY(dp(14)).setDuration(140)
+            .setInterpolator(TvUi.EASE)
+            .withEndAction(()->{
+                if(target<0 && tab<0)setVisibility(GONE);
+            }).start();
     }
 
     PlayerControls(Activity a, String site, Consumer<String> control){
         super(a);
-        activity=a;host=site;send=control;
+        activity=a;send=control;
         names=new String[]{"Audio","Subtitles","Quality","Speed","Screen","Sources"};
         tabs=new TextView[names.length];
         focusedTabBg=new GradientDrawable();
-        focusedTabBg.setColor(MINT);
+        focusedTabBg.setColor(0xffffffff);
         focusedTabBg.setCornerRadius(dp(99));
         restingTabBg=new GradientDrawable();
-        restingTabBg.setColor(0x00000000);
+        restingTabBg.setColor(0x24ffffff);
+        restingTabBg.setStroke(Math.max(1,dp(1)),0x1fffffff);
         restingTabBg.setCornerRadius(dp(99));
+
         panel=new LinearLayout(a);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(44),dp(40),dp(44),dp(26));
+        panel.setPadding(dp(44),dp(68),dp(44),dp(28));
         panel.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[]{0x00090d12,0xe5090d12,0xff090d12}));
+            new int[]{0x00000000,0x85000000,0xdc000000,0xf8000000}));
         addView(panel,new LayoutParams(-1,-2,Gravity.BOTTOM));
-        clock=text(20);
+
+        TextView heading=text(23);
+        heading.setText(site);
+        heading.setMaxLines(2);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        heading.setTypeface(TvUi.display(a));
+        heading.setLetterSpacing(-0.024f);
+        heading.setShadowLayer(dp(4),0,dp(1),0xb0000000);
+        panel.addView(heading);
+
+        clock=text(14.5f);
+        clock.setPadding(0,dp(6),0,dp(2));
+        clock.setTextColor(0xffe5e5e5);
+        clock.setTypeface(TvUi.medium(a));
+        clock.setFontFeatureSettings("tnum");
+        clock.setShadowLayer(dp(3),0,dp(1),0xa0000000);
         panel.addView(clock);
-        bar=new SeekBar(a);
-        bar.setFocusable(false);
-        bar.setEnabled(false);
-        bar.setProgressTintList(ColorStateList.valueOf(MINT));
-        bar.setThumbTintList(ColorStateList.valueOf(MINT));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xff74808a));
+
+        // A read-only timeline. Remote scrubbing previews a target until OK commits it.
+        bar=new ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal) {
+            private final Paint ink=new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas canvas) {
+                boolean scrubbing=target>=0;
+                float radius=dp(scrubbing?7:5), middle=getHeight()/2f;
+                float pad=dp(8);
+                float end=getWidth()-pad;
+                float x=pad+(end-pad)*getProgress()/Math.max(1,getMax());
+                ink.setStyle(Paint.Style.STROKE);
+                ink.setStrokeWidth(dp(4));
+                ink.setStrokeCap(Paint.Cap.ROUND);
+                ink.setColor(0x4dffffff);
+                canvas.drawLine(pad,middle,end,middle,ink);
+                ink.setColor(TvUi.RED);
+                canvas.drawLine(pad,middle,x,middle,ink);
+                ink.setStyle(Paint.Style.FILL);
+                if(scrubbing){
+                    ink.setColor(0xffffffff);
+                    canvas.drawCircle(x,middle,radius+dp(2),ink);
+                }
+                ink.setColor(TvUi.RED);
+                canvas.drawCircle(x,middle,radius,ink);
+            }
+        };
         bar.setContentDescription("Movie timeline");
-        panel.addView(bar,new LinearLayout.LayoutParams(-1,dp(36)));
+        panel.addView(bar,new LinearLayout.LayoutParams(-1,dp(34)));
+
         LinearLayout row=new LinearLayout(a);
-        panel.addView(row);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-1,-2);
+        rowLp.topMargin=dp(6);
+        panel.addView(row,rowLp);
         for(int i=0;i<tabs.length;i++){
-            TextView label=tabs[i]=text(16);
+            TextView label=tabs[i]=text(14.5f);
             label.setText(names[i]);
+            label.setTypeface(TvUi.medium(a));
             label.setGravity(Gravity.CENTER);
-            row.addView(label,new LinearLayout.LayoutParams(0,dp(38),1));
+            label.setPadding(dp(20),0,dp(20),0);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,dp(38));
+            lp.rightMargin=dp(10);
+            row.addView(label,lp);
         }
-        hint=text(15);
-        hint.setPadding(0,dp(10),0,0);
-        hint.setTextColor(0xffd5d9df);
+
+        hint=text(13);
+        hint.setPadding(0,dp(12),0,0);
+        hint.setTextColor(TvUi.MUTED);
+        hint.setTypeface(TvUi.regular(a));
         panel.addView(hint);
         setVisibility(GONE);
     }
 
     private int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
-    private TextView text(int size){
+    private TextView text(float size){
         TextView t=new TextView(activity);
         t.setTextSize(size);t.setTextColor(0xffffffff);
         return t;
@@ -107,11 +162,16 @@ final class PlayerControls extends FrameLayout {
         boolean wasHidden=getVisibility()!=VISIBLE;
         setVisibility(VISIBLE);
         panel.animate().cancel();
-        if(wasHidden){
-            panel.setAlpha(0f);
-            panel.setTranslationY(dp(18));
+        if(!ValueAnimator.areAnimatorsEnabled()){
+            panel.setAlpha(1f);
+            panel.setTranslationY(0f);
+        }else{
+            if(wasHidden){
+                panel.setAlpha(0f);
+                panel.setTranslationY(dp(14));
+            }
+            panel.animate().alpha(1f).translationY(0f).setDuration(160).setInterpolator(TvUi.EASE).start();
         }
-        panel.animate().alpha(1f).translationY(0f).setDuration(140).start();
         removeCallbacks(hide);
         if(target<0 && tab<0)postDelayed(hide,5000);
         render();
@@ -123,13 +183,13 @@ final class PlayerControls extends FrameLayout {
     private void render(){
         int duration=Math.max(0,state.optInt("duration"));
         int position=target>=0?target:state.optInt("time");
-        bar.setMax(duration);bar.setProgress(position);
+        bar.setMax(duration);bar.setProgress(position);bar.invalidate();
         int height=state.optInt("height");
         String qTag=state.optString("qualityTag","");
         if(qTag.isEmpty() && height>0)qTag=height+"p";
         String activeAudio=state.optString("activeAudio","");
         StringBuilder meta=new StringBuilder();
-        meta.append(time(position)).append("  /  ").append(time(duration)).append("      ").append(host);
+        meta.append(time(position)).append("  /  ").append(time(duration));
         if(!qTag.isEmpty())meta.append("   ·   ").append(qTag);
         if(!activeAudio.isEmpty() && !activeAudio.startsWith("Track "))meta.append("   ·   ").append(activeAudio);
         if(state.optBoolean("ended"))meta.append("   ·   Finished");
@@ -139,15 +199,17 @@ final class PlayerControls extends FrameLayout {
         if(tab>=count)tab=count-1;
         for(int i=0;i<tabs.length;i++){
             tabs[i].setVisibility(i<count?VISIBLE:GONE);
-            tabs[i].setBackground(i==tab?focusedTabBg:restingTabBg);
-            tabs[i].setTextColor(i==tab?0xff091411:0xffffffff);
-            tabs[i].setSelected(i==tab);
+            boolean focused=i==tab;
+            tabs[i].setBackground(focused?focusedTabBg:restingTabBg);
+            tabs[i].setTextColor(focused?TvUi.INK_DARK:0xffffffff);
+            tabs[i].setTypeface(focused?TvUi.semi(activity):TvUi.medium(activity));
+            tabs[i].setSelected(focused);
         }
-        hint.setText(tab>=0?"Left / Right to choose     OK to open     Up for timeline":
-            target>=0?"Hold Left / Right to scrub     OK to seek     Back to cancel":
-            state.optBoolean("ended")?"OK to replay     Back to return":
-            !state.optBoolean("seekable",true)?"Seeking unavailable on this server     OK to play or pause     Down for Sources":
-            "Left / Right to scrub     OK to play or pause     Down for settings");
+        hint.setText(tab>=0?"Left / Right to choose  ·  OK to open  ·  Up for timeline":
+            target>=0?"Hold Left / Right to scrub  ·  OK to seek  ·  Back to cancel":
+            state.optBoolean("ended")?"OK to replay  ·  Back to return":
+            !state.optBoolean("seekable",true)?"Seeking unavailable on this server  ·  OK to play or pause  ·  Down for Sources":
+            "Left / Right to scrub  ·  OK to play or pause  ·  Down for settings");
     }
     void ended(){target=tab=-1;showPanel();removeCallbacks(hide);}
     boolean key(KeyEvent e){
@@ -189,7 +251,7 @@ final class PlayerControls extends FrameLayout {
             if(duration<=0){showPanel();hint.setText("Timeline unavailable on this source");return true;}
             if(!state.optBoolean("seekable",true)){
                 showPanel();
-                hint.setText("Seeking unavailable on this server     Down → Sources for seekable mirror");
+                hint.setText("Seeking unavailable on this server  ·  Down → Sources for seekable mirror");
                 return true;
             }
             long now=SystemClock.uptimeMillis();
@@ -204,19 +266,17 @@ final class PlayerControls extends FrameLayout {
     private void openChoices(){
         String key=keys[tab];
         JSONArray list=state.optJSONArray(key);
-        AlertDialog.Builder builder=new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(names[tab])
-            .setNegativeButton("Back",null);
-        if(list==null || list.length()==0){
-            builder.setMessage("No supported tracks available for this movie.");
-        }else{
-            String[] labels=new String[Math.min(list.length(),100)];
-            for(int i=0;i<labels.length;i++)labels[i]=list.optString(i);
-            builder.setSingleChoiceItems(labels,state.optInt(key+"Index",-1),(d,i)->{
-                send.accept(key+":"+i);d.dismiss();tab=-1;showPanel();
-            });
-        }
-        dialog=builder.show();
+        int count=list==null?0:list.length();
+        String[] labels=new String[count];
+        for(int i=0;i<count;i++)labels[i]=list.optString(i);
+        String title="audio".equals(key)?"Audio track":names[tab];
+        String note=count==0?"No options are available for this title.":null;
+        panel.setAlpha(0.32f);
+        dialog=TvUi.choices(activity,title,note,labels,state.optInt(key+"Index",-1),i->{
+            send.accept(key+":"+i);
+            tab=-1;
+            showPanel();
+        },this::showPanel);
     }
     boolean back(){
         if(target<0 && tab<0)return false;

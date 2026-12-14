@@ -1,14 +1,11 @@
 package com.freedooom.tv;
 
 import android.content.Context;
-import android.content.res.ColorStateList;
-import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.WebResourceError;
@@ -17,8 +14,6 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -165,57 +160,11 @@ final class AutoStreamPicker {
     }
 
     private void buildOverlay() {
-        overlay = new FrameLayout(context);
-        overlay.setBackgroundColor(0xff090e14);
-        overlay.setClickable(true);
-        overlay.setFocusable(true);
-
-        LinearLayout box = new LinearLayout(context);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setGravity(Gravity.CENTER_HORIZONTAL);
-        int padH = dp(64), padV = dp(36);
-        box.setPadding(padH, padV, padH, padV);
-
-        TextView title = new TextView(context);
-        title.setText(movieTitle != null && !movieTitle.isEmpty() ? movieTitle : "Finding stream");
-        title.setTextColor(0xffffffff);
-        title.setTextSize(30);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        box.addView(title);
-
-        ProgressBar spinner = new ProgressBar(context);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(0xff81f5c7));
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(48), dp(48));
-        sp.topMargin = dp(24);
-        sp.bottomMargin = dp(20);
-        box.addView(spinner, sp);
-
-        statusView = new TextView(context);
-        statusView.setText("Scanning sites for highest quality…");
-        statusView.setTextColor(0xff81f5c7);
-        statusView.setTextSize(19);
-        statusView.setGravity(Gravity.CENTER);
-        box.addView(statusView);
-
-        detailView = new TextView(context);
-        detailView.setTextColor(0xffabb5c1);
-        detailView.setTextSize(15);
-        detailView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(-2, -2);
-        dpLp.topMargin = dp(10);
-        box.addView(detailView, dpLp);
-
-        hintView = new TextView(context);
-        hintView.setText("Press Back to cancel");
-        hintView.setTextColor(0xff6b7785);
-        hintView.setTextSize(13);
-        hintView.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-2, -2);
-        hp.topMargin = dp(28);
-        box.addView(hintView, hp);
-
-        overlay.addView(box, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        TvUi.Loading loading = new TvUi.Loading(context, movieTitle, "Checking available sources…");
+        overlay = loading;
+        statusView = loading.status;
+        detailView = loading.detail;
+        hintView = loading.hint;
         root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
         overlay.requestFocus();
     }
@@ -443,10 +392,6 @@ final class AutoStreamPicker {
             root.removeView(overlay);
             overlay = null;
         }
-    }
-
-    private int dp(int v) {
-        return Math.round(v * context.getResources().getDisplayMetrics().density);
     }
 
     private final class Probe {

@@ -223,48 +223,60 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
 
         subtitles = new TextView(activity);
         subtitles.setTextColor(0xffffffff);
-        subtitles.setBackgroundColor(0xbb000000);
-        subtitles.setTextSize(22);
+        subtitles.setTypeface(TvUi.semi(activity));
+        GradientDrawable subBg = new GradientDrawable();
+        subBg.setColor(0xc4000000);
+        subBg.setCornerRadius(dp(6));
+        subtitles.setBackground(subBg);
+        subtitles.setTextSize(21);
+        subtitles.setShadowLayer(dp(2), 0, dp(1), 0xcc000000);
         subtitles.setGravity(Gravity.CENTER);
-        subtitles.setPadding(16, 4, 16, 4);
+        subtitles.setPadding(dp(14), dp(6), dp(14), dp(6));
         subtitles.setVisibility(GONE);
         addView(subtitles, new LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM));
 
         banner = new TextView(activity);
-        banner.setTextColor(0xff091411);
-        banner.setTextSize(17);
-        banner.setTypeface(Typeface.DEFAULT_BOLD);
+        banner.setTextColor(0xffffffff);
+        banner.setTextSize(15);
+        banner.setTypeface(TvUi.semi(activity));
         banner.setGravity(Gravity.CENTER);
-        banner.setPadding(dp(24), dp(12), dp(24), dp(12));
+        banner.setPadding(dp(22), dp(11), dp(22), dp(11));
         GradientDrawable bannerBg = new GradientDrawable();
-        bannerBg.setColor(0xf281f5c7);
+        bannerBg.setColor(0xeb161616);
+        bannerBg.setStroke(Math.max(1, dp(1)), 0x26ffffff);
         bannerBg.setCornerRadius(dp(99));
         banner.setBackground(bannerBg);
         banner.setVisibility(GONE);
         LayoutParams bannerLp = new LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL | Gravity.TOP);
         bannerLp.topMargin = dp(32);
         addView(banner, bannerLp);
-        hideBanner = () -> banner.animate().alpha(0f).setDuration(300)
-            .withEndAction(() -> banner.setVisibility(GONE)).start();
+        hideBanner = () -> {
+            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                banner.setVisibility(GONE);
+                return;
+            }
+            banner.animate().alpha(0f).setDuration(220).setInterpolator(TvUi.EASE)
+                .withEndAction(() -> banner.setVisibility(GONE)).start();
+        };
 
         nextCard = new TextView(activity);
-        nextCard.setTextColor(0xfffafafa);
-        nextCard.setTextSize(16);
-        nextCard.setTypeface(Typeface.DEFAULT_BOLD);
+        nextCard.setTextColor(TvUi.INK_DARK);
+        nextCard.setTextSize(15);
+        nextCard.setTypeface(TvUi.semi(activity));
         nextCard.setGravity(Gravity.CENTER);
         nextCard.setPadding(dp(22), dp(12), dp(22), dp(12));
         GradientDrawable nextBg = new GradientDrawable();
-        nextBg.setColor(0xeb10161e);
-        nextBg.setStroke(dp(2), 0xff81f5c7);
-        nextBg.setCornerRadius(dp(14));
+        nextBg.setColor(0xffffffff);
+        nextBg.setCornerRadius(dp(99));
         nextCard.setBackground(nextBg);
         nextCard.setVisibility(GONE);
         LayoutParams nextLp = new LayoutParams(-2, -2, Gravity.END | Gravity.BOTTOM);
-        nextLp.rightMargin = dp(40);
-        nextLp.bottomMargin = dp(48);
+        nextLp.rightMargin = dp(44);
+        nextLp.bottomMargin = dp(44);
         addView(nextCard, nextLp);
 
         loading = new ProgressBar(activity);
+        loading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(TvUi.RED));
         loading.setContentDescription("Loading " + movie.optString("name"));
         addView(loading, new LayoutParams(-2, -2, Gravity.CENTER));
 

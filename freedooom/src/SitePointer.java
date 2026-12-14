@@ -1,5 +1,6 @@
 package com.freedooom.tv;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -148,7 +149,12 @@ final class SitePointer extends FrameLayout {
         if (!active) return false;
         active = false;
         activePage = null;
-        cursorView.animate().alpha(0f).setDuration(140).withEndAction(() -> {
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            cursorView.setAlpha(0f);
+            cursorView.setVisibility(INVISIBLE);
+            return true;
+        }
+        cursorView.animate().alpha(0f).setDuration(140).setInterpolator(TvUi.EASE).withEndAction(() -> {
             if (!active) cursorView.setVisibility(INVISIBLE);
         }).start();
         return true;
@@ -165,11 +171,15 @@ final class SitePointer extends FrameLayout {
         bringToFront();
         cursorView.animate().cancel();
         cursorView.setVisibility(VISIBLE);
-        cursorView.setAlpha(0f);
         applyPosition();
-        cursorView.animate().alpha(1f).setDuration(120).start();
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            cursorView.setAlpha(1f);
+        } else {
+            cursorView.setAlpha(0f);
+            cursorView.animate().alpha(1f).setDuration(120).setInterpolator(TvUi.EASE).start();
+        }
         dispatchHover(page, x, y);
-        Toast.makeText(getContext(), "Arrows move    OK clicks    Back exits pointer", Toast.LENGTH_SHORT).show();
+        Toast.makeText(getContext(), "Arrows move · OK clicks · Back exits pointer", Toast.LENGTH_SHORT).show();
     }
 
     void toggle(View page) {
@@ -306,6 +316,7 @@ final class SitePointer extends FrameLayout {
     }
 
     private void triggerClickRipple() {
+        if (!ValueAnimator.areAnimatorsEnabled()) return;
         rippleView.animate().cancel();
         rippleView.setVisibility(VISIBLE);
         rippleView.setTranslationX(x - rippleHalfPx);
@@ -317,7 +328,8 @@ final class SitePointer extends FrameLayout {
                 .scaleX(1.3f)
                 .scaleY(1.3f)
                 .alpha(0f)
-                .setDuration(220)
+                .setDuration(200)
+                .setInterpolator(TvUi.EASE)
                 .withEndAction(() -> rippleView.setVisibility(INVISIBLE))
                 .start();
     }
@@ -386,19 +398,19 @@ final class SitePointer extends FrameLayout {
         glow.setStyle(Paint.Style.STROKE);
         glow.setStrokeWidth(6f * s);
         glow.setStrokeJoin(Paint.Join.ROUND);
-        glow.setColor(0x6681f5c7);
+        glow.setColor(0x66000000);
         c.drawPath(p, glow);
 
         Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(3f * s);
         stroke.setStrokeJoin(Paint.Join.ROUND);
-        stroke.setColor(0xff091411);
+        stroke.setColor(0xff101010);
         c.drawPath(p, stroke);
 
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(0xff81f5c7);
+        fill.setColor(0xffffffff);
         c.drawPath(p, fill);
         return bmp;
     }
@@ -409,13 +421,13 @@ final class SitePointer extends FrameLayout {
         float r = size / 2f - 4f;
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(0x3381f5c7);
+        fill.setColor(0x33e50914);
         c.drawCircle(size / 2f, size / 2f, r, fill);
 
         Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
         ring.setStyle(Paint.Style.STROKE);
         ring.setStrokeWidth(3.5f);
-        ring.setColor(0xff81f5c7);
+        ring.setColor(0xffffffff);
         c.drawCircle(size / 2f, size / 2f, r, ring);
         return bmp;
     }

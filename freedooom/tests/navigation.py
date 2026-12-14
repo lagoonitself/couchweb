@@ -10,8 +10,8 @@ assert all((assets / m['poster']).is_file() for m in movies)
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=shutil.which('chromium'), args=['--no-sandbox'])
-    for w in [1280, 1920, 3840]:
-        page = browser.new_page(viewport=dict(width=w, height=w * 9 // 16))
+    for w, scale in [(960, 2), (1280, 1), (1920, 1), (3840, 1)]:
+        page = browser.new_page(viewport=dict(width=w, height=w * 9 // 16), device_scale_factor=scale)
         errors = []
         history = {}
         probes = []
@@ -20,7 +20,7 @@ with sync_playwright() as pw:
         def route(r):
             url = r.request.url
             path = url.split('invalid/')[-1]
-            if path in ('', 'catalog.json', 'direct.json', 'backends.json', 'manrope.woff2') or path.startswith('art/'):
+            if path in ('', 'catalog.json', 'direct.json', 'backends.json', 'manrope.woff2') or path.startswith(('art/', 'fonts/')):
                 r.fulfill(path=assets / (path or 'index.html'))
             elif path == 'progress':
                 r.fulfill(json=history)
@@ -44,7 +44,12 @@ with sync_playwright() as pw:
 
         page.route('**/*', route)
         page.goto('https://movies.freedooom.invalid/')
-        intercept = """() => {window.visits=[]; openSite=(...args)=>visits.push(args)}"""
+        intercept = """() => {
+            window.visits=[]
+            window.audioChanges=[]
+            openSite=(...args)=>visits.push(args)
+            notifyAudio=lang=>audioChanges.push(lang)
+        }"""
         page.evaluate(intercept)
         page.wait_for_selector('.play')
 
@@ -60,9 +65,63 @@ with sync_playwright() as pw:
         assert page.locator('h2', has_text='Watch free now').count() == 1
         assert page.locator('h2', has_text='Shows').count() == 1
         assert page.locator('h2', has_text='Anime').count() == 1
+        loaded_fonts = page.evaluate("() => document.fonts.ready.then(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family))")
+        assert any('Plus Jakarta Sans' in f for f in loaded_fonts), loaded_fonts
+        assert any('Inter' in f for f in loaded_fonts), loaded_fonts
+
+        # The header is reachable in both directions, including the profile menu.
+        keys('ArrowUp', 'ArrowLeft', 'ArrowLeft')
+        assert page.locator('header .profile:focus').count() == 1
+        keys('Enter')
+        assert page.get_by_role('dialog', name='My Freedooom').is_visible()
+        keys('Escape', 'ArrowRight', 'ArrowRight', 'ArrowDown', 'ArrowRight', 'Enter')
+        assert page.locator('aside h1').inner_text() == 'RRR'
+        heights = page.evaluate("""() => ({
+            nav: document.querySelector('header button.current').getBoundingClientRect().height,
+            play: document.querySelector('aside > .row .play').getBoundingClientRect().height,
+            save: document.querySelector('aside > .row .save').getBoundingClientRect().height,
+            audio: document.querySelector('aside .tools .lang').getBoundingClientRect().height,
+        })""")
+        assert heights['play'] >= heights['save'] > heights['audio'], heights
+        assert heights['play'] > heights['nav'], heights
+        keys('ArrowDown', 'Enter')
+        choices = page.get_by_role('dialog', name='Preferred audio')
+        assert choices.is_visible()
+        assert choices.get_by_role('radio').count() == 11
+        assert focus() == 'Original (Telugu)'
+        keys('ArrowDown', 'ArrowDown', 'ArrowDown')
+        assert focus() == 'Hindi'
+        assert choices.locator('[aria-checked=true]').inner_text() == 'Original (Telugu)'
+        assert page.evaluate("prefLang === 'Original' && localStorage.prefLang === 'Original'")
+        keys('Escape')
+        assert page.locator('aside .lang:focus').count() == 1
+        assert page.evaluate("prefLang === 'Original' && audioChanges.length === 0")
+        keys('Enter', 'End')
+        assert focus() == 'French' and choices.locator('footer div').inner_text() == '11 of 11'
+        keys('Enter')
+        assert not choices.is_visible()
+        assert page.evaluate("prefLang === 'French' && localStorage.prefLang === 'French'")
+        keys('Enter')
+        assert focus() == 'French'
+        keys('Home', 'Enter', 'Escape')
+        assert page.evaluate("prefLang === 'Original'")
+        assert page.evaluate("audioChanges") == ['French', 'Original']
+        assert page.locator('.hero .info:focus').count() == 1
+
+        # The focused cover gets a full-width preview and survives a visit to detail.
+        keys('ArrowDown', 'ArrowRight')
+        assert page.locator('.strip .spot:focus').count() == 1
+        selected = page.locator('.spot').get_attribute('aria-label')
+        keys('Enter', 'Escape')
+        assert page.locator('.spot:focus').get_attribute('aria-label') == selected
+        keys('ArrowDown', 'ArrowUp')
+        assert page.locator('.spot:focus').get_attribute('aria-label') == selected
+        keys('Escape')
+        assert page.locator('.hero .play:focus').count() == 1
 
         # Open a movie from Indian cinema rail, save to My list, and check Play-first detail (no website grid shown!)
         page.get_by_role('button', name='Vikram 2022').first.click()
+        assert page.locator('aside').is_visible()
         assert page.locator('aside h1').inner_text() == 'Vikram'
         assert page.locator('aside .sources').is_hidden()
         assert page.locator('aside .change').inner_text() == 'More options'
@@ -96,6 +155,8 @@ with sync_playwright() as pw:
         page.wait_for_selector('text=Search offline')
         # Must show BOTH One Piece (1999 anime) AND One Piece (Live Action, 2023) without colliding!
         assert page.locator('.poster').count() == 2
+        keys('ArrowDown')
+        assert page.locator('.grid .poster:first-child:focus').count() == 1
 
         if w == 1920:
             # 5. Series Detail Screen: Season tabs, separate Specials tab, skipping recaps/specials/future in Next Episode
@@ -120,6 +181,12 @@ with sync_playwright() as pw:
             page.locator('.season-tabs button', has_text='Specials').wait_for(timeout=3000)
             assert page.locator('.season-tabs button', has_text='Season 1').count() == 1
             assert page.locator('.season-tabs button', has_text='Specials').count() == 1
+            keys('ArrowDown', 'ArrowDown')
+            assert focus() == 'Season 1', focus()
+            keys('ArrowDown')
+            assert 'I am Luffy!' in focus()
+            keys('ArrowUp')
+            assert focus() == 'Season 1'
             # Playing S1 E1 must compute Next Episode = S1 E3 (skipping S1 E2 Recap and S0 Specials and S2 Future!)
             page.locator('aside .play').click()
             last_visit = page.evaluate('visits[visits.length - 1]')
@@ -247,6 +314,12 @@ with sync_playwright() as pw:
             page.locator('section .poster').first.click()
             page.locator('.similar-host h2', has_text='More like this').wait_for(timeout=3000)
             assert page.locator('.similar-host .poster').count() == 1
+            original_title = page.locator('aside h1').inner_text()
+            page.locator('.similar-host .poster').first.click()
+            assert page.locator('aside h1').inner_text() == movies[6]['name']
+            page.evaluate('goBack()')
+            assert page.locator('aside h1').inner_text() == original_title
+            page.locator('.similar-host .poster:focus').wait_for(timeout=3000)
             page.locator('aside button', has_text='Not for me').click()
             page.wait_for_timeout(400)
             assert any('action=dismiss' in u for u in rec_events), rec_events

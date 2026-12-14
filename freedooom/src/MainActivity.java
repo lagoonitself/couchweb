@@ -241,16 +241,24 @@ public class MainActivity extends Activity {
         Log.i(TAG, "Predictive 4K prefetch started for " + prefetchId.displayTitle() + " (" + reqLang + ")");
     }
 
+    private boolean libraryPaused;
+
     private void pauseLibraryWebView() {
         if (library != null) {
             library.setVisibility(View.GONE);
-            library.onPause();
+            if (!libraryPaused) {
+                libraryPaused = true;
+                library.onPause();
+            }
         }
     }
 
     private void resumeLibraryWebView() {
         if (library != null) {
-            library.onResume();
+            if (libraryPaused) {
+                libraryPaused = false;
+                library.onResume();
+            }
             library.setVisibility(View.VISIBLE);
             library.requestFocus();
         }
@@ -393,7 +401,7 @@ public class MainActivity extends Activity {
             currentBackground = movie.optString("background");
             currentYear = movie.optString("releaseInfo");
             currentNextLabel = "";
-            library.setVisibility(View.GONE);
+            pauseLibraryWebView();
             long now = SystemClock.uptimeMillis();
             controls = new PlayerControls(this, movie.optString("name"), command -> nativePlayer.control(command));
             String streamUrl = movie.optString("stream");
@@ -490,7 +498,7 @@ public class MainActivity extends Activity {
     private void startDirectBackendResolve(MediaIdentity identity) {
         stopPlayer();
         fromDirectory = false;
-        pauseLibraryWebView();
+        library.setVisibility(View.GONE);
         showResolverOverlay(identity.displayTitle());
 
         long attemptId = backendResolver.start(identity, new BackendResolver.Listener() {
@@ -556,7 +564,7 @@ public class MainActivity extends Activity {
 
     private void showAudioMismatchDialog(BackendResolver.Outcome outcome, StreamSniffer.StreamInfo top) {
         dismissDialog();
-        library.setVisibility(View.VISIBLE);
+        resumeLibraryWebView();
         String wanted = outcome.identity.wantsSpecificLanguage()
             ? outcome.identity.requestedLanguage
             : (!outcome.identity.originalLanguage.isEmpty() ? outcome.identity.originalLanguage : "Requested");
@@ -577,19 +585,18 @@ public class MainActivity extends Activity {
             .setItems(options.toArray(new String[0]), (d, which) -> {
                 String picked = options.get(which);
                 if (picked.startsWith("Play ")) {
-                    library.setVisibility(View.GONE);
                     currentAudioEvidence = outcome.topEvidence;
                     currentAudioNotice = wanted + " audio unavailable · Playing " + avail;
                     startNativeFromSniffed(top);
                 } else if (picked.startsWith("Try deeper")) {
                     startOptInWebSearch(null);
                 } else {
-                    library.requestFocus();
+                    resumeLibraryWebView();
                     library.evaluateJavascript("restoreSource(false)", null);
                 }
             })
             .setOnCancelListener(d -> {
-                library.requestFocus();
+                resumeLibraryWebView();
                 library.evaluateJavascript("restoreSource(false)", null);
             })
             .show();
@@ -598,7 +605,7 @@ public class MainActivity extends Activity {
     private void returnToLibraryWithAlternatives(String reason, List<String> availableLangs, boolean isMidPlaybackFailure) {
         dismissDialog();
         stopPlayer();
-        library.setVisibility(View.VISIBLE);
+        resumeLibraryWebView();
         List<String> options = new ArrayList<>();
         options.add("Retry direct backends");
         if (currentIdentity != null && !currentIdentity.isSeries() && !currentTmdbId.isEmpty()) {
@@ -618,15 +625,15 @@ public class MainActivity extends Activity {
                 } else if (choice.startsWith("Try deeper")) {
                     startOptInWebSearch(null);
                 } else if (choice.startsWith("Open manual")) {
-                    library.requestFocus();
+                    resumeLibraryWebView();
                     library.evaluateJavascript("restoreSource(true)", null);
                 } else {
-                    library.requestFocus();
+                    resumeLibraryWebView();
                     library.evaluateJavascript("restoreSource(false)", null);
                 }
             })
             .setOnCancelListener(d -> {
-                library.requestFocus();
+                resumeLibraryWebView();
                 library.evaluateJavascript("restoreSource(false)", null);
             })
             .show();
@@ -641,8 +648,7 @@ public class MainActivity extends Activity {
 
     private void startOptInWebSearch(String firstSite) {
         if (currentTmdbId.isEmpty()) {
-            library.setVisibility(View.VISIBLE);
-            library.requestFocus();
+            resumeLibraryWebView();
             library.evaluateJavascript("restoreSource(true)", null);
             return;
         }
@@ -870,6 +876,7 @@ public class MainActivity extends Activity {
                 .put("hls", info.hls)
                 .put("dash", info.dash);
             sniffedNativeActive = true;
+            pauseLibraryWebView();
             stopHoverKeepAlive();
             closeFull();
             if (pointer != null) pointer.hidePointer();
@@ -1248,7 +1255,7 @@ public class MainActivity extends Activity {
         fromDirectory = directory;
         preferWebPlayer = forceWebPlayer;
         currentSiteUrl = url;
-        library.setVisibility(View.GONE);
+        pauseLibraryWebView();
         WebView p = player = browser();
         currentWebUserAgent = p.getSettings().getUserAgentString();
         p.setKeepScreenOn(true);
@@ -1507,15 +1514,13 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (resolverOverlay != null || (backendResolver != null && backendResolver.isActive())) {
             stopPlayer();
-            library.setVisibility(View.VISIBLE);
-            library.requestFocus();
+            resumeLibraryWebView();
             library.evaluateJavascript("restoreSource(false)", null);
             return;
         }
         if (autoPicker != null && autoPicker.isActive()) {
             stopPlayer();
-            library.setVisibility(View.VISIBLE);
-            library.requestFocus();
+            resumeLibraryWebView();
             library.evaluateJavascript("restoreSource(false)", null);
             return;
         }
@@ -1558,13 +1563,13 @@ public class MainActivity extends Activity {
             activeAttemptId++;
             if (backendResolver != null) backendResolver.cancelActive();
             hideResolverOverlay();
-            library.setVisibility(View.VISIBLE);
+            resumeLibraryWebView();
         }
         if (autoPicker != null) {
             AutoStreamPicker ap = autoPicker;
             autoPicker = null;
             ap.cancel();
-            library.setVisibility(View.VISIBLE);
+            resumeLibraryWebView();
         }
         stopHoverKeepAlive();
         if (player != null) player.removeCallbacks(mediaPoll);
@@ -1579,6 +1584,8 @@ public class MainActivity extends Activity {
         if (player != null) {
             player.onResume();
             if (nativePlayer == null && !preferWebPlayer) player.postDelayed(mediaPoll, 1100L);
+        } else if (nativePlayer == null && resolverOverlay == null && autoPicker == null) {
+            resumeLibraryWebView();
         }
     }
 

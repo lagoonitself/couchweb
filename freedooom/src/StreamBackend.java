@@ -438,9 +438,15 @@ final class StreamBackend {
 
     /** Direct Stremio HTTP stream add-on client with parallel byte-range verification (rejects dead 400/403/404 mirrors). */
     static final class StremioProvider implements Provider {
-        private static final int MAX_VERIFY_CANDIDATES = 7;
+        private static final int MAX_VERIFY_CANDIDATES = 10;
         private static final Pattern MOVIE_JUNK_RE = Pattern.compile(
             "(?i)(?:\\bs\\d{1,2}e\\d{1,2}\\b|\\b[1-9]\\s*minutes?\\b|\\btrailer\\b|\\bteaser\\b|\\bsample\\b)");
+        private static final Pattern SINGLE_EP_SE_RE = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])s0*(\\d{1,2})[ ._-]?e0*(\\d{1,3})(?![ ._-]?[-–][ ._-]?e?\\d)(?:$|[^a-z0-9])");
+        private static final Pattern SINGLE_EP_X_RE = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])(\\d{1,2})x0*(\\d{1,3})(?![ ._-]?[-–][ ._-]?\\d)(?:$|[^a-z0-9])");
+        private static final Pattern PACK_EP_RANGE_RE = Pattern.compile(
+            "(?i)(?:^|[^a-z0-9])s0*\\d{1,2}[ ._-]?e0*\\d{1,3}[ ._-]?[-–][ ._-]?e?\\d{1,3}(?:$|[^a-z0-9])");
         private final Spec spec;
 
         StremioProvider(Spec spec) {
@@ -451,6 +457,113 @@ final class StreamBackend {
 
         static boolean isMovieJunkCandidate(RawStremioCandidate c) {
             return c != null && c.releaseLabel != null && MOVIE_JUNK_RE.matcher(c.releaseLabel).find();
+        }
+
+        /** Returns +1 if text explicitly matches S<season>E<episode>, -1 if it names a different episode, 0 if untagged/pack. */
+        static int episodeMatchStatus(String text, int wantSeason, int wantEpisode) {
+            if (text == null || text.isEmpty() || wantEpisode <= 0) return 0;
+            if (PACK_EP_RANGE_RE.matcher(text).find()) return 0;
+            Matcher m = SINGLE_EP_SE_RE.matcher(text);
+            if (!m.find()) {
+                m = SINGLE_EP_X_RE.matcher(text);
+                if (!m.find()) return 0;
+            }
+            try {
+                int s = Integer.parseInt(m.group(1));
+                int e = Integer.parseInt(m.group(2));
+                return (s == wantSeason && e == wantEpisode) ? 1 : -1;
+            } catch (NumberFormatException ignored) {
+                return 0;
+            }
+        }
+
+        private static List<RawStremioCandidate> disambiguateBulkSeriesCandidates(
+                List<RawStremioCandidate> candidates, MediaIdentity id, ExecutorService verifyPool) {
+            if (!id.isSeries() || !id.hasEpisode() || verifyPool == null) return candidates;
+            List<RawStremioCandidate> untaggedDirect = new ArrayList<>();
+            for (RawStremioCandidate c : candidates) {
+                if (!StreamSniffer.isHls(c.url) && !StreamSniffer.isDash(c.url)
+                        && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == 0) {
+                    untaggedDirect.add(c);
+                }
+            }
+            if (untaggedDirect.size() < 6) return candidates;
+            int cap = Math.min(untaggedDirect.size(), 24);
+            // Submit from the end first: multi-quality dumps usually list 480p -> 720p -> 1080p -> 2160p
+            List<RawStremioCandidate> probeList = new ArrayList<>(cap);
+            for (int i = untaggedDirect.size() - 1; i >= untaggedDirect.size() - cap; i--) {
+                probeList.add(untaggedDirect.get(i));
+            }
+            Map<String, RawStremioCandidate> enrichedByUrl = new LinkedHashMap<>();
+            Set<String> dropUrls = new LinkedHashSet<>();
+            ExecutorCompletionService<Object[]> ecs = new ExecutorCompletionService<>(verifyPool);
+            List<Future<Object[]>> futures = new ArrayList<>(probeList.size());
+            for (RawStremioCandidate c : probeList) {
+                futures.add(ecs.submit(() -> new Object[]{c, StreamSniffer.probeHead(c.url, c.headers, 2000)}));
+            }
+            long deadline = System.currentTimeMillis() + 2600L;
+            long earlyCut = 0L;
+            int matchedCount = 0;
+            int done = 0;
+            try {
+                while (done < futures.size()) {
+                    long target = earlyCut > 0L ? Math.min(deadline, earlyCut) : deadline;
+                    long waitMs = target - System.currentTimeMillis();
+                    if (waitMs <= 0L) break;
+                    Future<Object[]> f = ecs.poll(waitMs, TimeUnit.MILLISECONDS);
+                    if (f == null) break;
+                    done++;
+                    try {
+                        Object[] pair = f.get();
+                        RawStremioCandidate orig = (RawStremioCandidate) pair[0];
+                        StreamSniffer.HeadInfo hi = (StreamSniffer.HeadInfo) pair[1];
+                        if (hi == null) continue;
+                        String ctl = hi.contentType.toLowerCase(Locale.ROOT);
+                        if (hi.status >= 400 || ctl.contains("zip") || ctl.contains("rar") || ctl.contains("html")) {
+                            dropUrls.add(orig.url);
+                            continue;
+                        }
+                        int match = episodeMatchStatus(hi.fileName, id.season, id.episode);
+                        if (match == -1) {
+                            dropUrls.add(orig.url);
+                        } else if (match == 1) {
+                            matchedCount++;
+                            int realH = Math.max(orig.heightHint, StreamSniffer.inferHeightFromText(hi.fileName));
+                            long realSz = Math.max(orig.fileSizeBytes, hi.contentLength);
+                            String realLabel = !hi.fileName.isEmpty() ? hi.fileName : orig.releaseLabel;
+                            enrichedByUrl.put(orig.url, new RawStremioCandidate(
+                                orig.url, orig.headers, orig.displaySource, realLabel, realH,
+                                orig.audioLanguages, realSz, orig.subtitles));
+                            if (realH >= 1080 && earlyCut == 0L) {
+                                earlyCut = System.currentTimeMillis() + 450L;
+                            }
+                        }
+                    } catch (Exception ignored) {}
+                }
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            } finally {
+                for (Future<Object[]> f : futures) {
+                    if (!f.isDone()) f.cancel(true);
+                }
+            }
+            if (matchedCount == 0 && dropUrls.isEmpty()) return candidates;
+            Set<String> untaggedSet = new LinkedHashSet<>();
+            for (RawStremioCandidate c : untaggedDirect) untaggedSet.add(c.url);
+            List<RawStremioCandidate> out = new ArrayList<>();
+            for (RawStremioCandidate c : candidates) {
+                if (dropUrls.contains(c.url)) continue;
+                RawStremioCandidate enriched = enrichedByUrl.get(c.url);
+                if (enriched != null) {
+                    out.add(enriched);
+                } else if (matchedCount > 0 && untaggedSet.contains(c.url)) {
+                    // Once we have confirmed exact-episode files from this bulk dump, skip unprobed stragglers
+                    continue;
+                } else {
+                    out.add(c);
+                }
+            }
+            return out;
         }
 
         @Override public FetchResult resolve(MediaIdentity id, ProviderHealth health, ExecutorService verifyPool) {
@@ -475,21 +588,36 @@ final class StreamBackend {
                 List<RawStremioCandidate> filtered = new ArrayList<>();
                 for (RawStremioCandidate c : raw) {
                     if (!id.isSeries() && isMovieJunkCandidate(c)) continue;
+                    if (id.isSeries() && id.hasEpisode() && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == -1) {
+                        continue;
+                    }
                     if (health != null && (health.isUrlDead(c.url) || health.isMislabeledAudio(id.canonicalTitleId(), c.url))) {
                         continue;
                     }
                     filtered.add(c);
                 }
+                filtered = disambiguateBulkSeriesCandidates(filtered, id, verifyPool);
                 filtered.sort((a, b) -> Integer.compare(preScore(b, id), preScore(a, id)));
 
-                // Always reserve up to 3 parallel verify slots for 4K/2160p releases whose exact dims & audio live inside MKV/MP4 headers
+                // Always reserve up to 5 parallel verify slots for 4K/2160p releases whose exact dims & audio live inside MKV/MP4 headers
                 List<RawStremioCandidate> toVerify = new ArrayList<>();
                 int fourKReserved = 0;
                 for (RawStremioCandidate c : filtered) {
-                    if (fourKReserved >= 3) break;
+                    if (fourKReserved >= 5) break;
                     if (c.heightHint >= 2160) {
                         toVerify.add(c);
                         fourKReserved++;
+                    }
+                }
+                if (id.isSeries() && id.hasEpisode()) {
+                    int hdEpReserved = 0;
+                    for (RawStremioCandidate c : filtered) {
+                        if (hdEpReserved >= 2) break;
+                        if (c.heightHint >= 1080 && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == 1
+                                && !toVerify.contains(c)) {
+                            toVerify.add(c);
+                            hdEpReserved++;
+                        }
                     }
                 }
                 for (RawStremioCandidate c : filtered) {
@@ -503,7 +631,7 @@ final class StreamBackend {
                     ExecutorCompletionService<VerifiedCandidate> ecs = new ExecutorCompletionService<>(verifyPool);
                     List<Future<VerifiedCandidate>> futures = new ArrayList<>(toVerify.size());
                     for (RawStremioCandidate c : toVerify) {
-                        futures.add(ecs.submit(() -> new VerifiedCandidate(verifyCandidate(c, spec, health), c.subtitles)));
+                        futures.add(ecs.submit(() -> new VerifiedCandidate(verifyCandidate(c, id, spec, health), c.subtitles)));
                     }
                     long deadline = System.currentTimeMillis() + 3800L;
                     long earlyCutDeadline = 0L;
@@ -522,10 +650,10 @@ final class StreamBackend {
                                 if (vc != null && vc.info != null) {
                                     verified.add(vc.info);
                                     subs.addAll(vc.subtitles);
-                                    if (vc.info.isVerified4K()
+                                    if (vc.info.isVerified4K() && vc.info.seekable
                                             && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage) == StreamSniffer.AudioEvidence.CONFIRMED
                                             && earlyCutDeadline == 0L) {
-                                        // Container-verified 4K with confirmed audio arrived: brief 150ms sibling grace then return!
+                                        // Container-verified seekable 4K with confirmed audio arrived: brief 150ms sibling grace then return!
                                         earlyCutDeadline = System.currentTimeMillis() + 150L;
                                     }
                                 }
@@ -541,7 +669,7 @@ final class StreamBackend {
                 } else {
                     for (RawStremioCandidate c : toVerify) {
                         if (Thread.currentThread().isInterrupted()) break;
-                        StreamSniffer.StreamInfo info = verifyCandidate(c, spec, health);
+                        StreamSniffer.StreamInfo info = verifyCandidate(c, id, spec, health);
                         if (info != null) {
                             verified.add(info);
                             subs.addAll(c.subtitles);
@@ -566,9 +694,11 @@ final class StreamBackend {
                 "", c.releaseLabel, c.fileSizeBytes);
             int s = synthetic.score(id.requestedLanguage, id.originalLanguage);
             String host = safeHost(c.url).toLowerCase(Locale.ROOT);
-            if (host.contains("googleusercontent.com") || host.contains("r2.cloudflarestorage.com")
-                    || host.contains("hubcdn") || host.equals("pixeldrain.com")) s += 15;
-            else if (host.equals("pixeldrain.dev")) s -= 15;
+            if (host.contains("r2.cloudflarestorage.com")) s += 350;
+            else if (host.equals("pixeldrain.com") || host.equals("pixeldrain.dev")) s += 260;
+            else if (host.contains("workers.dev") || host.contains("archive.org") || host.contains("hubcdn")) s += 200;
+            else if (host.contains("hubcloud.mov")) s -= 400;
+            else if (host.contains("googleusercontent.com")) s -= 1500;
             return s;
         }
 
@@ -589,21 +719,32 @@ final class StreamBackend {
             boolean containerHasDims = probed.maxWidth > 0 || probed.maxHeight > 0;
             int hintHeight = containerHasDims ? 0 : c.heightHint;
             List<String> hintLangs = containerHasAudio ? Collections.emptyList() : c.audioLanguages;
+            String bestLabel = (probed.releaseLabel != null && !probed.releaseLabel.isEmpty())
+                ? probed.releaseLabel : c.releaseLabel;
+            long bestSize = Math.max(probed.fileSizeBytes, c.fileSizeBytes);
             StreamSniffer.StreamInfo merged = probed;
             if (hintHeight > 0 || !hintLangs.isEmpty()) {
                 StreamSniffer.StreamInfo meta = new StreamSniffer.StreamInfo(
                     probed.url, c.headers, 0, hintHeight, 0L, probed.masterPlaylist,
                     hintLangs, Collections.emptyList(), spec.name, "",
-                    probed.hls, probed.dash, spec.id, c.releaseLabel, c.fileSizeBytes);
+                    probed.hls, probed.dash, spec.id, bestLabel, bestSize, false, probed.seekable);
                 merged = probed.merge(meta);
             }
-            return merged.withProvider(spec.id, spec.name, c.releaseLabel, c.fileSizeBytes);
+            return merged.withProvider(spec.id, spec.name, bestLabel, bestSize);
         }
 
         private static StreamSniffer.StreamInfo verifyCandidate(RawStremioCandidate c, Spec spec, ProviderHealth health) {
+            return verifyCandidate(c, null, spec, health);
+        }
+
+        private static StreamSniffer.StreamInfo verifyCandidate(RawStremioCandidate c, MediaIdentity id, Spec spec, ProviderHealth health) {
             StreamSniffer.StreamInfo probed = StreamSniffer.inspect(c.url, c.headers, StreamSniffer.isHls(c.url), 3500);
             if (probed == null) {
                 if (health != null) health.markUrlDead(c.url);
+                return null;
+            }
+            if (id != null && id.isSeries() && id.hasEpisode()
+                    && episodeMatchStatus(probed.releaseLabel, id.season, id.episode) == -1) {
                 return null;
             }
             return mergeVerifiedWithHints(probed, c, spec);

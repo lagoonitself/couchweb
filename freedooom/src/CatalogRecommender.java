@@ -67,8 +67,13 @@ final class CatalogRecommender {
     private final Object poolLock = new Object();
     private volatile List<RecommendationEngine.MediaItem> livePool = Collections.emptyList();
     private volatile long livePoolFetchedAtMs;
+    private volatile int livePoolVersion;
     private volatile String livePoolLangKey = "";
     private volatile RecommendationEngine.HomeFeed lastFeed;
+    private volatile String cachedFeedKey = "";
+    private volatile RecommendationEngine.HomeFeed cachedFeed;
+    private volatile String cachedFeedJson = "";
+    private final Future<?> diskLoadFuture;
 
     CatalogRecommender(File cacheDir, String catalogJson, List<RecommendationEngine.MediaItem> extraStarters) {
         this.cacheDir = cacheDir;
@@ -91,7 +96,15 @@ final class CatalogRecommender {
             }
         }
         this.localCatalog = Collections.unmodifiableList(base);
-        loadDiskCache();
+        // Load disk cache asynchronously so Activity.onCreate() never blocks on JSON file parsing
+        this.diskLoadFuture = cacheDir != null ? FETCH_POOL.submit(this::loadDiskCache) : null;
+    }
+
+    private void awaitDiskCache() {
+        Future<?> f = this.diskLoadFuture;
+        if (f != null && !f.isDone()) {
+            try { f.get(800, TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+        }
     }
 
     static List<RecommendationEngine.MediaItem> defaultStarterSeriesAndAnime() {
@@ -185,9 +198,63 @@ final class CatalogRecommender {
      * - allowNetwork=true: refreshes live multi-source candidate pool if stale (>6h) or if target languages changed,
      *   and enriches watched/saved IMDb IDs via Cinemeta so cast/director/genre taste learning works on searched titles.
      */
+    static final class FeedPayload {
+        final RecommendationEngine.HomeFeed feed;
+        final String json;
+        final boolean cacheHit;
+
+        FeedPayload(RecommendationEngine.HomeFeed feed, String json, boolean cacheHit) {
+            this.feed = feed;
+            this.json = json;
+            this.cacheHit = cacheHit;
+        }
+    }
+
+    private String stateFingerprint(String progressJson, String savedJson, String eventsJson, String preferredLanguage) {
+        String p = progressJson != null ? progressJson : "";
+        String s = savedJson != null ? savedJson : "";
+        String e = eventsJson != null ? eventsJson : "";
+        String l = preferredLanguage != null ? preferredLanguage : "";
+        return livePoolVersion + ":" + enrichedMetaCache.size() + ":" + l
+            + ":" + p.length() + ":" + p.hashCode()
+            + ":" + s.length() + ":" + s.hashCode()
+            + ":" + e.length() + ":" + e.hashCode();
+    }
+
+    /** Returns memoized feed + serialized JSON in <1ms when neither signals nor live pool changed. */
+    FeedPayload recommendWithJson(String progressJson, String savedJson, String eventsJson,
+                                  String preferredLanguage, boolean allowNetwork) {
+        awaitDiskCache();
+        long nowMs = System.currentTimeMillis();
+        if (!allowNetwork) {
+            String key = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
+            if (key.equals(cachedFeedKey) && cachedFeed != null && !cachedFeedJson.isEmpty()) {
+                return new FeedPayload(cachedFeed, cachedFeedJson, true);
+            }
+        }
+        RecommendationEngine.HomeFeed feed = recommendInternal(
+            progressJson, savedJson, eventsJson, preferredLanguage, allowNetwork, nowMs);
+        String key = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
+        if (key.equals(cachedFeedKey) && cachedFeed != null && !cachedFeedJson.isEmpty()) {
+            return new FeedPayload(cachedFeed, cachedFeedJson, true);
+        }
+        String json = MiniJson.stringify(feed.toJsonMap());
+        cachedFeed = feed;
+        cachedFeedJson = json;
+        cachedFeedKey = key;
+        return new FeedPayload(feed, json, false);
+    }
+
     RecommendationEngine.HomeFeed recommend(String progressJson, String savedJson, String eventsJson,
                                             String preferredLanguage, boolean allowNetwork) {
-        long nowMs = System.currentTimeMillis();
+        awaitDiskCache();
+        return recommendInternal(progressJson, savedJson, eventsJson, preferredLanguage,
+            allowNetwork, System.currentTimeMillis());
+    }
+
+    private RecommendationEngine.HomeFeed recommendInternal(
+            String progressJson, String savedJson, String eventsJson,
+            String preferredLanguage, boolean allowNetwork, long nowMs) {
         List<RecommendationEngine.UserSignal> signals = RecommendationEngine.parseSignalsFromState(
             progressJson, savedJson, eventsJson, nowMs);
 
@@ -205,6 +272,12 @@ final class CatalogRecommender {
             }
         }
 
+        String key = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
+        if (key.equals(cachedFeedKey) && cachedFeed != null) {
+            lastFeed = cachedFeed;
+            return cachedFeed;
+        }
+
         List<RecommendationEngine.MediaItem> combined = buildCombinedPool(signals);
         RecommendationEngine.HomeFeed feed = RecommendationEngine.buildHomeFeed(
             combined, signals, preferredLanguage, ALL_LANGUAGES, nowMs);
@@ -216,6 +289,7 @@ final class CatalogRecommender {
     List<Map<String, Object>> similar(String type, String imdbId, String tmdbId, String title,
                                       String progressJson, String savedJson, String eventsJson,
                                       String preferredLanguage, int limit) {
+        awaitDiskCache();
         long nowMs = System.currentTimeMillis();
         String cleanImdb = MediaIdentity.cleanImdb(imdbId);
         String cleanTmdb = MediaIdentity.cleanTmdb(tmdbId);
@@ -371,8 +445,9 @@ final class CatalogRecommender {
             synchronized (poolLock) {
                 this.livePool = next;
                 this.livePoolFetchedAtMs = nowMs;
+                this.livePoolVersion++;
             }
-            saveDiskCache(next, nowMs);
+            FETCH_POOL.execute(() -> saveDiskCache(next, nowMs));
         }
     }
 
@@ -583,8 +658,11 @@ final class CatalogRecommender {
                 if (m != null) loaded.add(m);
             }
             if (!loaded.isEmpty()) {
-                this.livePool = loaded;
-                this.livePoolFetchedAtMs = ts;
+                synchronized (poolLock) {
+                    this.livePool = loaded;
+                    this.livePoolFetchedAtMs = ts;
+                    this.livePoolVersion++;
+                }
             }
         } catch (Exception ignored) {}
     }

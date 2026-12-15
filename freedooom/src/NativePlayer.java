@@ -320,8 +320,9 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             .setEnableDecoderFallback(true)
             .forceEnableMediaCodecAsynchronousQueueing();
         String streamUrl = movie.optString("stream");
+        boolean streamSeekable = movie.optBoolean("seekable", true);
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory();
-        if (streamUrl.contains("video-downloads.googleusercontent.com")) {
+        if (!streamSeekable || streamUrl.contains("video-downloads.googleusercontent.com")) {
             extractors.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
         }
         DataSource.Factory accelerated = new ParallelRangeDataSource.Factory(
@@ -465,6 +466,10 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
 
     boolean hasRenderedFirstFrame() {
         return rendered;
+    }
+
+    boolean isSeekable() {
+        return engine.isCurrentMediaItemSeekable();
     }
 
     int lastErrorCode() {

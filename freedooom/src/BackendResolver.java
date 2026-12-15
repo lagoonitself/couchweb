@@ -147,7 +147,8 @@ final class BackendResolver {
 
     private static String cacheKey(MediaIdentity id) {
         if (id == null) return "";
-        return id.rememberedKey() + "|" + id.requestedLanguage + "|" + id.originalLanguage;
+        return id.progressKey() + "|" + id.requestedLanguage.toLowerCase(java.util.Locale.ROOT)
+            + "|" + id.originalLanguage.toLowerCase(java.util.Locale.ROOT);
     }
 
     /** Silently pre-resolves & verifies 4K streams in the background (detail screen / upcoming episode). */
@@ -491,16 +492,16 @@ final class BackendResolver {
                 boolean goodQuality = top.effectiveHeight() >= 720 || top.effectiveHeight() == 0;
                 boolean waitingFor4K = !running4KProviders.isEmpty() || (!widened.get() && has4KInStage2());
                 if (audioOk && goodQuality) {
-                    if (top.isVerified4K()) {
-                        // True container/manifest-verified 4K + confirmed audio! Settle immediately (brief grace if sole stream)
+                    if (top.isVerified4K() && top.seekable) {
+                        // True container/manifest-verified SEEKABLE 4K + confirmed audio! Settle immediately (brief grace if sole stream)
                         long backupWait = (ranked.streams.size() < 2 && remaining > 0)
                             ? Math.min(Math.max(fastSettleMs, 450L), upgradeWaitMs)
                             : fastSettleMs;
                         scheduleSettle(backupWait);
-                    } else if (top.is4K() && !waitingFor4K) {
+                    } else if (top.is4K() && top.seekable && !waitingFor4K) {
                         scheduleSettle(fastSettleMs);
                     } else if (waitingFor4K) {
-                        // Strict 4K-first rule: NEVER settle on 1080p while any 4K-capable backend is still resolving!
+                        // Strict seekable-4K-first rule: keep waiting while any 4K-capable backend is still resolving!
                         long elapsed = System.currentTimeMillis() - startedAtMs;
                         long remainingBudget = Math.max(fastSettleMs, Math.min(upgradeWaitMs, MAX_UPGRADE_WALL_MS - elapsed));
                         scheduleSettle(remainingBudget);
@@ -530,7 +531,7 @@ final class BackendResolver {
             if (ranked.streams.isEmpty()) return false;
             StreamSniffer.StreamInfo top = ranked.streams.get(0);
             if (ranked.topEvidence == StreamSniffer.AudioEvidence.MISMATCH || ranked.languageFallback) return false;
-            return top.isVerified4K() || (warmHit && top.is4K());
+            return top.seekable && (top.isVerified4K() || (warmHit && top.is4K()));
         }
 
         private synchronized void scheduleSettle(long delayMs) {
@@ -565,7 +566,7 @@ final class BackendResolver {
                     : "Finding verified 4K stream…";
             } else if (ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
                 headline = "Ready: " + top.displayBadge(identity.requestedLanguage)
-                    + (!top.isVerified4K() && !running4KProviders.isEmpty() ? " · verifying 4K…" : "");
+                    + ((!top.isVerified4K() || !top.seekable) && !running4KProviders.isEmpty() ? " · finding seekable 4K…" : "");
             } else {
                 headline = "Found " + top.displayBadge("Original") + " · verifying audio…";
             }
@@ -600,6 +601,15 @@ final class BackendResolver {
             );
             if (!ranked.streams.isEmpty()) {
                 putCached(cacheKey, outcome);
+                // Proactively pre-warm HEAD (0..768 KB) + TAIL (EOF-256 KB MKV Cues) in RAM when prefetch completes
+                // so pressing Play starts 4K playback with 0 serial startup network round trips!
+                if (silentPrefetch) {
+                    StreamSniffer.StreamInfo top = ranked.streams.get(0);
+                    if (top != null && top.seekable && ParallelRangeFetcher.shouldAccelerateUrl(top.url, -1L)
+                            && !ParallelRangeFetcher.isLoopbackHost(StreamBackend.safeHost(top.url))) {
+                        ParallelRangeFetcher.prewarm(top.url, top.headers);
+                    }
+                }
             }
             if (activeAttempt == this) activeAttempt = null;
             if (prefetchAttempt == this) prefetchAttempt = null;

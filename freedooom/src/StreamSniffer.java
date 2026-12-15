@@ -98,25 +98,27 @@ final class StreamSniffer {
         final String releaseLabel;
         final long fileSizeBytes;
         final boolean containerVerifiedDims;
+        final boolean seekable;
 
         StreamInfo(String url, Map<String, String> headers, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages) {
             this(url, headers, 0, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
-                "", "", isHls(url), isDash(url), "", "", 0L, false);
+                "", "", isHls(url), isDash(url), "", "", 0L, false, isHls(url) || isDash(url) || !isKnownUnseekableUrl(url));
         }
 
         StreamInfo(String url, Map<String, String> headers, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
                    String siteName, String pageUrl, boolean hls) {
             this(url, headers, 0, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
-                siteName, pageUrl, hls, isDash(url), "", "", 0L, false);
+                siteName, pageUrl, hls, isDash(url), "", "", 0L, false, hls || isDash(url) || !isKnownUnseekableUrl(url));
         }
 
         StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
                    String siteName, String pageUrl, boolean hls) {
             this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
-                siteName, pageUrl, hls, isDash(url), "", "", 0L, maxWidth > 0 && maxHeight > 0);
+                siteName, pageUrl, hls, isDash(url), "", "", 0L, maxWidth > 0 && maxHeight > 0,
+                hls || isDash(url) || !isKnownUnseekableUrl(url));
         }
 
         StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
@@ -124,13 +126,24 @@ final class StreamSniffer {
                    String siteName, String pageUrl, boolean hls, boolean dash,
                    String providerId, String releaseLabel, long fileSizeBytes) {
             this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
-                siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, maxWidth > 0 && maxHeight > 0);
+                siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, maxWidth > 0 && maxHeight > 0,
+                hls || dash || !isKnownUnseekableUrl(url));
         }
 
         StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
                    String siteName, String pageUrl, boolean hls, boolean dash,
                    String providerId, String releaseLabel, long fileSizeBytes, boolean containerVerifiedDims) {
+            this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, containerVerifiedDims,
+                hls || dash || !isKnownUnseekableUrl(url));
+        }
+
+        StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
+                   boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
+                   String siteName, String pageUrl, boolean hls, boolean dash,
+                   String providerId, String releaseLabel, long fileSizeBytes, boolean containerVerifiedDims,
+                   boolean seekable) {
             this.url = url;
             this.headers = headers != null ? headers : Collections.emptyMap();
             this.maxWidth = maxWidth;
@@ -147,11 +160,13 @@ final class StreamSniffer {
             this.releaseLabel = releaseLabel != null ? releaseLabel : "";
             this.fileSizeBytes = Math.max(0L, fileSizeBytes);
             this.containerVerifiedDims = containerVerifiedDims || (maxWidth > 0 && maxHeight > 0);
+            this.seekable = seekable;
         }
 
         StreamInfo withSite(String site, String page) {
             return new StreamInfo(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist,
-                audioLanguages, subtitleLanguages, site, page, hls, dash, providerId, releaseLabel, fileSizeBytes, containerVerifiedDims);
+                audioLanguages, subtitleLanguages, site, page, hls, dash, providerId, releaseLabel, fileSizeBytes,
+                containerVerifiedDims, seekable);
         }
 
         StreamInfo withProvider(String nextProviderId, String nextSiteName, String nextReleaseLabel, long nextSize) {
@@ -161,7 +176,7 @@ final class StreamSniffer {
                 pageUrl, hls, dash,
                 nextProviderId != null && !nextProviderId.isEmpty() ? nextProviderId : providerId,
                 nextReleaseLabel != null && !nextReleaseLabel.isEmpty() ? nextReleaseLabel : releaseLabel,
-                nextSize > 0 ? nextSize : fileSizeBytes, containerVerifiedDims);
+                nextSize > 0 ? nextSize : fileSizeBytes, containerVerifiedDims, seekable);
         }
 
         StreamInfo withHints(String langHint, int heightHint) {
@@ -176,7 +191,8 @@ final class StreamSniffer {
             }
             if (newH == maxHeight && langs.size() == audioLanguages.size()) return this;
             return new StreamInfo(url, headers, maxWidth, newH, maxBandwidth, masterPlaylist,
-                langs, subtitleLanguages, siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, containerVerifiedDims);
+                langs, subtitleLanguages, siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes,
+                containerVerifiedDims, seekable);
         }
 
         /** Merges richer evidence (late audio tags, subtitles, resolution, provider metadata) for the same URL. */
@@ -231,7 +247,8 @@ final class StreamSniffer {
                 !providerId.isEmpty() ? providerId : other.providerId,
                 !releaseLabel.isEmpty() ? releaseLabel : other.releaseLabel,
                 Math.max(fileSizeBytes, other.fileSizeBytes),
-                verified
+                verified,
+                (hls || dash || other.hls || other.dash) || (seekable && other.seekable)
             );
         }
 
@@ -297,14 +314,15 @@ final class StreamSniffer {
 
         int score(String preferredLanguage, String originalLanguage) {
             int effH = effectiveHeight();
-            int s = (effH > 0 ? effH : 480) * 4;
+            int s = (effH > 0 ? effH : 480) * 12;
             // Strongly prefer true container/manifest-verified 4K over unverified filename "4K" guesses
-            if (isVerified4K()) s += 2500;
-            if (masterPlaylist) s += 900;
-            if (hls || dash) s += 250;
-            if (maxBandwidth > 0) s += (int) Math.min(400, maxBandwidth / 50000L);
+            if (isVerified4K()) s += 4000;
+            if (seekable) s += 1800;
+            if (masterPlaylist) s += 450;
+            if (hls || dash) s += 150;
+            if (maxBandwidth > 0) s += (int) Math.min(200, maxBandwidth / 100000L);
             // Prefer reasonable TV-streamable 4K/1080p encodes over massive 40GB+ raw remuxes when quality matches
-            if (fileSizeBytes > 28_000_000_000L) s -= 600;
+            if (fileSizeBytes > 28_000_000_000L) s -= 400;
             boolean wantsSpecific = preferredLanguage != null && !preferredLanguage.isEmpty()
                 && !"Original".equalsIgnoreCase(preferredLanguage);
             if (wantsSpecific) {
@@ -343,8 +361,14 @@ final class StreamSniffer {
             } else if (audioLanguages.size() > 1) {
                 sb.append(" · ").append(audioLanguages.size()).append(" audio");
             }
+            if (!seekable) sb.append(" · No seek");
             return sb.toString();
         }
+    }
+
+    static boolean isKnownUnseekableUrl(String url) {
+        if (url == null) return false;
+        return url.toLowerCase(Locale.ROOT).contains("video-downloads.googleusercontent.com");
     }
 
     static int effectiveHeight(int width, int height) {
@@ -740,6 +764,101 @@ final class StreamSniffer {
         return map;
     }
 
+    static final class HeadInfo {
+        final int status;
+        final String contentType;
+        final String fileName;
+        final long contentLength;
+
+        HeadInfo(int status, String contentType, String fileName, long contentLength) {
+            this.status = status;
+            this.contentType = contentType != null ? contentType : "";
+            this.fileName = fileName != null ? fileName : "";
+            this.contentLength = Math.max(0L, contentLength);
+        }
+    }
+
+    private static final Pattern CD_FILENAME_STAR_RE = Pattern.compile("(?i)filename\\*\\s*=\\s*(?:UTF-8''|utf-8'')([^;\\r\\n]+)");
+    private static final Pattern CD_FILENAME_RE = Pattern.compile("(?i)filename\\s*=\\s*(?:\"([^\"]+)\"|([^;\\r\\n]+))");
+
+    static String extractDispositionFilename(String header) {
+        if (header == null || header.isEmpty()) return "";
+        Matcher mStar = CD_FILENAME_STAR_RE.matcher(header);
+        if (mStar.find()) {
+            try {
+                return java.net.URLDecoder.decode(mStar.group(1).trim(), "UTF-8");
+            } catch (Exception ignored) {}
+        }
+        Matcher m = CD_FILENAME_RE.matcher(header);
+        if (m.find()) {
+            String v = m.group(1) != null ? m.group(1) : m.group(2);
+            return v != null ? v.trim() : "";
+        }
+        return "";
+    }
+
+    static long parseHeaderContentLength(HttpURLConnection conn) {
+        if (conn == null) return 0L;
+        String cr = conn.getHeaderField("Content-Range");
+        if (cr != null) {
+            int slash = cr.lastIndexOf('/');
+            if (slash >= 0 && slash + 1 < cr.length()) {
+                try {
+                    long total = Long.parseLong(cr.substring(slash + 1).trim());
+                    if (total > 0L) return total;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        String cl = conn.getHeaderField("Content-Length");
+        if (cl != null) {
+            try {
+                long v = Long.parseLong(cl.trim());
+                if (v > 0L) return v;
+            } catch (NumberFormatException ignored) {}
+        }
+        return 0L;
+    }
+
+    static HeadInfo probeHead(String url, Map<String, String> headers, int timeoutMs) {
+        if (url == null || url.length() < 12) return null;
+        Map<String, String> safeHeaders = headers != null ? new LinkedHashMap<>(headers) : Collections.emptyMap();
+        HttpURLConnection conn = null;
+        try {
+            String currentUrl = url;
+            for (int hop = 0; hop < 4; hop++) {
+                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                conn.setRequestMethod("HEAD");
+                conn.setConnectTimeout(timeoutMs);
+                conn.setReadTimeout(timeoutMs);
+                conn.setInstanceFollowRedirects(false);
+                for (Map.Entry<String, String> entry : safeHeaders.entrySet()) {
+                    if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                        conn.setRequestProperty(entry.getKey(), entry.getValue());
+                    }
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.isEmpty()) return null;
+                    currentUrl = new URL(new URL(currentUrl), loc).toString();
+                    if (!currentUrl.startsWith("https://") && !currentUrl.startsWith("http://")) return null;
+                    continue;
+                }
+                String ct = conn.getContentType();
+                String fn = extractDispositionFilename(conn.getHeaderField("Content-Disposition"));
+                long len = parseHeaderContentLength(conn);
+                return new HeadInfo(code, ct, fn, len);
+            }
+            return null;
+        } catch (IOException ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     static StreamInfo inspect(String url, Map<String, String> headers) {
         return inspect(url, headers, false);
     }
@@ -823,6 +942,9 @@ final class StreamSniffer {
                         while (out.size() < 65536 && (n = in.read(buf)) > 0) out.write(buf, 0, n);
                         return parsePlaylist(currentUrl, safeHeaders, new String(out.toByteArray(), StandardCharsets.UTF_8), forceHls);
                     }
+                    boolean isSeekable = (code == 206) && !isKnownUnseekableUrl(currentUrl);
+                    String dispName = extractDispositionFilename(conn.getHeaderField("Content-Disposition"));
+                    long contentLen = parseHeaderContentLength(conn);
                     boolean isMkv = total >= 4 && head[0] == 0x1A && head[1] == 0x45
                         && head[2] == (byte) 0xDF && head[3] == (byte) 0xA3;
                     boolean isMp4 = total >= 8 && ((head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p')
@@ -836,8 +958,8 @@ final class StreamSniffer {
                         if (meta != null && (meta.width > 0 || meta.height > 0 || !meta.audioLanguages.isEmpty())) {
                             int h = meta.height > 0 ? meta.height : inferHeightFromUrl(currentUrl);
                             return new StreamInfo(currentUrl, safeHeaders, meta.width, h, 0, false,
-                                meta.audioLanguages, meta.subtitleLanguages, "", "", false, false, "", "", 0L,
-                                meta.width > 0 && meta.height > 0);
+                                meta.audioLanguages, meta.subtitleLanguages, "", "", false, false, "", dispName, contentLen,
+                                meta.width > 0 && meta.height > 0, isSeekable);
                         }
                     }
                     boolean isMpd = textHead.contains("<MPD");
@@ -846,7 +968,7 @@ final class StreamSniffer {
                     String langHint = inferLanguageFromUrl(currentUrl);
                     if (langHint != null) audio.add(langHint);
                     return new StreamInfo(currentUrl, safeHeaders, 0, h, 0, isMpd, audio,
-                        Collections.emptyList(), "", "", false, isMpd, "", "", 0L);
+                        Collections.emptyList(), "", "", false, isMpd, "", dispName, contentLen, false, isMpd || isSeekable);
                 }
             }
             return null;

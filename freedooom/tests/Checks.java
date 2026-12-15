@@ -699,6 +699,70 @@ public class Checks {
             }
             f3.close();
             for (int i = 0; i < head3.length; i++) assert head3[i] == payload[i];
+
+            // 5. Proactive Matroska HEAD (0..768 KB) + TAIL (EOF-256 KB Cues) RAM pre-warming -> 0 extra HTTP requests!
+            ParallelRangeFetcher.clearCaches();
+            String warmUrl = "http://127.0.0.1:" + port + "/range.mkv?warm=1";
+            int hitsBeforePrewarm = rangeHits.get();
+            assert ParallelRangeFetcher.prewarmBlocking(warmUrl, java.util.Collections.emptyMap())
+                : "prewarmBlocking must populate HEAD and TAIL caches";
+            assert ParallelRangeFetcher.isHeadCached(warmUrl) && ParallelRangeFetcher.isTailCached(warmUrl)
+                : "Both HEAD and TAIL caches must be populated";
+            assert rangeHits.get() == hitsBeforePrewarm + 2 : "Prewarm must issue exactly 2 range requests (HEAD + TAIL)";
+
+            // 5a. Byte-0 MKV SeekHead probe (32 KB) -> ZERO extra HTTP requests!
+            int hitsAfterPrewarm = rangeHits.get();
+            ParallelRangeFetcher fSeekHead = new ParallelRangeFetcher(warmUrl, java.util.Collections.emptyMap(), 0L, -1L, 6);
+            assert fSeekHead.open() == totalLen;
+            byte[] seekHead = new byte[32768];
+            int shPos = 0;
+            while (shPos < seekHead.length) {
+                int r = fSeekHead.read(seekHead, shPos, seekHead.length - shPos);
+                assert r > 0;
+                shPos += r;
+            }
+            fSeekHead.close();
+            for (int i = 0; i < seekHead.length; i++) assert seekHead[i] == payload[i] : "SeekHead byte mismatch at " + i;
+            assert rangeHits.get() == hitsAfterPrewarm : "Byte-0 MKV SeekHead probe must hit HEAD_CACHE with 0 HTTP calls!";
+
+            // 5b. EOF MKV Cues read (last 64 KB) -> ZERO extra HTTP requests (0ms TAIL_CACHE hit)!
+            int cuesStart = totalLen - 65536;
+            ParallelRangeFetcher fCues = new ParallelRangeFetcher(warmUrl, java.util.Collections.emptyMap(), cuesStart, -1L, 6);
+            assert fCues.open() == 65536;
+            byte[] cues = new byte[65536];
+            int cPos = 0;
+            while (cPos < cues.length) {
+                int r = fCues.read(cues, cPos, cues.length - cPos);
+                assert r > 0;
+                cPos += r;
+            }
+            fCues.close();
+            for (int i = 0; i < cues.length; i++) assert cues[i] == payload[cuesStart + i] : "TAIL_CACHE Cues byte mismatch at " + i;
+            assert rangeHits.get() == hitsAfterPrewarm : "EOF MKV Cues read must hit TAIL_CACHE with 0 HTTP calls!";
+
+            // 5c. Cluster #1 resume at 32 KB across HEAD_CACHE -> Chunk 1 boundary (1.2 MB) -> byte-exact!
+            int resumeOff = 32768;
+            int resumeLen = 1_200_000;
+            ParallelRangeFetcher fResume = new ParallelRangeFetcher(warmUrl, java.util.Collections.emptyMap(), resumeOff, resumeLen, 6);
+            assert fResume.open() == resumeLen;
+            byte[] resumed = new byte[resumeLen];
+            int rPos = 0;
+            while (rPos < resumeLen) {
+                int r = fResume.read(resumed, rPos, Math.min(65536, resumeLen - rPos));
+                assert r > 0;
+                rPos += r;
+            }
+            fResume.close();
+            for (int i = 0; i < resumeLen; i++) assert resumed[i] == payload[resumeOff + i] : "Resume byte mismatch at " + i;
+
+            // 6. Persistent per-host CDN speed serialization round-trip (skips loopback)
+            ParallelRangeFetcher.loadHostSpeeds("fast.r2.example=146.5;slow.r2.example=2.8;127.0.0.1=999.0");
+            assert Math.abs(ParallelRangeFetcher.knownHostConnMbps("https://fast.r2.example/video.mkv") - 146.5) < 0.2;
+            assert Math.abs(ParallelRangeFetcher.knownHostConnMbps("https://slow.r2.example/video.mkv") - 2.8) < 0.2;
+            String exported = ParallelRangeFetcher.exportHostSpeeds();
+            assert exported.contains("fast.r2.example=146.5") && exported.contains("slow.r2.example=2.8")
+                && !exported.contains("127.0.0.1") : "Bad exported host speeds: " + exported;
+            ParallelRangeFetcher.clearCaches();
         } finally {
             server.stop(0);
         }
@@ -936,5 +1000,207 @@ public class Checks {
         String feedJson = MiniJson.stringify(feed.toJsonMap());
         java.util.Map<String, Object> roundTrip = MiniJson.asObject(MiniJson.parse(feedJson));
         assert roundTrip != null && MiniJson.asArray(roundTrip.get("rails")).size() == feed.rails.size();
+
+        // 8. CatalogRecommender HomeFeed memoization + instant invalidation on language/state change
+        try {
+            java.io.File tmpDir = java.nio.file.Files.createTempDirectory("freedooom-rec-test").toFile();
+            tmpDir.deleteOnExit();
+            String miniCatalog = "[{\"id\":\"1\",\"imdb\":\"tt20850406\",\"title\":\"Sita Ramam\",\"year\":2022,"
+                + "\"rating\":8.5,\"lang\":\"Telugu\",\"genres\":[\"Drama\",\"Romance\"],\"plot\":\"Classic love story.\"}]";
+            CatalogRecommender rec = new CatalogRecommender(tmpDir, miniCatalog, CatalogRecommender.defaultStarterSeriesAndAnime());
+            CatalogRecommender.FeedPayload p1 = rec.recommendWithJson("{}", "[]", "[]", "Original", false);
+            assert !p1.cacheHit && p1.json != null && p1.json.contains("rails");
+            CatalogRecommender.FeedPayload p2 = rec.recommendWithJson("{}", "[]", "[]", "Original", false);
+            assert p2.cacheHit && p2.json.equals(p1.json) : "Unchanged inputs must return memoized HomeFeed JSON";
+            CatalogRecommender.FeedPayload p3 = rec.recommendWithJson("{}", "[]", "[]", "Telugu", false);
+            assert !p3.cacheHit : "Changing preferredLanguage must invalidate HomeFeed memoization";
+        } catch (Exception e) {
+            throw new AssertionError("CatalogRecommender memoization check failed", e);
+        }
+
+        // 9. Seekable 4K ranking, badge labeling, HTTP 206 vs 200 probe, and BackendResolver waiting for seekable 4K
+        {
+            var seekable4K = new StreamSniffer.StreamInfo(
+                "https://cdn.r2.cloudflarestorage.com/movie_4k.mkv", null, 3840, 2160, 0L, false,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "HdHub", "", false, false, "hdhub-stremio", "4K", 18_000_000_000L, true, true);
+            var unseekable4K = new StreamSniffer.StreamInfo(
+                "https://video-downloads.googleusercontent.com/abc", null, 3840, 2160, 0L, false,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "PlavioHD", "", false, false, "plavio-stremio", "4K", 18_000_000_000L, true, false);
+            var seekable1080 = new StreamSniffer.StreamInfo(
+                "https://gothamnet.vip/master.m3u8", null, 1920, 1080, 4_000_000L, true,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "VegaPlay", "", true, false, "vegaplay-direct", "1080p", 0L, true, true);
+            var unseekable1080 = new StreamSniffer.StreamInfo(
+                "https://video-downloads.googleusercontent.com/90s_s1e1_1080p.mkv", null, 1920, 1080, 0L, false,
+                java.util.List.of("Hindi", "Telugu"), java.util.List.of("English"),
+                "PlavioHD", "", false, false, "plavio-stremio", "1080p", 926_000_000L, true, false);
+            var seekable720 = new StreamSniffer.StreamInfo(
+                "https://img1.hscow.com/hls_mps/720/index.m3u8", null, 0, 720, 2_500_000L, true,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "PlavioHD", "", true, false, "plavio-stremio", "720p", 0L, false, true);
+            assert seekable4K.score("Telugu", "Telugu") > unseekable4K.score("Telugu", "Telugu")
+                : "Seekable 4K must strictly beat unseekable 4K";
+            assert unseekable4K.score("Telugu", "Telugu") > seekable1080.score("Telugu", "Telugu")
+                : "Unseekable 4K should still beat 1080p when no seekable 4K exists";
+            assert seekable1080.score("Telugu", "Telugu") > unseekable1080.score("Telugu", "Telugu")
+                : "Seekable 1080p must strictly beat unseekable 1080p";
+            assert unseekable1080.score("Telugu", "Telugu") > seekable720.score("Telugu", "Telugu")
+                : "1080p with desired language must outrank lower-res 720p even when 720p is seekable";
+            assert !seekable4K.displayBadge("Telugu").contains("No seek");
+            assert unseekable4K.displayBadge("Telugu").contains("No seek") : unseekable4K.displayBadge("Telugu");
+
+            // BackendResolver must NOT settle early on a fast unseekable 4K when a second 4K provider returns seekable 4K
+            StreamBackend.Spec specFastUnseek = new StreamBackend.Spec(
+                "plavio-stremio", "PlavioHD", "stremio", "https://plavio.invalid", "",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 1, 1, true, true);
+            StreamBackend.Spec specSlowSeek = new StreamBackend.Spec(
+                "hdhub-stremio", "HdHub", "stremio", "https://hdhub.invalid", "",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 2, 1, true, true);
+            StreamBackend.Provider fastUnseekProv = new StreamBackend.Provider() {
+                @Override public StreamBackend.Spec spec() { return specFastUnseek; }
+                @Override public StreamBackend.FetchResult resolve(MediaIdentity mid, ProviderHealth ph, java.util.concurrent.ExecutorService pool) {
+                    return new StreamBackend.FetchResult("plavio-stremio", "PlavioHD",
+                        java.util.List.of(unseekable4K), java.util.Collections.emptyList(), false, 10L);
+                }
+            };
+            StreamBackend.Provider slowSeekProv = new StreamBackend.Provider() {
+                @Override public StreamBackend.Spec spec() { return specSlowSeek; }
+                @Override public StreamBackend.FetchResult resolve(MediaIdentity mid, ProviderHealth ph, java.util.concurrent.ExecutorService pool) {
+                    try { Thread.sleep(160L); } catch (InterruptedException ignored) {}
+                    return new StreamBackend.FetchResult("hdhub-stremio", "HdHub",
+                        java.util.List.of(seekable4K), java.util.Collections.emptyList(), false, 160L);
+                }
+            };
+            BackendResolver br = new BackendResolver(
+                java.util.List.of(fastUnseekProv, slowSeekProv), new ProviderHealth(), null, 500L, 60L, 1200L, 2500L);
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            BackendResolver.Outcome[] outBox = new BackendResolver.Outcome[1];
+            MediaIdentity mid = new MediaIdentity("movie", "tt12735488", "801688", "Kalki 2898 AD", "2024", "", 0, 0, "Telugu", "Telugu");
+            br.start(mid, new BackendResolver.Listener() {
+                @Override public void onProgress(BackendResolver.Progress p) {}
+                @Override public void onComplete(BackendResolver.Outcome o) { outBox[0] = o; latch.countDown(); }
+            });
+            try {
+                assert latch.await(3, java.util.concurrent.TimeUnit.SECONDS) : "BackendResolver timed out";
+            } catch (InterruptedException ie) {
+                throw new AssertionError(ie);
+            }
+            assert outBox[0] != null && !outBox[0].streams.isEmpty();
+            assert outBox[0].streams.get(0).seekable && "hdhub-stremio".equals(outBox[0].streams.get(0).providerId)
+                : "BackendResolver must wait for seekable 4K mirror instead of settling early on unseekable 4K";
+
+            // Live loopback HTTP 206 vs HTTP 200 probe inside StreamSniffer.inspect()
+            try {
+                com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                byte[] mkvStub = new byte[128];
+                mkvStub[0] = 0x1A; mkvStub[1] = 0x45; mkvStub[2] = (byte) 0xDF; mkvStub[3] = (byte) 0xA3;
+                srv.createContext("/seek206.mkv", ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.getResponseHeaders().set("Content-Range", "bytes 0-127/20000000000");
+                    ex.sendResponseHeaders(206, mkvStub.length);
+                    try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                });
+                srv.createContext("/noseek200.mkv", ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.sendResponseHeaders(200, mkvStub.length);
+                    try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                });
+                srv.start();
+                try {
+                    int p = srv.getAddress().getPort();
+                    var s206 = StreamSniffer.inspect("http://127.0.0.1:" + p + "/seek206.mkv", null, false, 2000);
+                    var s200 = StreamSniffer.inspect("http://127.0.0.1:" + p + "/noseek200.mkv", null, false, 2000);
+                    assert s206 != null && s206.seekable : "HTTP 206 direct MKV must be marked seekable=true";
+                    assert s200 != null && !s200.seekable : "HTTP 200 direct MKV must be marked seekable=false";
+                } finally {
+                    srv.stop(0);
+                }
+            } catch (Exception e) {
+                throw new AssertionError("HTTP 206/200 seekability inspect check failed", e);
+            }
+
+            // Series episode cache isolation: S1E1 cached outcome must NEVER be returned for S1E2
+            StreamBackend.Provider epProv = new StreamBackend.Provider() {
+                final StreamBackend.Spec sp = new StreamBackend.Spec(
+                    "plavio-stremio", "PlavioHD", "stremio", "https://hd.plavio.site", "",
+                    java.util.Set.of("series"), java.util.Set.of("imdb"), 1, 1, false, true);
+                @Override public StreamBackend.Spec spec() { return sp; }
+                @Override public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                    var info = new StreamSniffer.StreamInfo(
+                        "https://img1.hscow.com/s" + id.season + "e" + id.episode + "/index.m3u8", null,
+                        1280, 720, 0L, false, java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                        "PlavioHD", "", true, false, "plavio-stremio", "S01E0" + id.episode, 0L, true, true);
+                    return new StreamBackend.FetchResult("plavio-stremio", "PlavioHD",
+                        java.util.List.of(info), java.util.Collections.emptyList(), false, 15L);
+                }
+            };
+            BackendResolver epBr = new BackendResolver(
+                java.util.List.of(epProv), new ProviderHealth(), null, 500L, 40L, 400L, 2000L);
+            MediaIdentity ep1 = new MediaIdentity("series", "tt29764006", "242983", "90's - A Middle Class Biopic", "2024", "", 1, 1, "Telugu", "Telugu");
+            MediaIdentity ep2 = new MediaIdentity("series", "tt29764006", "242983", "90's - A Middle Class Biopic", "2024", "", 1, 2, "Telugu", "Telugu");
+            BackendResolver.Outcome[] epOut = new BackendResolver.Outcome[2];
+            for (int i = 0; i < 2; i++) {
+                final int idx = i;
+                java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1);
+                epBr.start(i == 0 ? ep1 : ep2, new BackendResolver.Listener() {
+                    @Override public void onProgress(BackendResolver.Progress p) {}
+                    @Override public void onComplete(BackendResolver.Outcome o) { epOut[idx] = o; l.countDown(); }
+                });
+                try {
+                    assert l.await(3, java.util.concurrent.TimeUnit.SECONDS) : "Series resolve timed out";
+                } catch (InterruptedException ie) {
+                    throw new AssertionError(ie);
+                }
+            }
+            assert epOut[0] != null && epOut[1] != null;
+            assert epOut[0].streams.get(0).url.contains("s1e1") : "Expected S1E1 stream";
+            assert epOut[1].streams.get(0).url.contains("s1e2") : "S1E2 must not reuse S1E1 cached stream";
+
+            // Content-Disposition filename parsing & episode match filtering
+            assert "(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv".equals(
+                StreamSniffer.extractDispositionFilename("attachment; filename=\"(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv\""));
+            assert StreamBackend.StremioProvider.episodeMatchStatus("(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv", 1, 1) == 1;
+            assert StreamBackend.StremioProvider.episodeMatchStatus("(Movies4u.Foo).90's.S01E03.Episode 3.1080p.mkv", 1, 1) == -1;
+            assert StreamBackend.StremioProvider.episodeMatchStatus("90s.S01E01-E06.1080p.zip", 1, 1) == 0;
+            assert StreamBackend.StremioProvider.episodeMatchStatus("480p · Hindi", 1, 1) == 0;
+
+            // Live loopback Content-Disposition capture in inspect() and probeHead()
+            try {
+                com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                byte[] mkvStub = new byte[128];
+                mkvStub[0] = 0x1A; mkvStub[1] = 0x45; mkvStub[2] = (byte) 0xDF; mkvStub[3] = (byte) 0xA3;
+                srv.createContext("/ep1", ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.getResponseHeaders().set("Content-Disposition",
+                        "attachment; filename=\"(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv\"");
+                    if ("HEAD".equalsIgnoreCase(ex.getRequestMethod())) {
+                        ex.getResponseHeaders().set("Content-Length", "926676748");
+                        ex.sendResponseHeaders(200, -1);
+                    } else {
+                        ex.sendResponseHeaders(200, mkvStub.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                    }
+                });
+                srv.start();
+                try {
+                    int p = srv.getAddress().getPort();
+                    var hi = StreamSniffer.probeHead("http://127.0.0.1:" + p + "/ep1", null, 2000);
+                    assert hi != null && hi.status == 200 && hi.contentLength == 926676748L
+                        && hi.fileName.contains("S01E01") && hi.fileName.contains("1080p")
+                        : "probeHead must parse Content-Disposition and Content-Length";
+                    var si = StreamSniffer.inspect("http://127.0.0.1:" + p + "/ep1", null, false, 2000);
+                    assert si != null && si.releaseLabel.contains("S01E01")
+                        : "inspect must capture Content-Disposition filename";
+                } finally {
+                    srv.stop(0);
+                }
+            } catch (Exception e) {
+                throw new AssertionError("Content-Disposition loopback check failed", e);
+            }
+        }
     }
 }

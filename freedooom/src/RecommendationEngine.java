@@ -80,12 +80,22 @@ final class RecommendationEngine {
         int sitelinks;
         String sourceTag = "";
         boolean curated;
+        transient Set<String> cachedTokens;
 
         String canonicalKey() {
             String t = "series".equalsIgnoreCase(type) ? "series" : "movie";
             if (!imdbId.isEmpty()) return t + ":" + imdbId;
             if (!tmdbId.isEmpty()) return t + ":tmdb:" + tmdbId;
             return t + ":" + id;
+        }
+
+        Set<String> synopsisTokens() {
+            Set<String> t = cachedTokens;
+            if (t == null) {
+                t = extractSynopsisTokens(description);
+                cachedTokens = t;
+            }
+            return t;
         }
 
         String effectiveLang() {
@@ -204,6 +214,18 @@ final class RecommendationEngine {
         }
     }
 
+    /** Compact sorted integer-indexed L2-normalized sparse vector for L1-cache dot products (no HashMap/Double boxing). */
+    static final class SparseVec {
+        static final SparseVec EMPTY = new SparseVec(new int[0], new float[0]);
+        final int[] idx;
+        final float[] val;
+        SparseVec(int[] idx, float[] val) {
+            this.idx = idx;
+            this.val = val;
+        }
+        boolean isEmpty() { return idx.length == 0; }
+    }
+
     static final class TrainedModel {
         final Map<String, Double> weights;      // L2-regularized SGD logistic regression weights
         final double bias;
@@ -220,6 +242,11 @@ final class RecommendationEngine {
         final Set<String> activeWatchKeys;
         final List<MediaItem> topPositiveSeeds;
         final String preferredLanguage;
+        final Map<String, Map<String, Double>> featureCache;
+        final Map<String, Integer> vocab;
+        final double[] weightsDense;
+        final double[] centroidDense;
+        final Map<String, SparseVec> sparseCache;
 
         TrainedModel(Map<String, Double> weights, double bias, Map<String, Double> tasteCentroid,
                      Map<String, Double> langAffinity, Map<String, Double> genreAffinity,
@@ -227,6 +254,21 @@ final class RecommendationEngine {
                      double personalizationAlpha, int positiveCount, int negativeCount,
                      Set<String> dismissedKeys, Set<String> completedKeys, Set<String> activeWatchKeys,
                      List<MediaItem> topPositiveSeeds, String preferredLanguage) {
+            this(weights, bias, tasteCentroid, langAffinity, genreAffinity, peopleAffinity, idf,
+                personalizationAlpha, positiveCount, negativeCount, dismissedKeys, completedKeys,
+                activeWatchKeys, topPositiveSeeds, preferredLanguage, new HashMap<>(),
+                null, null, null, null);
+        }
+
+        TrainedModel(Map<String, Double> weights, double bias, Map<String, Double> tasteCentroid,
+                     Map<String, Double> langAffinity, Map<String, Double> genreAffinity,
+                     Map<String, Double> peopleAffinity, Map<String, Double> idf,
+                     double personalizationAlpha, int positiveCount, int negativeCount,
+                     Set<String> dismissedKeys, Set<String> completedKeys, Set<String> activeWatchKeys,
+                     List<MediaItem> topPositiveSeeds, String preferredLanguage,
+                     Map<String, Map<String, Double>> featureCache,
+                     Map<String, Integer> vocab, double[] weightsDense, double[] centroidDense,
+                     Map<String, SparseVec> sparseCache) {
             this.weights = weights;
             this.bias = bias;
             this.tasteCentroid = tasteCentroid;
@@ -242,6 +284,38 @@ final class RecommendationEngine {
             this.activeWatchKeys = activeWatchKeys;
             this.topPositiveSeeds = topPositiveSeeds;
             this.preferredLanguage = preferredLanguage;
+            this.featureCache = featureCache != null ? featureCache : new HashMap<>();
+            this.vocab = vocab;
+            this.weightsDense = weightsDense;
+            this.centroidDense = centroidDense;
+            this.sparseCache = sparseCache != null ? sparseCache : new HashMap<>();
+        }
+
+        Map<String, Double> featuresFor(MediaItem m, int currentYear) {
+            if (m == null) return Collections.emptyMap();
+            String k = m.canonicalKey();
+            synchronized (featureCache) {
+                Map<String, Double> cached = featureCache.get(k);
+                if (cached != null) return cached;
+            }
+            Map<String, Double> computed = extractFeatures(m, idf, currentYear, m.synopsisTokens());
+            synchronized (featureCache) {
+                featureCache.put(k, computed);
+            }
+            return computed;
+        }
+
+        SparseVec sparseFor(MediaItem m, int currentYear) {
+            if (m == null || vocab == null) return SparseVec.EMPTY;
+            String k = m.canonicalKey();
+            SparseVec cached = sparseCache.get(k);
+            if (cached != null) return cached;
+            Map<String, Double> f = featuresFor(m, currentYear);
+            SparseVec sv = encodeSparse(f, vocab, false);
+            synchronized (sparseCache) {
+                sparseCache.put(k, sv);
+            }
+            return sv;
         }
 
         double predictProbability(Map<String, Double> features) {
@@ -250,6 +324,12 @@ final class RecommendationEngine {
                 Double w = weights.get(e.getKey());
                 if (w != null) z += w * e.getValue();
             }
+            return sigmoid(z);
+        }
+
+        double predictProbability(SparseVec sv) {
+            if (weightsDense == null || sv == null || sv.idx.length == 0) return sigmoid(bias);
+            double z = bias + dotDense(weightsDense, sv);
             return sigmoid(z);
         }
 
@@ -410,7 +490,10 @@ final class RecommendationEngine {
         if (target.genres.isEmpty() && !incoming.genres.isEmpty()) target.genres = new ArrayList<>(incoming.genres);
         if (target.directors.isEmpty() && !incoming.directors.isEmpty()) target.directors = new ArrayList<>(incoming.directors);
         if (target.cast.isEmpty() && !incoming.cast.isEmpty()) target.cast = new ArrayList<>(incoming.cast);
-        if (target.description.length() < incoming.description.length()) target.description = incoming.description;
+        if (target.description.length() < incoming.description.length()) {
+            target.description = incoming.description;
+            target.cachedTokens = incoming.cachedTokens;
+        }
         if (target.poster.isEmpty() && !incoming.poster.isEmpty()) target.poster = incoming.poster;
         if (target.background.isEmpty() && !incoming.background.isEmpty()) target.background = incoming.background;
         target.popularity = Math.max(target.popularity, incoming.popularity);
@@ -468,19 +551,51 @@ final class RecommendationEngine {
 
     static long parseReleasedEpochMs(String iso) {
         if (iso == null) return 0L;
-        String s = iso.trim();
-        if (s.length() < 10) return 0L;
+        int len = iso.length();
+        int start = 0;
+        while (start < len && iso.charAt(start) <= ' ') start++;
+        if (len - start < 10) return 0L;
+        if (iso.charAt(start + 4) == '-' && iso.charAt(start + 7) == '-') {
+            int y = parseDigits4(iso, start);
+            int m = parseDigits2(iso, start + 5);
+            int d = parseDigits2(iso, start + 8);
+            if (y >= 1900 && y <= 2199 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+                long days = daysFromCivil(y, m, d);
+                return days * DAY_MS;
+            }
+        }
         try {
+            String s = iso.trim();
             if (s.length() > 10 && s.contains("T")) {
                 return Instant.parse(s).toEpochMilli();
             }
-        } catch (Exception ignored) {}
-        try {
             LocalDate d = LocalDate.parse(s.substring(0, 10));
             return d.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
         } catch (Exception ignored) {
             return 0L;
         }
+    }
+
+    private static int parseDigits4(String s, int o) {
+        int a = s.charAt(o) - '0', b = s.charAt(o + 1) - '0', c = s.charAt(o + 2) - '0', d = s.charAt(o + 3) - '0';
+        if ((a | b | c | d) < 0 || a > 9 || b > 9 || c > 9 || d > 9) return -1;
+        return a * 1000 + b * 100 + c * 10 + d;
+    }
+
+    private static int parseDigits2(String s, int o) {
+        int a = s.charAt(o) - '0', b = s.charAt(o + 1) - '0';
+        if ((a | b) < 0 || a > 9 || b > 9) return -1;
+        return a * 10 + b;
+    }
+
+    // Howard Hinnant's exact zero-allocation proleptic Gregorian days-since-1970-01-01
+    private static long daysFromCivil(int y, int m, int d) {
+        int yr = y - (m <= 2 ? 1 : 0);
+        long era = (yr >= 0 ? yr : yr - 399) / 400;
+        long yoe = yr - era * 400;
+        long doy = (153L * (m + (m > 2 ? -3 : 9)) + 2L) / 5L + d - 1L;
+        long doe = yoe * 365L + yoe / 4L - yoe / 100L + doy;
+        return era * 146097L + doe - 719468L;
     }
 
     static int extractYear(String releaseInfo, String released) {
@@ -606,18 +721,28 @@ final class RecommendationEngine {
     // ==================== Stage 2: Multi-Modal Sparse Feature Representation ====================
 
     static Map<String, Double> computeIdf(List<MediaItem> pool) {
-        Map<String, Integer> df = new HashMap<>();
+        return computeIdfWithTokens(pool, null);
+    }
+
+    private static Map<String, Double> computeIdfWithTokens(
+            List<MediaItem> pool, Map<String, Set<String>> tokenCacheOut) {
+        Map<String, Integer> df = new HashMap<>(pool.size() * 2);
         int n = Math.max(1, pool.size());
         for (MediaItem m : pool) {
-            Set<String> seen = extractSynopsisTokens(m.description);
+            Set<String> seen = m.synopsisTokens();
+            if (tokenCacheOut != null && !seen.isEmpty()) {
+                tokenCacheOut.put(m.canonicalKey(), seen);
+            }
             for (String tok : seen) {
-                df.put(tok, df.getOrDefault(tok, 0) + 1);
+                Integer prev = df.get(tok);
+                df.put(tok, prev == null ? 1 : prev + 1);
             }
         }
-        Map<String, Double> idf = new HashMap<>();
+        Map<String, Double> idf = new HashMap<>(df.size());
+        int maxDf = Math.max(3, (int) (n * 0.45));
         for (Map.Entry<String, Integer> e : df.entrySet()) {
             int docFreq = e.getValue();
-            if (docFreq >= 2 && docFreq <= Math.max(3, (int) (n * 0.45))) {
+            if (docFreq >= 2 && docFreq <= maxDf) {
                 idf.put(e.getKey(), Math.log((n + 1.0) / (docFreq + 1.0)) + 1.0);
             }
         }
@@ -625,6 +750,11 @@ final class RecommendationEngine {
     }
 
     static Map<String, Double> extractFeatures(MediaItem m, Map<String, Double> idf, int currentYear) {
+        return extractFeatures(m, idf, currentYear, null);
+    }
+
+    private static Map<String, Double> extractFeatures(
+            MediaItem m, Map<String, Double> idf, int currentYear, Set<String> precomputedTokens) {
         Map<String, Double> f = new HashMap<>(40);
         if (m == null) return f;
 
@@ -633,7 +763,7 @@ final class RecommendationEngine {
         if (m.isAnime()) f.put("type:anime", 1.10);
 
         // 2. Genres + genre cross-pairs (captures combinations like Action+Drama vs Sci-Fi+Horror)
-        List<String> gs = new ArrayList<>();
+        List<String> gs = new ArrayList<>(m.genres.size());
         for (String g : m.genres) {
             String lo = g.toLowerCase(Locale.ROOT);
             gs.add(lo);
@@ -692,19 +822,23 @@ final class RecommendationEngine {
 
         // 8. Synopsis TF-IDF content tokens (thematic similarity: heist, revenge, mythology, undercover...)
         if (idf != null && !idf.isEmpty() && !m.description.isEmpty()) {
-            Set<String> toks = extractSynopsisTokens(m.description);
-            List<Map.Entry<String, Double>> scored = new ArrayList<>();
-            for (String tok : toks) {
-                Double w = idf.get(tok);
-                if (w != null) scored.add(new AbstractMapEntry(tok, w));
-            }
-            scored.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
-            for (int i = 0; i < scored.size() && i < 8; i++) {
-                f.put("kw:" + scored.get(i).getKey(), 0.22 * scored.get(i).getValue());
+            Set<String> toks = precomputedTokens != null ? precomputedTokens : extractSynopsisTokens(m.description);
+            if (!toks.isEmpty()) {
+                List<Map.Entry<String, Double>> scored = new ArrayList<>(Math.min(16, toks.size()));
+                for (String tok : toks) {
+                    Double w = idf.get(tok);
+                    if (w != null) scored.add(new AbstractMapEntry(tok, w));
+                }
+                if (scored.size() > 1) {
+                    scored.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+                }
+                for (int i = 0; i < scored.size() && i < 8; i++) {
+                    f.put("kw:" + scored.get(i).getKey(), 0.22 * scored.get(i).getValue());
+                }
             }
         }
 
-        return l2Normalize(f);
+        return l2NormalizeInPlace(f);
     }
 
     private static Set<String> extractSynopsisTokens(String text) {
@@ -736,18 +870,27 @@ final class RecommendationEngine {
     static TrainedModel train(List<MediaItem> pool, List<UserSignal> signals,
                               String preferredLanguage, long nowMs) {
         int currentYear = yearOf(nowMs);
-        Map<String, Double> idf = computeIdf(pool);
+        Map<String, Set<String>> tokenCache = new HashMap<>(pool.size() * 2);
+        Map<String, Double> idf = computeIdfWithTokens(pool, tokenCache);
 
+        // Precompute sparse L2-normalized feature vectors + compact integer-indexed SparseVec ONCE for the pool
+        Map<String, Map<String, Double>> featureCache = new HashMap<>(pool.size() * 2);
+        Map<String, Integer> vocab = new HashMap<>(pool.size() * 4);
+        Map<String, SparseVec> sparseCache = new HashMap<>(pool.size() * 2);
         // Index candidate pool for instant signal lookup
-        Map<String, MediaItem> byCanon = new HashMap<>();
-        Map<String, MediaItem> byImdb = new HashMap<>();
-        Map<String, MediaItem> byTmdb = new HashMap<>();
-        Map<String, MediaItem> byRawId = new HashMap<>();
+        Map<String, MediaItem> byCanon = new HashMap<>(pool.size() * 2);
+        Map<String, MediaItem> byImdb = new HashMap<>(pool.size() * 2);
+        Map<String, MediaItem> byTmdb = new HashMap<>(pool.size() * 2);
+        Map<String, MediaItem> byRawId = new HashMap<>(pool.size() * 2);
         for (MediaItem m : pool) {
-            byCanon.put(m.canonicalKey(), m);
+            String ck = m.canonicalKey();
+            byCanon.put(ck, m);
             if (!m.imdbId.isEmpty()) byImdb.put(m.imdbId, m);
             if (!m.tmdbId.isEmpty()) byTmdb.put(m.tmdbId, m);
             if (!m.id.isEmpty()) byRawId.put(m.id, m);
+            Map<String, Double> fmap = extractFeatures(m, idf, currentYear, tokenCache.get(ck));
+            featureCache.put(ck, fmap);
+            sparseCache.put(ck, encodeSparse(fmap, vocab, true));
         }
 
         // Collapse multiple signals for the same item, preferring explicit dismiss / highest-evidence watch
@@ -799,14 +942,22 @@ final class RecommendationEngine {
             double ageDays = sig.timestampMs > 0 ? Math.max(0.0, (nowMs - sig.timestampMs) / (double) DAY_MS) : 7.0;
             double recencyDecay = clamp(Math.exp(-LN2 * ageDays / HALF_LIFE_DAYS), 0.15, 1.0);
             double sampleWeight = sig.weight * recencyDecay;
-            Map<String, Double> feat = extractFeatures(item, idf, currentYear);
+            String itemKey = item.canonicalKey();
+            Map<String, Double> feat = featureCache.get(itemKey);
+            SparseVec svec = sparseCache.get(itemKey);
+            if (feat == null) {
+                feat = extractFeatures(item, idf, currentYear, item.synopsisTokens());
+                featureCache.put(itemKey, feat);
+                svec = encodeSparse(feat, vocab, true);
+                sparseCache.put(itemKey, svec);
+            }
             if (feat.isEmpty()) continue;
 
             if (sig.label > 0) {
                 posCount++;
                 effectiveInteractions += sig.label * sampleWeight;
                 double targetP = 0.5 + 0.5 * sig.label; // (0.5..1.0]
-                examples.add(new TrainExample(feat, targetP, sampleWeight));
+                examples.add(new TrainExample(svec, targetP, sampleWeight));
                 addScaled(centroid, feat, sig.label * sampleWeight);
                 positiveSeeds.add(new SeedEntry(item, sig.label * sampleWeight, sig.timestampMs));
 
@@ -827,7 +978,7 @@ final class RecommendationEngine {
                 effectiveInteractions += 0.5 * Math.abs(sig.label) * sampleWeight;
                 double targetP = Math.max(0.0, 0.5 + 0.5 * sig.label); // [0.0..0.5)
                 double negBoost = "dismiss".equals(sig.source) ? 1.45 : 1.0;
-                examples.add(new TrainExample(feat, targetP, sampleWeight * negBoost));
+                examples.add(new TrainExample(svec, targetP, sampleWeight * negBoost));
                 addScaled(centroid, feat, 0.75 * sig.label * sampleWeight * negBoost);
             }
         }
@@ -836,8 +987,8 @@ final class RecommendationEngine {
         String cleanPref = StreamSniffer.canonicalLanguage(preferredLanguage);
         if (cleanPref != null) {
             langAff.put(cleanPref, langAff.getOrDefault(cleanPref, 0.0) + 1.8);
-            centroid.put("lang:" + cleanPref.toLowerCase(Locale.ROOT),
-                centroid.getOrDefault("lang:" + cleanPref.toLowerCase(Locale.ROOT), 0.0) + 0.65);
+            String lk = "lang:" + cleanPref.toLowerCase(Locale.ROOT);
+            centroid.put(lk, centroid.getOrDefault(lk, 0.0) + 0.65);
             if (SOUTH_INDIAN.contains(cleanPref)) {
                 centroid.put("cluster:south_indian", centroid.getOrDefault("cluster:south_indian", 0.0) + 0.25);
             }
@@ -848,21 +999,27 @@ final class RecommendationEngine {
         }
 
         Map<String, Double> normCentroid = l2Normalize(centroid);
+        for (String ck : normCentroid.keySet()) {
+            if (!vocab.containsKey(ck)) vocab.put(ck, vocab.size());
+        }
+        int vocabSize = vocab.size();
+        double[] centroidDense = new double[vocabSize];
+        for (Map.Entry<String, Double> ce : normCentroid.entrySet()) {
+            Integer id = vocab.get(ce.getKey());
+            if (id != null) centroidDense[id] = ce.getValue();
+        }
 
         // Calibrated background negative sampling so SGD logistic regression stays sharply discriminative
         if (posCount > 0 && negCount < posCount * 2) {
             int needed = Math.min(18, Math.max(4, posCount * 2 - negCount));
-            List<MediaItem> bgCandidates = new ArrayList<>();
+            List<BgEntry> scoredBg = new ArrayList<>(pool.size());
             for (MediaItem m : pool) {
-                if (mergedSignals.containsKey(m.canonicalKey())) continue;
-                bgCandidates.add(m);
-            }
-            // Deterministic low-similarity selection (no RNG jitter between renders)
-            List<BgEntry> scoredBg = new ArrayList<>(bgCandidates.size());
-            for (MediaItem m : bgCandidates) {
-                Map<String, Double> f = extractFeatures(m, idf, currentYear);
-                double sim = dot(normCentroid, f);
-                if (sim < 0.16) scoredBg.add(new BgEntry(f, sim, m.canonicalKey()));
+                String ck = m.canonicalKey();
+                if (mergedSignals.containsKey(ck)) continue;
+                SparseVec sv = sparseCache.get(ck);
+                if (sv == null) continue;
+                double sim = dotDense(centroidDense, sv);
+                if (sim < 0.16) scoredBg.add(new BgEntry(sv, sim, ck));
             }
             scoredBg.sort((a, b) -> {
                 int c = Double.compare(a.sim, b.sim);
@@ -873,35 +1030,40 @@ final class RecommendationEngine {
             }
         }
 
-        // Train on-device L2-regularized Logistic Regression via SGD (30 deterministic epochs)
-        Map<String, Double> weights = new HashMap<>();
+        // Train on-device L2-regularized Logistic Regression via flat-array SGD (zero HashMap/Double boxing!)
+        double[] weightsDense = new double[vocabSize];
         double bias = 0.0;
-        if (!examples.isEmpty()) {
+        if (!examples.isEmpty() && vocabSize > 0) {
             final int epochs = 30;
             final double l2 = 0.08;
             for (int ep = 0; ep < epochs; ep++) {
                 double lr = 0.36 / (1.0 + 0.045 * ep);
-                // Apply L2 weight decay once per epoch
                 double decayFactor = Math.max(0.0, 1.0 - lr * l2);
-                for (Map.Entry<String, Double> we : weights.entrySet()) {
-                    we.setValue(we.getValue() * decayFactor);
+                for (int j = 0; j < vocabSize; j++) {
+                    weightsDense[j] *= decayFactor;
                 }
-                for (TrainExample ex : examples) {
+                for (int eIdx = 0; eIdx < examples.size(); eIdx++) {
+                    TrainExample ex = examples.get(eIdx);
+                    int[] fIdx = ex.features.idx;
+                    float[] fVal = ex.features.val;
                     double z = bias;
-                    for (Map.Entry<String, Double> fe : ex.features.entrySet()) {
-                        Double w = weights.get(fe.getKey());
-                        if (w != null) z += w * fe.getValue();
+                    for (int k = 0; k < fIdx.length; k++) {
+                        z += weightsDense[fIdx[k]] * fVal[k];
                     }
                     double pred = sigmoid(z);
                     double err = (pred - ex.targetProb) * ex.weight;
                     bias -= lr * 0.45 * err;
-                    for (Map.Entry<String, Double> fe : ex.features.entrySet()) {
-                        String fk = fe.getKey();
-                        double cur = weights.getOrDefault(fk, 0.0);
-                        weights.put(fk, cur - lr * err * fe.getValue());
+                    double step = lr * err;
+                    for (int k = 0; k < fIdx.length; k++) {
+                        weightsDense[fIdx[k]] -= step * fVal[k];
                     }
                 }
             }
+        }
+        Map<String, Double> weights = new HashMap<>();
+        for (Map.Entry<String, Integer> ve : vocab.entrySet()) {
+            double wv = weightsDense[ve.getValue()];
+            if (Math.abs(wv) > 1e-6) weights.put(ve.getKey(), wv);
         }
 
         // Normalize language affinity to [0..1]
@@ -924,7 +1086,8 @@ final class RecommendationEngine {
         return new TrainedModel(
             weights, bias, normCentroid, langAff, genreAff, peopleAff, idf,
             alpha, posCount, negCount, dismissed, completed, activeWatch, topSeeds,
-            cleanPref != null ? cleanPref : "Original"
+            cleanPref != null ? cleanPref : "Original", featureCache,
+            vocab, weightsDense, centroidDense, sparseCache
         );
     }
 
@@ -932,15 +1095,23 @@ final class RecommendationEngine {
 
     static ScoredItem scoreItem(MediaItem m, TrainedModel model, long nowMs, boolean emphasizeFreshness) {
         int currentYear = yearOf(nowMs);
-        Map<String, Double> feat = extractFeatures(m, model.idf, currentYear);
-
         double bq = bayesianQuality(m);
         double qNorm = clamp((bq - 5.8) / 3.2, 0.0, 1.0);
         double popNorm = clamp(Math.log1p(notorietyScore(m)) / Math.log1p(650.0), 0.0, 1.0);
         double fresh = freshnessScore(m, nowMs);
 
-        double prob = model.positiveCount > 0 ? model.predictProbability(feat) : 0.5;
-        double cos = model.tasteCentroid.isEmpty() ? 0.0 : clamp((dot(model.tasteCentroid, feat) + 0.15) / 0.85, 0.0, 1.0);
+        double prob;
+        double cos;
+        if (model.vocab != null) {
+            SparseVec sv = model.sparseFor(m, currentYear);
+            prob = model.positiveCount > 0 ? model.predictProbability(sv) : 0.5;
+            cos = (model.centroidDense == null || model.tasteCentroid.isEmpty()) ? 0.0
+                : clamp((dotDense(model.centroidDense, sv) + 0.15) / 0.85, 0.0, 1.0);
+        } else {
+            Map<String, Double> feat = model.featuresFor(m, currentYear);
+            prob = model.positiveCount > 0 ? model.predictProbability(feat) : 0.5;
+            cos = model.tasteCentroid.isEmpty() ? 0.0 : clamp((dot(model.tasteCentroid, feat) + 0.15) / 0.85, 0.0, 1.0);
+        }
 
         double langBoost = computeLanguageBoost(m, model);
         double alpha = model.personalizationAlpha;
@@ -972,30 +1143,31 @@ final class RecommendationEngine {
         }
         int poolCap = Math.min(ranked.size(), Math.max(limit * 4, 48));
         List<ScoredItem> pool = new ArrayList<>(ranked.subList(0, poolCap));
-        List<Map<String, Double>> poolFeats = new ArrayList<>(pool.size());
-        for (ScoredItem si : pool) poolFeats.add(extractFeatures(si.item, model.idf, currentYear));
+        int n = pool.size();
+        boolean useSparse = model != null && model.vocab != null;
+        SparseVec[] sparseFeats = useSparse ? new SparseVec[n] : null;
+        List<Map<String, Double>> mapFeats = useSparse ? null : new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            if (useSparse) sparseFeats[i] = model.sparseFor(pool.get(i).item, currentYear);
+            else mapFeats.add(model.featuresFor(pool.get(i).item, currentYear));
+        }
 
         List<ScoredItem> selected = new ArrayList<>(limit);
-        List<Map<String, Double>> selectedFeats = new ArrayList<>(limit);
-        boolean[] used = new boolean[pool.size()];
+        boolean[] used = new boolean[n];
+        double[] maxSimSoFar = new double[n]; // Incremental MMR: O(limit * poolCap) instead of O(limit^2 * poolCap)!
 
-        // Normalize scores into [0..1] for stable MMR tradeoff
         double maxS = pool.get(0).totalScore;
-        double minS = pool.get(pool.size() - 1).totalScore;
+        double minS = pool.get(n - 1).totalScore;
         double span = Math.max(1e-6, maxS - minS);
+        double[] normRel = new double[n];
+        for (int i = 0; i < n; i++) normRel[i] = (pool.get(i).totalScore - minS) / span;
 
-        for (int step = 0; step < limit && step < pool.size(); step++) {
+        for (int step = 0; step < limit && step < n; step++) {
             int bestIdx = -1;
             double bestVal = Double.NEGATIVE_INFINITY;
-            for (int i = 0; i < pool.size(); i++) {
+            for (int i = 0; i < n; i++) {
                 if (used[i]) continue;
-                double normRel = (pool.get(i).totalScore - minS) / span;
-                double maxSim = 0.0;
-                for (Map<String, Double> sf : selectedFeats) {
-                    double sim = dot(poolFeats.get(i), sf);
-                    if (sim > maxSim) maxSim = sim;
-                }
-                double mmr = step == 0 ? normRel : (lambda * normRel - (1.0 - lambda) * maxSim);
+                double mmr = step == 0 ? normRel[i] : (lambda * normRel[i] - (1.0 - lambda) * maxSimSoFar[i]);
                 if (mmr > bestVal) {
                     bestVal = mmr;
                     bestIdx = i;
@@ -1004,7 +1176,23 @@ final class RecommendationEngine {
             if (bestIdx < 0) break;
             used[bestIdx] = true;
             selected.add(pool.get(bestIdx));
-            selectedFeats.add(poolFeats.get(bestIdx));
+            if (step + 1 < limit) {
+                if (useSparse) {
+                    SparseVec picked = sparseFeats[bestIdx];
+                    for (int i = 0; i < n; i++) {
+                        if (used[i]) continue;
+                        double sim = dotSparse(sparseFeats[i], picked);
+                        if (sim > maxSimSoFar[i]) maxSimSoFar[i] = sim;
+                    }
+                } else {
+                    Map<String, Double> picked = mapFeats.get(bestIdx);
+                    for (int i = 0; i < n; i++) {
+                        if (used[i]) continue;
+                        double sim = dot(mapFeats.get(i), picked);
+                        if (sim > maxSimSoFar[i]) maxSimSoFar[i] = sim;
+                    }
+                }
+            }
         }
         return selected;
     }
@@ -1013,8 +1201,10 @@ final class RecommendationEngine {
                                       long nowMs, int limit) {
         if (seed == null || pool == null || pool.isEmpty()) return Collections.emptyList();
         int currentYear = yearOf(nowMs);
+        boolean useSparse = model != null && model.vocab != null;
         Map<String, Double> idf = model != null && !model.idf.isEmpty() ? model.idf : computeIdf(pool);
-        Map<String, Double> seedFeat = extractFeatures(seed, idf, currentYear);
+        SparseVec seedSparse = useSparse ? model.sparseFor(seed, currentYear) : null;
+        Map<String, Double> seedFeat = useSparse ? null : (model != null ? model.featuresFor(seed, currentYear) : extractFeatures(seed, idf, currentYear));
         String seedKey = seed.canonicalKey();
 
         List<ScoredItem> scored = new ArrayList<>();
@@ -1025,8 +1215,13 @@ final class RecommendationEngine {
             // Match same media type primarily, allow strong crossover only if both anime
             if (!m.type.equals(seed.type) && !(m.isAnime() && seed.isAnime())) continue;
 
-            Map<String, Double> feat = extractFeatures(m, idf, currentYear);
-            double sim = dot(seedFeat, feat);
+            double sim;
+            if (useSparse) {
+                sim = dotSparse(seedSparse, model.sparseFor(m, currentYear));
+            } else {
+                Map<String, Double> feat = model != null ? model.featuresFor(m, currentYear) : extractFeatures(m, idf, currentYear);
+                sim = dot(seedFeat, feat);
+            }
             if (sim < 0.08) continue;
 
             double bq = bayesianQuality(m);
@@ -1439,6 +1634,17 @@ final class RecommendationEngine {
         return sig.snapshot;
     }
 
+    private static Map<String, Double> l2NormalizeInPlace(Map<String, Double> v) {
+        double normSq = 0.0;
+        for (double val : v.values()) normSq += val * val;
+        if (normSq <= 1e-12) return Collections.emptyMap();
+        double inv = 1.0 / Math.sqrt(normSq);
+        for (Map.Entry<String, Double> e : v.entrySet()) {
+            e.setValue(e.getValue() * inv);
+        }
+        return v;
+    }
+
     private static Map<String, Double> l2Normalize(Map<String, Double> v) {
         double normSq = 0.0;
         for (double val : v.values()) normSq += val * val;
@@ -1508,17 +1714,93 @@ final class RecommendationEngine {
         return Math.max(lo, Math.min(hi, v));
     }
 
+    // Zero-allocation exact proleptic Gregorian UTC year from Unix epoch milliseconds (Howard Hinnant civil_from_days)
     private static int yearOf(long epochMs) {
-        Calendar cal = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
-        cal.setTimeInMillis(epochMs);
-        return cal.get(Calendar.YEAR);
+        long z = Math.floorDiv(epochMs, DAY_MS) + 719468L;
+        long era = (z >= 0 ? z : z - 146096L) / 146097L;
+        long doe = z - era * 146097L;
+        long yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L;
+        long y = yoe + era * 400L;
+        long doy = doe - (365L * yoe + yoe / 4L - yoe / 100L);
+        long mp = (5L * doy + 2L) / 153L;
+        long m = mp + (mp < 10 ? 3 : -9);
+        return (int) (y + (m <= 2 ? 1 : 0));
+    }
+
+    private static SparseVec encodeSparse(Map<String, Double> feat, Map<String, Integer> vocab, boolean growVocab) {
+        if (feat == null || feat.isEmpty()) return SparseVec.EMPTY;
+        int n = feat.size();
+        int[] rawIdx = new int[n];
+        float[] rawVal = new float[n];
+        int count = 0;
+        for (Map.Entry<String, Double> e : feat.entrySet()) {
+            String k = e.getKey();
+            Integer id = vocab.get(k);
+            if (id == null) {
+                if (!growVocab) continue;
+                id = vocab.size();
+                vocab.put(k, id);
+            }
+            rawIdx[count] = id;
+            rawVal[count] = e.getValue().floatValue();
+            count++;
+        }
+        if (count == 0) return SparseVec.EMPTY;
+        // Insertion sort (tiny ~20-element vectors -> fastest possible, zero Comparator allocations!)
+        for (int i = 1; i < count; i++) {
+            int key = rawIdx[i];
+            float v = rawVal[i];
+            int j = i - 1;
+            while (j >= 0 && rawIdx[j] > key) {
+                rawIdx[j + 1] = rawIdx[j];
+                rawVal[j + 1] = rawVal[j];
+                j--;
+            }
+            rawIdx[j + 1] = key;
+            rawVal[j + 1] = v;
+        }
+        if (count == n) return new SparseVec(rawIdx, rawVal);
+        return new SparseVec(Arrays.copyOf(rawIdx, count), Arrays.copyOf(rawVal, count));
+    }
+
+    private static double dotDense(double[] dense, SparseVec sv) {
+        int[] idx = sv.idx;
+        float[] val = sv.val;
+        int len = idx.length;
+        int dlen = dense.length;
+        double sum = 0.0;
+        for (int i = 0; i < len; i++) {
+            int k = idx[i];
+            if (k < dlen) sum += dense[k] * val[i];
+        }
+        return sum;
+    }
+
+    private static double dotSparse(SparseVec a, SparseVec b) {
+        int[] ai = a.idx, bi = b.idx;
+        float[] av = a.val, bv = b.val;
+        int i = 0, j = 0, an = ai.length, bn = bi.length;
+        double sum = 0.0;
+        while (i < an && j < bn) {
+            int ka = ai[i], kb = bi[j];
+            if (ka == kb) {
+                sum += av[i] * bv[j];
+                i++;
+                j++;
+            } else if (ka < kb) {
+                i++;
+            } else {
+                j++;
+            }
+        }
+        return sum;
     }
 
     private static final class TrainExample {
-        final Map<String, Double> features;
+        final SparseVec features;
         final double targetProb;
         final double weight;
-        TrainExample(Map<String, Double> features, double targetProb, double weight) {
+        TrainExample(SparseVec features, double targetProb, double weight) {
             this.features = features;
             this.targetProb = targetProb;
             this.weight = weight;
@@ -1537,10 +1819,10 @@ final class RecommendationEngine {
     }
 
     private static final class BgEntry {
-        final Map<String, Double> feat;
+        final SparseVec feat;
         final double sim;
         final String key;
-        BgEntry(Map<String, Double> feat, double sim, String key) {
+        BgEntry(SparseVec feat, double sim, String key) {
             this.feat = feat;
             this.sim = sim;
             this.key = key;

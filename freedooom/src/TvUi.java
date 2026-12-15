@@ -34,9 +34,19 @@ final class TvUi {
     static final int INK_DARK = 0xff090909;
     static final Interpolator EASE = new PathInterpolator(0.2f, 0f, 0f, 1f);
 
-    private static Typeface fontDisplay, fontSemi, fontMedium, fontRegular;
+    private static volatile Typeface fontDisplay, fontSemi, fontMedium, fontRegular;
 
     private TvUi() {}
+
+    /** Pre-warms native TTF fonts on a background thread during startup so dialogs/controls never stall the UI thread. */
+    static void warmFonts(Context context) {
+        if (context == null) return;
+        Context app = context.getApplicationContext();
+        display(app);
+        semi(app);
+        medium(app);
+        regular(app);
+    }
 
     private static Typeface loadFont(Context context, String asset, Typeface fallback) {
         try {

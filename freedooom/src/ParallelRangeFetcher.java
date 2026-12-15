@@ -38,6 +38,7 @@ final class ParallelRangeFetcher {
     private static final int HEADER_PROLOGUE_THRESHOLD = 64 * 1024; // wait until >64 KB read on offset=0 before parallel fan-out
     private static final long EOF_CUES_WINDOW_BYTES = 2_097_152L;   // last 2 MB of file (MKV Cues) -> stay single-connection
     private static final int MAX_POOLED_BUFFERS = 16;
+    private static final int TAIL_CACHE_SIZE = 256 * 1024; // 256 KB EOF cache (covers MKV Cues seek table -> 0ms!)
     private static final int CONNECT_TIMEOUT_MS = 7000;
     private static final int READ_TIMEOUT_MS = 12000;
     private static final int MAX_CHUNK_RETRIES = 2;
@@ -46,6 +47,7 @@ final class ParallelRangeFetcher {
     // Remembers measured single-connection Mbps per host so fast CDNs (e.g. 146 Mbps R2) stay on 1 continuous
     // zero-overhead HTTP 206 stream (sub-second 4K seeks!) while throttled hosts (2.8 Mbps R2) launch 14 workers immediately.
     private static final ConcurrentHashMap<String, Double> HOST_CONN_MBPS = new ConcurrentHashMap<>();
+    private static volatile boolean hostSpeedsDirty = false;
 
     static boolean isLoopbackHost(String host) {
         if (host == null) return false;
@@ -60,6 +62,41 @@ final class ParallelRangeFetcher {
         return v != null ? v : 0.0;
     }
 
+    static String exportHostSpeeds() {
+        hostSpeedsDirty = false;
+        if (HOST_CONN_MBPS.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        for (Map.Entry<String, Double> e : HOST_CONN_MBPS.entrySet()) {
+            if (count >= 24) break;
+            String h = e.getKey();
+            Double v = e.getValue();
+            if (h == null || h.isEmpty() || isLoopbackHost(h) || v == null || v <= 0.1 || v > 2000.0) continue;
+            if (sb.length() > 0) sb.append(';');
+            sb.append(h).append('=').append(String.format(java.util.Locale.US, "%.1f", v));
+            count++;
+        }
+        return sb.toString();
+    }
+
+    static boolean hasDirtyHostSpeeds() {
+        return hostSpeedsDirty;
+    }
+
+    static void loadHostSpeeds(String serialized) {
+        if (serialized == null || serialized.isEmpty()) return;
+        for (String entry : serialized.split(";")) {
+            int eq = entry.indexOf('=');
+            if (eq <= 0 || eq + 1 >= entry.length()) continue;
+            String h = entry.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
+            if (h.isEmpty() || isLoopbackHost(h)) continue;
+            try {
+                double v = Double.parseDouble(entry.substring(eq + 1).trim());
+                if (v > 0.1 && v <= 2000.0) HOST_CONN_MBPS.put(h, v);
+            } catch (NumberFormatException ignored) {}
+        }
+    }
+
     private static void recordHostConnMbps(String url, double mbps) {
         if (mbps <= 0.0) return;
         String host = StreamBackend.safeHost(url);
@@ -68,6 +105,7 @@ final class ParallelRangeFetcher {
         Double prev = HOST_CONN_MBPS.get(key);
         double next = prev == null ? mbps : (prev * 0.6 + mbps * 0.4);
         HOST_CONN_MBPS.put(key, next);
+        if (!isLoopbackHost(key)) hostSpeedsDirty = true;
     }
 
     private static final AtomicInteger THREAD_ID = new AtomicInteger(1);
@@ -83,13 +121,155 @@ final class ParallelRangeFetcher {
     private static final ConcurrentLinkedQueue<byte[]> BUFFER_POOL = new ConcurrentLinkedQueue<>();
     private static final AtomicInteger POOLED_COUNT = new AtomicInteger(0);
 
-    // 1-slot head cache: retains first 768 KB of the active stream so MKV SeekHead -> EOF Cues -> Cluster resume is 0ms!
+    // 1-slot head + tail caches: retain first 768 KB + last 256 KB (MKV Cues) so Play -> SeekHead -> Cues -> Cluster #1 is 0ms!
     private static final Object HEAD_CACHE_LOCK = new Object();
     private static String cachedHeadUrl = "";
     private static String cachedHeadResolvedUrl = "";
     private static long cachedHeadTotalLen = -1L;
     private static byte[] cachedHeadBytes = null;
     private static int cachedHeadLen = 0;
+
+    private static String cachedTailUrl = "";
+    private static String cachedTailResolvedUrl = "";
+    private static long cachedTailStartByte = -1L;
+    private static long cachedTailTotalLen = -1L;
+    private static byte[] cachedTailBytes = null;
+    private static int cachedTailLen = 0;
+    private static volatile String activePrewarmUrl = "";
+
+    static void clearCaches() {
+        synchronized (HEAD_CACHE_LOCK) {
+            cachedHeadUrl = "";
+            cachedHeadResolvedUrl = "";
+            cachedHeadTotalLen = -1L;
+            cachedHeadBytes = null;
+            cachedHeadLen = 0;
+            cachedTailUrl = "";
+            cachedTailResolvedUrl = "";
+            cachedTailStartByte = -1L;
+            cachedTailTotalLen = -1L;
+            cachedTailBytes = null;
+            cachedTailLen = 0;
+            activePrewarmUrl = "";
+        }
+    }
+
+    static boolean isHeadCached(String url) {
+        if (url == null || url.isEmpty()) return false;
+        synchronized (HEAD_CACHE_LOCK) {
+            return url.equals(cachedHeadUrl) && cachedHeadBytes != null && cachedHeadLen >= 4096;
+        }
+    }
+
+    static boolean isTailCached(String url) {
+        if (url == null || url.isEmpty()) return false;
+        synchronized (HEAD_CACHE_LOCK) {
+            return url.equals(cachedTailUrl) && cachedTailBytes != null && cachedTailLen >= 1024;
+        }
+    }
+
+    /**
+     * Proactively warms HEAD (0..768 KB) and TAIL (EOF-256 KB..EOF MKV Cues) in RAM while the user
+     * views details or focuses the Hero, eliminating all 3 serial startup round trips when Play is pressed.
+     */
+    static void prewarm(String url, Map<String, String> headers) {
+        if (!shouldAccelerateUrl(url, -1L)) return;
+        synchronized (HEAD_CACHE_LOCK) {
+            if (url.equals(cachedHeadUrl) && cachedHeadLen >= CHUNK_SIZE && url.equals(cachedTailUrl) && cachedTailLen > 0) {
+                return;
+            }
+            if (url.equals(activePrewarmUrl)) return;
+            activePrewarmUrl = url;
+        }
+        final Map<String, String> hdrCopy = headers != null ? new LinkedHashMap<>(headers) : Collections.emptyMap();
+        WORKER_POOL.execute(() -> {
+            try {
+                prewarmBlocking(url, hdrCopy);
+            } catch (Throwable ignored) {
+            } finally {
+                synchronized (HEAD_CACHE_LOCK) {
+                    if (url.equals(activePrewarmUrl)) activePrewarmUrl = "";
+                }
+            }
+        });
+    }
+
+    static boolean prewarmBlocking(String url, Map<String, String> headers) {
+        if (!shouldAccelerateUrl(url, -1L)) return false;
+        ParallelRangeFetcher helper = new ParallelRangeFetcher(url, headers, 0L, CHUNK_SIZE, 1);
+        HttpURLConnection headConn = null;
+        boolean headDrained = false;
+        long totalLen = -1L;
+        String finalUrl = url;
+        try {
+            headConn = helper.openRangeConnection(url, 0L, CHUNK_SIZE - 1L);
+            int code = headConn.getResponseCode();
+            finalUrl = headConn.getURL().toString();
+            if (code != 206) {
+                return false;
+            }
+            totalLen = parseContentRangeTotal(headConn.getHeaderField("Content-Range"));
+            long t0 = System.nanoTime();
+            byte[] buf = new byte[CHUNK_SIZE];
+            int filled = 0;
+            try (InputStream in = headConn.getInputStream()) {
+                while (filled < buf.length) {
+                    int n = in.read(buf, filled, buf.length - filled);
+                    if (n < 0) break;
+                    filled += n;
+                }
+            }
+            headDrained = (filled >= CHUNK_SIZE || (totalLen > 0 && filled >= totalLen));
+            long elapsedNs = System.nanoTime() - t0;
+            if (filled >= 65536 && elapsedNs > 0L) {
+                double mbps = (filled * 8.0) / (elapsedNs / 1000.0);
+                recordHostConnMbps(finalUrl, mbps);
+            }
+            if (filled >= 4096 && totalLen > CHUNK_SIZE) {
+                saveHeadCache(url, finalUrl, totalLen, buf, filled);
+            } else {
+                return false;
+            }
+        } catch (IOException e) {
+            return false;
+        } finally {
+            if (headConn != null && !headDrained) {
+                try { headConn.disconnect(); } catch (Exception ignored) {}
+            }
+        }
+
+        // Immediately warm EOF Tail Cache (last 256 KB = MKV Cues seek table) reusing the hot Keep-Alive socket!
+        if (totalLen > CHUNK_SIZE + TAIL_CACHE_SIZE) {
+            long tailStart = totalLen - TAIL_CACHE_SIZE;
+            HttpURLConnection tailConn = null;
+            boolean tailDrained = false;
+            try {
+                tailConn = helper.openRangeConnection(finalUrl, tailStart, totalLen - 1L);
+                int code = tailConn.getResponseCode();
+                if (code == 206) {
+                    byte[] tbuf = new byte[TAIL_CACHE_SIZE];
+                    int tfilled = 0;
+                    try (InputStream in = tailConn.getInputStream()) {
+                        while (tfilled < tbuf.length) {
+                            int n = in.read(tbuf, tfilled, tbuf.length - tfilled);
+                            if (n < 0) break;
+                            tfilled += n;
+                        }
+                    }
+                    tailDrained = (tfilled >= TAIL_CACHE_SIZE);
+                    if (tfilled >= 1024) {
+                        saveTailCache(url, finalUrl, tailStart, totalLen, tbuf, tfilled);
+                    }
+                }
+            } catch (IOException ignored) {
+            } finally {
+                if (tailConn != null && !tailDrained) {
+                    try { tailConn.disconnect(); } catch (Exception ignored) {}
+                }
+            }
+        }
+        return true;
+    }
 
     private static byte[] acquireBuffer() {
         byte[] b = BUFFER_POOL.poll();
@@ -146,6 +326,11 @@ final class ParallelRangeFetcher {
     private HttpURLConnection passthroughConn;
     private InputStream passthroughIn;
 
+    // Zero-socket in-RAM mode (used for instant 0ms EOF TAIL_CACHE Cues hits)
+    private byte[] memBytes;
+    private int memPos;
+    private int memEnd;
+
     // Parallel chunked sliding-window state
     private final Object windowLock = new Object();
     private final Map<Long, ChunkSlot> slots = new LinkedHashMap<>();
@@ -180,18 +365,95 @@ final class ParallelRangeFetcher {
         return true;
     }
 
-    /** Opens the stream, uses instant 0ms head cache when resuming after MKV Cues, and ramps parallel workers on playback. */
+    /** Opens the stream, uses instant 0ms TAIL/HEAD RAM caches when pre-warmed, and ramps parallel workers on playback. */
     long open() throws IOException {
         if (closed) throw new IOException("Fetcher already closed");
         aggWindowStartNs = System.nanoTime();
 
-        // Bypass multi-worker overhead on tiny Range peeks (e.g. MKV SeekHead / Cues index)
+        // 1. Instant 0ms EOF TAIL_CACHE hit (Matroska Cues index at EOF -> ZERO network round trips!)
+        byte[] tailHit = null;
+        int tailOff = 0;
+        int tailAvail = 0;
+        long tailTotal = -1L;
+        String tailResolved = null;
+        synchronized (HEAD_CACHE_LOCK) {
+            if (originalUrl.equals(cachedTailUrl) && cachedTailBytes != null && cachedTailLen > 0
+                    && openOffset >= cachedTailStartByte && openOffset < cachedTailStartByte + cachedTailLen) {
+                int rel = (int) (openOffset - cachedTailStartByte);
+                int avail = cachedTailLen - rel;
+                long needed = requestedLength > 0 ? requestedLength : (cachedTailTotalLen - openOffset);
+                if (needed <= avail) {
+                    tailHit = cachedTailBytes;
+                    tailOff = rel;
+                    tailAvail = (int) needed;
+                    tailTotal = cachedTailTotalLen;
+                    tailResolved = cachedTailResolvedUrl;
+                }
+            }
+        }
+        if (tailHit != null && tailAvail > 0) {
+            resolvedUrl = tailResolved != null && !tailResolved.isEmpty() ? tailResolved : originalUrl;
+            totalResourceLength = tailTotal;
+            passthroughMode = true;
+            memBytes = tailHit;
+            memPos = tailOff;
+            memEnd = tailOff + tailAvail;
+            bytesRemaining = tailAvail;
+            return bytesRemaining;
+        }
+
+        // 2. Instant 0ms HEAD_CACHE hit for BOTH offset=0 (MKV SeekHead probe -> zero HTTP!) AND 0<offset<768KB (Cluster #1 resume!)
+        byte[] hitBytes = null;
+        int hitLen = 0;
+        long hitTotal = -1L;
+        String hitResolved = null;
+        if (openOffset >= 0 && openOffset < CHUNK_SIZE) {
+            synchronized (HEAD_CACHE_LOCK) {
+                if (originalUrl.equals(cachedHeadUrl) && cachedHeadBytes != null
+                        && cachedHeadLen > openOffset && cachedHeadTotalLen > CHUNK_SIZE) {
+                    int avail = (int) (cachedHeadLen - openOffset);
+                    if (requestedLength <= 0 || requestedLength <= avail) {
+                        hitLen = requestedLength > 0 ? (int) requestedLength : avail;
+                        hitBytes = acquireBuffer();
+                        System.arraycopy(cachedHeadBytes, (int) openOffset, hitBytes, 0, hitLen);
+                        hitTotal = cachedHeadTotalLen;
+                        hitResolved = cachedHeadResolvedUrl;
+                    }
+                }
+            }
+        }
+        if (hitBytes != null) {
+            resolvedUrl = hitResolved != null && !hitResolved.isEmpty() ? hitResolved : originalUrl;
+            totalResourceLength = hitTotal;
+            headCacheHitOffsetLen = hitLen;
+            long availFromOffset = Math.max(0L, hitTotal - openOffset);
+            bytesRemaining = requestedLength > 0 ? Math.min(requestedLength, availFromOffset) : availFromOffset;
+            double hostMbps = knownHostConnMbps(resolvedUrl);
+            targetWorkers = initialWorkersFor(hitTotal, hostMbps);
+            ChunkSlot slot0 = new ChunkSlot(0L, openOffset, hitLen);
+            slot0.data = hitBytes;
+            slot0.filled = hitLen;
+            slot0.complete = true;
+            // On byte-0 open, defer opening ANY network socket until caller reads >64 KB (MKV SeekHead reads ~30KB then jumps to EOF Cues!)
+            deferFanOutUntilPrologue = (openOffset == 0L && (requestedLength <= 0 || requestedLength > HEADER_PROLOGUE_THRESHOLD));
+            fanOutStarted = !deferFanOutUntilPrologue;
+            synchronized (windowLock) {
+                slots.put(0L, slot0);
+                nextScheduleChunk = 1L;
+                if (fanOutStarted && (requestedLength <= 0 || requestedLength > hitLen)) {
+                    scheduleMoreWorkersLocked();
+                }
+            }
+            return bytesRemaining;
+        }
+
+        // Bypass multi-worker overhead on tiny Range peeks (e.g. MKV SeekHead / Cues index when not pre-warmed)
         if (requestedLength > 0 && requestedLength <= SMALL_RANGE_BYPASS_BYTES) {
             return openPassthrough(openOffset, requestedLength);
         }
 
-        // Fast-host optimization: if this CDN already proved >=35 Mbps on 1 TCP connection (e.g. 146 Mbps R2),
-        // stream directly on 1 continuous HTTP 206 socket instead of hammering 32-bit TV CPUs with 10 TLS handshakes!
+        // Fast-host optimization: if this CDN already proved >=22 Mbps on 1 TCP connection (e.g. 146 Mbps R2),
+        // stream directly on 1 continuous HTTP 206 socket for seeks beyond HeadCache!
         String origHost = StreamBackend.safeHost(originalUrl);
         double knownHostMbps = knownHostConnMbps(originalUrl);
         if (knownHostMbps <= 0.0) {
@@ -209,45 +471,6 @@ final class ParallelRangeFetcher {
                 }
             }
             return openPassthroughOnUrl(targetUrl, openOffset, requestedLength);
-        }
-
-        // Fast 0ms head-cache hit: after MKV reads SeekHead (0..30KB) and Cues (EOF), it seeks right back to ~32KB!
-        byte[] hitBytes = null;
-        int hitLen = 0;
-        long hitTotal = -1L;
-        String hitResolved = null;
-        if (openOffset > 0 && openOffset < CHUNK_SIZE) {
-            synchronized (HEAD_CACHE_LOCK) {
-                if (originalUrl.equals(cachedHeadUrl) && cachedHeadBytes != null
-                        && cachedHeadLen > openOffset && cachedHeadTotalLen > CHUNK_SIZE) {
-                    hitLen = (int) (cachedHeadLen - openOffset);
-                    hitBytes = acquireBuffer();
-                    System.arraycopy(cachedHeadBytes, (int) openOffset, hitBytes, 0, hitLen);
-                    hitTotal = cachedHeadTotalLen;
-                    hitResolved = cachedHeadResolvedUrl;
-                }
-            }
-        }
-        if (hitBytes != null) {
-            resolvedUrl = hitResolved != null && !hitResolved.isEmpty() ? hitResolved : originalUrl;
-            totalResourceLength = hitTotal;
-            headCacheHitOffsetLen = hitLen;
-            long availFromOffset = Math.max(0L, hitTotal - openOffset);
-            bytesRemaining = requestedLength > 0 ? Math.min(requestedLength, availFromOffset) : availFromOffset;
-            double hostMbps = knownHostConnMbps(resolvedUrl);
-            targetWorkers = initialWorkersFor(hitTotal, hostMbps);
-            ChunkSlot slot0 = new ChunkSlot(0L, openOffset, hitLen);
-            slot0.data = hitBytes;
-            slot0.filled = hitLen;
-            slot0.complete = true;
-            synchronized (windowLock) {
-                slots.put(0L, slot0);
-                // Chunk 1 starts cleanly right after the cached head bytes (offset = cachedHeadLen)
-                nextScheduleChunk = 1L;
-                fanOutStarted = true;
-                scheduleMoreWorkersLocked();
-            }
-            return bytesRemaining;
         }
 
         // Detect EOF Cues read (last 2 MB of a known large file) -> stay lightweight single-connection!
@@ -371,6 +594,10 @@ final class ParallelRangeFetcher {
         passthroughConn = conn;
         passthroughIn = conn.getInputStream();
         long contentLen = conn.getContentLengthLong();
+        if (code == 206 && contentLen < 0L) {
+            long total = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+            if (total > offset) contentLen = total - offset;
+        }
         if (code == 200 && offset > 0) {
             skipFully(passthroughIn, offset);
             if (contentLen > 0) contentLen = Math.max(0L, contentLen - offset);
@@ -382,17 +609,16 @@ final class ParallelRangeFetcher {
 
     private long chunkStartByte(long chunkIdx) {
         if (chunkIdx == 0L) return openOffset;
-        // When chunk 0 came from partial HeadCache (slot0.expectedLen < CHUNK_SIZE), align chunk 1 cleanly after slot 0
+        // When chunk 0 came from HeadCache (at offset == 0 or 0 < offset < CHUNK_SIZE), align chunk 1 cleanly after slot 0
+        if (headCacheHitOffsetLen > 0) {
+            return openOffset + headCacheHitOffsetLen + (chunkIdx - 1L) * CHUNK_SIZE;
+        }
         ChunkSlot s0;
         synchronized (windowLock) {
             s0 = slots.get(0L);
         }
         if (openOffset > 0 && openOffset < CHUNK_SIZE && s0 != null && s0.expectedLen < CHUNK_SIZE) {
             return openOffset + s0.expectedLen + (chunkIdx - 1L) * CHUNK_SIZE;
-        }
-        // Check if we opened via head-cache (chunk 0 may already have been consumed and removed)
-        if (openOffset > 0 && openOffset < CHUNK_SIZE && headCacheHitOffsetLen > 0) {
-            return openOffset + headCacheHitOffsetLen + (chunkIdx - 1L) * CHUNK_SIZE;
         }
         return openOffset + chunkIdx * CHUNK_SIZE;
     }
@@ -423,6 +649,16 @@ final class ParallelRangeFetcher {
         if (bytesRemaining == 0L) return -1;
 
         if (passthroughMode) {
+            if (memBytes != null) {
+                int avail = memEnd - memPos;
+                if (avail <= 0) return -1;
+                int n = Math.min(length, avail);
+                System.arraycopy(memBytes, memPos, target, offset, n);
+                memPos += n;
+                readPos += n;
+                if (bytesRemaining > 0) bytesRemaining -= n;
+                return n;
+            }
             int toRead = bytesRemaining > 0 ? (int) Math.min(length, bytesRemaining) : length;
             long readStartNs = System.nanoTime();
             int n = passthroughIn.read(target, offset, toRead);
@@ -504,6 +740,7 @@ final class ParallelRangeFetcher {
     void close() {
         if (closed) return;
         closed = true;
+        memBytes = null;
         if (passthroughIn != null) {
             try { passthroughIn.close(); } catch (Exception ignored) {}
             passthroughIn = null;
@@ -515,7 +752,7 @@ final class ParallelRangeFetcher {
             }
             passthroughConn = null;
         }
-        boolean keepChunk0WarmForHeadCache = (openOffset == 0L && !fanOutStarted && totalResourceLength > CHUNK_SIZE);
+        boolean keepChunk0WarmForHeadCache = (openOffset == 0L && headCacheHitOffsetLen == 0 && !fanOutStarted && totalResourceLength > CHUNK_SIZE);
         if (!keepChunk0WarmForHeadCache) {
             for (HttpURLConnection c : activeConns) {
                 try { c.disconnect(); } catch (Exception ignored) {}
@@ -557,6 +794,21 @@ final class ParallelRangeFetcher {
             cachedHeadTotalLen = totalLen;
             cachedHeadBytes = copy;
             cachedHeadLen = copyLen;
+        }
+    }
+
+    private static void saveTailCache(String url, String resolved, long startByte, long totalLen, byte[] src, int filled) {
+        if (url == null || src == null || filled <= 0 || startByte < 0L) return;
+        int copyLen = Math.min(filled, TAIL_CACHE_SIZE);
+        synchronized (HEAD_CACHE_LOCK) {
+            byte[] copy = new byte[copyLen];
+            System.arraycopy(src, 0, copy, 0, copyLen);
+            cachedTailUrl = url;
+            cachedTailResolvedUrl = resolved != null ? resolved : url;
+            cachedTailStartByte = startByte;
+            cachedTailTotalLen = totalLen;
+            cachedTailBytes = copy;
+            cachedTailLen = copyLen;
         }
     }
 

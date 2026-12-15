@@ -83,8 +83,9 @@ public class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ProviderHealth providerHealth = new ProviderHealth();
 
-    private BackendResolver backendResolver;
-    private CatalogRecommender catalogRecommender;
+    private volatile BackendResolver backendResolver;
+    private volatile CatalogRecommender catalogRecommender;
+    private volatile java.util.concurrent.Future<?> startupInitFuture;
     private final Object recEventLock = new Object();
     private FrameLayout resolverOverlay;
     private TextView resolverStatus;
@@ -111,15 +112,28 @@ public class MainActivity extends Activity {
 
     private AutoStreamPicker autoPicker;
     private SitePointer pointer;
-    private String remoteScript;
+    private volatile String remoteScript = "";
     private PlayerControls controls;
     private NativePlayer nativePlayer;
-    private JSONArray direct, providers;
+    private volatile JSONArray direct, providers;
     private SharedPreferences progress;
     FrameLayout root;
     WebView library, player;
     View full;
     WebChromeClient.CustomViewCallback callback;
+
+    private void awaitStartupInit() {
+        java.util.concurrent.Future<?> f = startupInitFuture;
+        if (f != null && !f.isDone()) {
+            try { f.get(4000L, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (Exception ignored) {}
+        }
+    }
+
+    private void persistHostSpeedsIfDirty() {
+        if (progress != null && ParallelRangeFetcher.hasDirtyHostSpeeds()) {
+            progress.edit().putString("hostConnMbps", ParallelRangeFetcher.exportHostSpeeds()).apply();
+        }
+    }
 
     public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -127,23 +141,29 @@ public class MainActivity extends Activity {
         preferredLanguage = progress.getString("preferredLanguage", "Original");
         providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
         providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
+        ParallelRangeFetcher.loadHostSpeeds(progress.getString("hostConnMbps", ""));
 
-        try {
-            remoteScript = readAssetText("site.js");
-            direct = new JSONArray(readAssetText("direct.json"));
-            providers = new JSONArray(readAssetText("providers.json"));
-            for (int i = 0; i < providers.length(); i++) {
-                JSONObject entry = providers.getJSONObject(i);
-                String adapter = MovieSources.adapter(entry.getString("url"));
-                if (!adapter.isEmpty()) entry.put("adapter", adapter);
+        // Run asset parsing, 226-site adapter indexing, ML catalog init, and TTF font warm-up in parallel with WebView startup
+        startupInitFuture = snifferExec.submit(() -> {
+            try {
+                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
+                backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
+                direct = new JSONArray(readAssetText("direct.json"));
+                catalogRecommender = new CatalogRecommender(
+                    getCacheDir(), readAssetText("catalog.json"), CatalogRecommender.defaultStarterSeriesAndAnime());
+                JSONArray prov = new JSONArray(readAssetText("providers.json"));
+                for (int i = 0; i < prov.length(); i++) {
+                    JSONObject entry = prov.getJSONObject(i);
+                    String adapter = MovieSources.adapter(entry.getString("url"));
+                    if (!adapter.isEmpty()) entry.put("adapter", adapter);
+                }
+                providers = prov;
+                remoteScript = readAssetText("site.js");
+                TvUi.warmFonts(MainActivity.this);
+            } catch (Exception e) {
+                Log.e(TAG, "Background startup init error", e);
             }
-            List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
-            backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
-            catalogRecommender = new CatalogRecommender(
-                getCacheDir(), readAssetText("catalog.json"), CatalogRecommender.defaultStarterSeriesAndAnime());
-        } catch (IOException | org.json.JSONException e) {
-            throw new IllegalStateException(e);
-        }
+        });
 
         root = new FrameLayout(this);
         setContentView(root);
@@ -180,7 +200,10 @@ public class MainActivity extends Activity {
                     if (path.equals("catalog.json")) return asset(path, "application/json");
                     if (path.equals("direct.json")) return asset(path, "application/json");
                     if (path.equals("backends.json")) return asset(path, "application/json");
-                    if (path.equals("providers")) return text(providers.toString());
+                    if (path.equals("providers")) {
+                        awaitStartupInit();
+                        return text(providers != null ? providers.toString() : "[]");
+                    }
                     if (path.equals("progress")) return text(progress.getString("positions", "{}"));
                     if (path.equals("pref")) return text(preferredLanguage);
                     if (path.equals("manrope.woff2")) return asset(path, "font/woff2");
@@ -225,6 +248,7 @@ public class MainActivity extends Activity {
     }
 
     private void handlePrefetchRequest(android.net.Uri uri) {
+        awaitStartupInit();
         if (backendResolver == null || nativePlayer != null || resolverOverlay != null) return;
         String mediaType = uri.getQueryParameter("type");
         if (!"series".equalsIgnoreCase(mediaType)) mediaType = "movie";
@@ -250,14 +274,17 @@ public class MainActivity extends Activity {
     }
 
     private String handleRecommendationsRequest(android.net.Uri uri) {
+        awaitStartupInit();
         if (catalogRecommender == null) return "{}";
         boolean allowNet = "live".equalsIgnoreCase(uri.getQueryParameter("mode"));
         String posJson = progress.getString("positions", "{}");
         String savedJson = progress.getString("savedList", "[]");
         String eventsJson = progress.getString("recEvents", "[]");
-        RecommendationEngine.HomeFeed feed = catalogRecommender.recommend(
+        CatalogRecommender.FeedPayload payload = catalogRecommender.recommendWithJson(
             posJson, savedJson, eventsJson, preferredLanguage, allowNet);
+        RecommendationEngine.HomeFeed feed = payload.feed;
         Log.i(TAG, "ML RecSys mode=" + (allowNet ? "live" : "fast")
+            + " cacheHit=" + payload.cacheHit
             + " candidates=" + feed.rawCandidates
             + " slopRejected=" + feed.filteredOutSlop
             + " alpha=" + String.format(Locale.US, "%.2f", feed.model.personalizationAlpha)
@@ -266,10 +293,11 @@ public class MainActivity extends Activity {
             + " topGenres=" + feed.model.topGenres(3)
             + " rails=" + feed.rails.size()
             + " computeMs=" + feed.computeMs);
-        return MiniJson.stringify(feed.toJsonMap());
+        return payload.json;
     }
 
     private String handleSimilarRequest(android.net.Uri uri) {
+        awaitStartupInit();
         if (catalogRecommender == null) return "[]";
         String type = uri.getQueryParameter("type");
         String imdb = uri.getQueryParameter("imdb");
@@ -414,6 +442,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleWatchRequest(android.net.Uri uri) {
+        awaitStartupInit();
         String site = uri.getQueryParameter("site");
         String mediaType = uri.getQueryParameter("type");
         if (!"series".equalsIgnoreCase(mediaType)) mediaType = "movie";
@@ -524,6 +553,8 @@ public class MainActivity extends Activity {
     }
 
     private void playNative(android.net.Uri uri) {
+        awaitStartupInit();
+        if (direct == null) return;
         String id = uri.getLastPathSegment();
         String seconds = uri.getQueryParameter("seconds");
         long resume = seconds != null && seconds.matches("[0-9]{1,6}") ? Long.parseLong(seconds) * 1000L : 0L;
@@ -848,7 +879,9 @@ public class MainActivity extends Activity {
         if (index >= 0 && index < streamCount) {
             if (index == activeStreamIndex) return;
             long pos = nativePlayer != null ? nativePlayer.currentPositionMs() : currentResumeMs;
-            currentResumeMs = pos;
+            if (nativePlayer == null || nativePlayer.isSeekable() || pos > currentResumeMs) {
+                currentResumeMs = pos;
+            }
             activeStreamIndex = index;
             StreamSniffer.StreamInfo chosen = sniffedStreams.get(index);
             if (!chosen.siteName.isEmpty()) currentSiteName = chosen.siteName;
@@ -953,7 +986,8 @@ public class MainActivity extends Activity {
                 .put("name", displayTitle.isEmpty() ? currentSiteName : displayTitle)
                 .put("stream", info.url)
                 .put("hls", info.hls)
-                .put("dash", info.dash);
+                .put("dash", info.dash)
+                .put("seekable", info.seekable);
             sniffedNativeActive = true;
             pauseLibraryWebView();
             stopHoverKeepAlive();
@@ -992,7 +1026,7 @@ public class MainActivity extends Activity {
         if (source != nativePlayer || currentIdentity == null) return;
         if (activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size()) {
             StreamSniffer.StreamInfo winner = sniffedStreams.get(activeStreamIndex);
-            if (!winner.providerId.isEmpty()) {
+            if (!winner.providerId.isEmpty() && winner.seekable) {
                 providerHealth.rememberWinner(currentIdentity.rememberedKey(), winner.providerId);
                 persistProviderState();
             }
@@ -1203,6 +1237,12 @@ public class MainActivity extends Activity {
                 if (!s.is4K() && isAudioCompatibleForFailover(s)) return i;
             }
         }
+        if (currentResumeMs >= 30_000L) {
+            for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
+                StreamSniffer.StreamInfo s = sniffedStreams.get(i);
+                if (s.seekable && isAudioCompatibleForFailover(s)) return i;
+            }
+        }
         for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
             if (isAudioCompatibleForFailover(sniffedStreams.get(i))) return i;
         }
@@ -1231,7 +1271,7 @@ public class MainActivity extends Activity {
         if (source != nativePlayer) return;
         // 1. Capture live playback position BEFORE tearing down the failed player
         long capturedPos = source.currentPositionMs();
-        if (capturedPos > 0L) currentResumeMs = capturedPos;
+        if (capturedPos > 0L && (source.isSeekable() || capturedPos > currentResumeMs)) currentResumeMs = capturedPos;
         boolean wasPlayingMidStream = source.hasRenderedFirstFrame() && capturedPos > 60_000L;
 
         StreamSniffer.StreamInfo failed = (activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size())
@@ -1313,7 +1353,8 @@ public class MainActivity extends Activity {
     }
 
     private void browseProvider(String index) {
-        if (index == null || !index.matches("[0-9]{1,4}")) return;
+        awaitStartupInit();
+        if (providers == null || index == null || !index.matches("[0-9]{1,4}")) return;
         JSONObject site = providers.optJSONObject(Integer.parseInt(index));
         if (site == null) return;
         currentIdentity = null;
@@ -1328,6 +1369,7 @@ public class MainActivity extends Activity {
     }
 
     private void openSite(String url, boolean directory, boolean forceWebPlayer) {
+        awaitStartupInit();
         stopPlayer();
         String host = android.net.Uri.parse(url).getHost();
         String originReferer = "https://" + host + "/";
@@ -1446,6 +1488,7 @@ public class MainActivity extends Activity {
             nativePlayer = null;
             old.release();
             root.removeView(old);
+            persistHostSpeedsIfDirty();
             resumeLibraryWebView();
         }
         if (player != null) {
@@ -1654,6 +1697,7 @@ public class MainActivity extends Activity {
         if (player != null) player.removeCallbacks(mediaPoll);
         if (pointer != null) pointer.cancelHold();
         if (nativePlayer != null) nativePlayer.pause();
+        persistHostSpeedsIfDirty();
         if (player != null) player.onPause();
         super.onPause();
     }

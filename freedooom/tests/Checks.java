@@ -543,7 +543,123 @@ public class Checks {
         Thread.sleep(320);
         assert !leakedCallback.get() : "Cancelled attempt must never fire onComplete";
 
-        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, 4K verification, parallel range, and staged resolver checks passed");
+        verifyWrongFilmGuard();
+
+        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, 4K verification, parallel range, staged resolver, and wrong-film checks passed");
+    }
+
+    /** Matroska header: EBML + Segment(unknown size) + SeekHead pointing at Info + Info(scale, duration, title) + Tracks(Telugu). */
+    private static byte[] buildMkvWithInfo(String title, double durationMs) {
+        java.io.ByteArrayOutputStream info = new java.io.ByteArrayOutputStream();
+        info.write(0x2A); info.write(0xD7); info.write(0xB1); info.write(0x83); info.write(0x0F); info.write(0x42); info.write(0x40); // TimestampScale 1000000
+        info.write(0x44); info.write(0x89); info.write(0x88); // Duration, 8-byte float
+        long bits = Double.doubleToLongBits(durationMs);
+        for (int i = 7; i >= 0; i--) info.write((int) ((bits >>> (i * 8)) & 0xFF));
+        if (title != null) {
+            byte[] t = title.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            info.write(0x7B); info.write(0xA9); info.write(0x80 | t.length);
+            info.write(t, 0, t.length);
+        }
+        byte[] infoBody = info.toByteArray();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] ebml = { 0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, (byte) 0x84, 0x42, (byte) 0x82, (byte) 0x81, 'w' };
+        out.write(ebml, 0, ebml.length);
+        byte[] segment = { 0x18, 0x53, (byte) 0x80, 0x67, 0x01, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF };
+        out.write(segment, 0, segment.length);
+        // SeekHead > Seek > SeekID(0x1549A966) + SeekPosition: must not be mistaken for the Info element.
+        byte[] seekHead = { 0x11, 0x4D, (byte) 0x9B, 0x74, (byte) 0x8E, 0x4D, (byte) 0xBB, (byte) 0x8B,
+            0x53, (byte) 0xAB, (byte) 0x84, 0x15, 0x49, (byte) 0xA9, 0x66, 0x53, (byte) 0xAC, (byte) 0x81, 0x40 };
+        out.write(seekHead, 0, seekHead.length);
+        out.write(0x15); out.write(0x49); out.write(0xA9); out.write(0x66); out.write(0x80 | infoBody.length);
+        out.write(infoBody, 0, infoBody.length);
+        byte[] tracks = { 0x16, 0x54, (byte) 0xAE, 0x6B, (byte) 0x8C,
+            (byte) 0xAE, (byte) 0x8A, (byte) 0x83, (byte) 0x81, 0x02, 0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 't', 'e', 'l' };
+        out.write(tracks, 0, tracks.length);
+        byte[] pad = new byte[2048];
+        out.write(pad, 0, pad.length);
+        return out.toByteArray();
+    }
+
+    private static void verifyWrongFilmGuard() throws Exception {
+        assert MediaIdentity.parseRuntimeMinutes("156 min") == 156;
+        assert MediaIdentity.parseRuntimeMinutes("2h2min") == 122;
+        assert MediaIdentity.parseRuntimeMinutes("2h 36m") == 156;
+        assert MediaIdentity.parseRuntimeMinutes("2h") == 120;
+        assert MediaIdentity.parseRuntimeMinutes("95") == 95;
+        assert MediaIdentity.parseRuntimeMinutes("") == 0 && MediaIdentity.parseRuntimeMinutes(null) == 0;
+        assert MediaIdentity.parseRuntimeMinutes("N/A") == 0 && MediaIdentity.parseRuntimeMinutes("3 min") == 0;
+
+        MediaIdentity trouble = new MediaIdentity("movie", "tt31841170", "1261763", "Don't Trouble the Trouble", "2026",
+            "", 0, 0, "Malayalam", "Telugu", 156);
+        MediaIdentity troubleNoRuntime = new MediaIdentity("movie", "tt31841170", "1261763", "Don't Trouble the Trouble", "2026",
+            "", 0, 0, "Malayalam", "Telugu");
+        assert trouble.withOriginalLanguage("Telugu").runtimeMinutes == 156 && trouble.withIds("tt1", "2").runtimeMinutes == 156;
+
+        // Real case (2026-12-19): PlavioHD listed a 4K "Don't Say Good Luck (2026)" encode with a Telugu dub track under this title.
+        byte[] wrong = buildMkvWithInfo("Don't Say Good Luck (2026)", 95.25 * 60_000);
+        StreamSniffer.ContainerInfo wrongInfo = StreamSniffer.parseMatroskaInfo(wrong, wrong.length);
+        assert wrongInfo.durationSec == 5715 && wrongInfo.title.equals("Don't Say Good Luck (2026)") : "MKV Info must give duration and title";
+        assert StreamSniffer.parseMatroskaTracks(wrong, wrong.length).audioLanguages.equals(Arrays.asList("Telugu"));
+        assert trouble.wrongFilmReason(wrongInfo.title, wrongInfo.durationSec) != null : "95-min film titled differently is not a 156-min film";
+        assert troubleNoRuntime.wrongFilmReason(wrongInfo.title, wrongInfo.durationSec) != null : "Mismatched title alone rejects when runtime is unknown";
+        assert trouble.wrongFilmReason("", 5715) != null : "Untitled copies of the wrong film fail the runtime check";
+        assert troubleNoRuntime.wrongFilmReason("", 5715) == null : "No title and no runtime: cannot judge";
+
+        // Right film: site-banner tags, scene names and OTT cuts all pass.
+        assert trouble.wrongFilmReason("(Movies4u.Foo)", 8917) == null;
+        assert trouble.wrongFilmReason("Visit & Support -::- Vegamovies -::-", 8917) == null;
+        assert trouble.wrongFilmReason("Dont.Trouble.the.Trouble.2026.1080p.NF.WEB-DL", 8917) == null;
+        assert trouble.wrongFilmReason("Don't Trouble the Trouble (2026)", 8917) == null;
+        assert trouble.wrongFilmReason("", 0) == null && trouble.wrongFilmReason(null, 0) == null;
+        // An embedded title naming this film beats a wrong catalog runtime.
+        assert trouble.wrongFilmReason("Don't Trouble the Trouble (2026)", 5715) == null;
+        // A dub-market title with the right running time is kept.
+        MediaIdentity hiNanna = new MediaIdentity("movie", "tt26733317", "", "Hi Nanna", "2023", "", 0, 0, "Telugu", "Telugu", 155);
+        assert hiNanna.wrongFilmReason("Hi Papa (2023)", 155 * 60) == null;
+        assert hiNanna.wrongFilmReason("Hi Papa (2019)", 155 * 60) != null : "Different title and year is a different film";
+        MediaIdentity rrr = new MediaIdentity("movie", "tt8178634", "579974", "RRR", "2022", "", 0, 0, "Telugu", "Telugu", 187);
+        assert rrr.wrongFilmReason("RRR (Rise Roar Revolt) (2022)", 182 * 60) == null;
+        MediaIdentity blade = new MediaIdentity("movie", "tt1856101", "335984", "Blade Runner 2049", "2017", "", 0, 0, "English", "Original", 164);
+        assert blade.wrongFilmReason("Blade.Runner.2049.2017.2160p", 0) == null;
+        assert rrr.wrongFilmReason("", 170 * 60) == null && rrr.wrongFilmReason("", 240 * 60) == null : "OTT and extended cuts stay in band";
+        assert rrr.wrongFilmReason("", 60) != null : "A one-minute sample is not the film";
+        // Series episodes are never judged by the movie rules.
+        MediaIdentity ep = new MediaIdentity("series", "tt0903747", "1396", "Breaking Bad", "2008", "", 1, 1, "English", "Original", 49);
+        assert ep.wrongFilmReason("Something Else (1999)", 60) == null;
+
+        // MP4 running time from moov/mvhd.
+        byte[] mvhd = new byte[108];
+        putU32(mvhd, 0, 108); putFourCc(mvhd, 4, "mvhd");
+        putU32(mvhd, 20, 1000); putU32(mvhd, 24, 8_917_000);
+        byte[] mp4 = concat(new byte[] { 0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0 }, wrapBox("moov", mvhd));
+        assert StreamSniffer.parseMp4Info(mp4, mp4.length).durationSec == 8917;
+        byte[] noMvhd = buildSynthetic4kMp4("tel", 3840, 2160);
+        assert StreamSniffer.parseMp4Info(noMvhd, noMvhd.length).durationSec == 0;
+
+        // End to end through the prober: the wrong film is dropped, the right one passes.
+        byte[] right = buildMkvWithInfo("(Movies4u.Foo)", 148.6 * 60_000);
+        com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        for (String[] route : new String[][] { { "/wrong.mkv", "w" }, { "/right.mkv", "r" } }) {
+            final byte[] body = route[1].equals("w") ? wrong : right;
+            srv.createContext(route[0], ex -> {
+                ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                ex.getResponseHeaders().set("Content-Range", "bytes 0-" + (body.length - 1) + "/" + body.length);
+                ex.sendResponseHeaders(206, body.length);
+                try (java.io.OutputStream os = ex.getResponseBody()) { os.write(body); }
+            });
+        }
+        srv.start();
+        try {
+            String base = "http://127.0.0.1:" + srv.getAddress().getPort();
+            assert StreamSniffer.inspect(base + "/wrong.mkv", null, false, 3000, trouble) == null : "Prober must drop the wrong film";
+            assert StreamSniffer.inspect(base + "/wrong.mkv", null, false, 3000, null) != null : "Without an identity the prober is unchanged";
+            StreamSniffer.StreamInfo ok = StreamSniffer.inspect(base + "/right.mkv", null, false, 3000, trouble);
+            assert ok != null && ok.audioLanguages.contains("Telugu") : "Prober must keep the right film";
+            assert StreamSniffer.inspect(base + "/wrong.mkv", null, false, 3000, ep) != null : "Series identities are not judged";
+        } finally {
+            srv.stop(0);
+        }
     }
 
     private static byte[] buildSynthetic4kMp4(String iso639_2, int width, int height) {

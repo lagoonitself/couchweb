@@ -269,7 +269,8 @@ public class MainActivity extends Activity {
         if (imdb.isEmpty() && (title == null || title.trim().isEmpty())) return;
         MediaIdentity prefetchId = new MediaIdentity(
             mediaType, imdb, id, title != null ? title : "", year != null ? year : "",
-            uri.getQueryParameter("edition"), season, episode, canonOrig != null ? canonOrig : "", reqLang);
+            uri.getQueryParameter("edition"), season, episode, canonOrig != null ? canonOrig : "", reqLang,
+            MediaIdentity.parseRuntimeMinutes(uri.getQueryParameter("runtime")));
         backendResolver.prefetch(prefetchId);
         Log.i(TAG, "Predictive 4K prefetch started for " + prefetchId.displayTitle() + " (" + reqLang + ")");
     }
@@ -488,7 +489,8 @@ public class MainActivity extends Activity {
         currentResumeMs = secs != null && secs.matches("[0-9]{1,6}") ? Long.parseLong(secs) * 1000L : 0L;
         currentIdentity = new MediaIdentity(
             mediaType, currentImdbId, currentTmdbId, currentMovieTitle, currentYear,
-            edition != null ? edition : "", season, episode, currentOriginalLanguage, preferredLanguage);
+            edition != null ? edition : "", season, episode, currentOriginalLanguage, preferredLanguage,
+            MediaIdentity.parseRuntimeMinutes(uri.getQueryParameter("runtime")));
         currentMovieId = currentIdentity.progressKey();
         autoFallbackCount = 0;
         refreshedExpiredSession = false;

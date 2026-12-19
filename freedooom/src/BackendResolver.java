@@ -172,8 +172,10 @@ final class BackendResolver {
 
     private static String cacheKey(MediaIdentity id) {
         if (id == null) return "";
+        // Runtime is part of the key: an outcome resolved without it skipped the wrong-film runtime check.
         return id.progressKey() + "|" + id.requestedLanguage.toLowerCase(java.util.Locale.ROOT)
-            + "|" + id.originalLanguage.toLowerCase(java.util.Locale.ROOT);
+            + "|" + id.originalLanguage.toLowerCase(java.util.Locale.ROOT)
+            + "|" + id.runtimeMinutes;
     }
 
     /** Silently pre-resolves & verifies 4K streams in the background (detail screen / upcoming episode). */

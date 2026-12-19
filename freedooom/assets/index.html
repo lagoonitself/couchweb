@@ -1249,6 +1249,7 @@ function openSite(site,id,title,extra){
  }
  if(ex.origLang)params.origLang=ex.origLang
  if(ex.edition)params.edition=ex.edition
+ if(ex.runtime&&ex.type!=='series')params.runtime=String(ex.runtime)
  if(ex.type==='series'){
   params.season=String(ex.season||1)
   params.episode=String(ex.episode||1)
@@ -1337,6 +1338,7 @@ function openMovie(m,play=false,returning=false){
     }
     if(request!==token||!meta)return
     if(meta.description)detail.querySelector('p').textContent=meta.description
+    if(meta.runtime&&!m.runtime)m.runtime=meta.runtime
     if(meta.moviedb_id)id=m.moviedb_id=String(meta.moviedb_id)
     if(meta.imdb_id&&/^tt\d+$/.test(meta.imdb_id))imdb=m.imdb_id=meta.imdb_id
     if(!origLang&&meta.language){
@@ -1370,6 +1372,7 @@ function openMovie(m,play=false,returning=false){
   if(imdb)q.set('imdb',imdb)
   if(id)q.set('id',id)
   if(origLang)q.set('origLang',origLang)
+  if(type==='movie'&&m.runtime)q.set('runtime',String(m.runtime))
   if(type==='series'){q.set('season',String(curSeason));q.set('episode',String(curEpisode))}
   fetch('/prefetch?'+q).catch(()=>{})
  }
@@ -1594,6 +1597,12 @@ function openMovie(m,play=false,returning=false){
    await resolveMovie()
    if(token!==request||pendingVisit!==visitToken)return
    pendingVisit=null
+  }else if(type==='movie'&&!m.runtime&&(imdb||String(m.id).startsWith('tt'))){
+   // The runtime lets the player reject a different film filed under this title. Wait briefly for it.
+   const visitToken=pendingVisit={}
+   await Promise.race([resolveMovie(),new Promise(r=>setTimeout(r,2500))])
+   if(token!==request||pendingVisit!==visitToken)return
+   pendingVisit=null
   }
   const hasAnyId=(id&&/^[1-9]\d{0,9}$/.test(id))||(imdb&&/^tt\d+$/.test(imdb))
   if(!hasAnyId){
@@ -1617,6 +1626,7 @@ function openMovie(m,play=false,returning=false){
    year:String(m.releaseInfo||m.year||''),
    seconds:resumeSec,
    origLang,
+   runtime:m.runtime||'',
    season:curSeason,
    episode:curEpisode,
    nextLabel:nextEp?`S${nextEp.season} E${nextEp.episode}${nextEp.title?' · '+nextEp.title:''}`:'',
@@ -1629,7 +1639,7 @@ function openMovie(m,play=false,returning=false){
   openSite(site,id||0,m.name,extra)
  }
  // Cached episode data can render synchronously. Mount the controls first.
- if((imdb||String(m.id).startsWith('tt'))&&(type==='series'||!m.description||!id||!origLang))resolveMovie()
+ if((imdb||String(m.id).startsWith('tt'))&&(type==='series'||!m.description||!id||!origLang||!m.runtime))resolveMovie()
  else triggerPrefetch()
 
  if(play)start()
@@ -1696,6 +1706,7 @@ function scheduleHomePrefetch(m,delayMs=600){
   const q=new URLSearchParams({type,id:tid,imdb,title:m.name||'',year:String(m.releaseInfo||m.year||''),lang:prefLang})
   const ol=m.lang||(imdb&&origLangCache[imdb])||''
   if(ol)q.set('origLang',ol)
+  if(type==='movie'&&m.runtime)q.set('runtime',String(m.runtime))
   if(type==='series'){q.set('season',String(s));q.set('episode',String(e))}
   fetch('/prefetch?'+q).catch(()=>{})
  },delayMs)

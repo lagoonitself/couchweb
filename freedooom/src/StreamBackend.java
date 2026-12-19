@@ -770,7 +770,9 @@ final class StreamBackend {
         }
 
         private static StreamSniffer.StreamInfo verifyCandidate(RawStremioCandidate c, MediaIdentity id, Spec spec, ProviderHealth health) {
-            StreamSniffer.StreamInfo probed = StreamSniffer.inspect(c.url, c.headers, StreamSniffer.isHls(c.url), 6500);
+            // Movies: also drop files whose embedded title/running time show a different film.
+            MediaIdentity expect = id != null && !id.isSeries() ? id : null;
+            StreamSniffer.StreamInfo probed = StreamSniffer.inspect(c.url, c.headers, StreamSniffer.isHls(c.url), 6500, expect);
             if (probed == null) {
                 // A failed probe may just be a timeout. Only playback failures blacklist a URL.
                 return null;
@@ -1009,7 +1011,7 @@ final class StreamBackend {
                 if (verifyPool != null && toVerify.size() > 1) {
                     List<Callable<StreamSniffer.StreamInfo>> verifyTasks = new ArrayList<>();
                     for (RawStremioCandidate c : toVerify) {
-                        verifyTasks.add(() -> StremioProvider.verifyCandidate(c, spec, health));
+                        verifyTasks.add(() -> StremioProvider.verifyCandidate(c, id, spec, health));
                     }
                     try {
                         for (Future<StreamSniffer.StreamInfo> f : verifyPool.invokeAll(verifyTasks, 3800L, TimeUnit.MILLISECONDS)) {
@@ -1025,7 +1027,7 @@ final class StreamBackend {
                     }
                 } else {
                     for (RawStremioCandidate c : toVerify) {
-                        StreamSniffer.StreamInfo info = StremioProvider.verifyCandidate(c, spec, health);
+                        StreamSniffer.StreamInfo info = StremioProvider.verifyCandidate(c, id, spec, health);
                         if (info != null) verified.add(info);
                     }
                 }

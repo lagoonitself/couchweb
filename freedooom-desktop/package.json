@@ -1,0 +1,40 @@
+{
+  "name": "freedooom",
+  "productName": "Freedooom",
+  "version": "2.0.9",
+  "description": "Freedooom Desktop · TV v9 (2.0-4k-turbo)",
+  "author": "Freedooom",
+  "private": true,
+  "main": "electron/main.js",
+  "scripts": {
+    "engine": "bash scripts/engine.sh",
+    "start": "npm run engine && env -u ELECTRON_RUN_AS_NODE electron .",
+    "windows": "npm run engine && bash scripts/windows.sh && ELECTRON_BUILDER_COMPRESSION_LEVEL=5 electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "tv.freedooom.desktop",
+    "files": ["electron/**", "package.json"],
+    "directories": { "buildResources": "build-res" },
+    "extraResources": [
+      "ui/**", "mpv/*.lua",
+      { "from": "build-res/icon.png", "to": "icon.png" },
+      { "from": "build/freedooom-engine.jar", "to": "engine/freedooom-engine.jar" },
+      { "from": "build/jre", "to": "jre" },
+      { "from": "vendor/mpv-win/mpv.exe", "to": "mpv/Freedooom Player.exe" },
+      { "from": "vendor/mpv-win/d3dcompiler_43.dll", "to": "mpv/d3dcompiler_43.dll" },
+      { "from": "build-res/licenses", "to": "licenses" }
+    ],
+    "win": { "icon": "build-res/icon.ico", "signExecutable": false },
+    "nsis": {
+      "artifactName": "Freedooom-Setup.exe",
+      "oneClick": true, "perMachine": false, "createStartMenuShortcut": true,
+      "createDesktopShortcut": true, "shortcutName": "Freedooom",
+      "differentialPackage": false
+    },
+    "portable": { "artifactName": "Freedooom-Portable.exe" }
+  }
+}

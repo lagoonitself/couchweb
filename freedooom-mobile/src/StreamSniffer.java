@@ -918,6 +918,14 @@ final class StreamSniffer {
     }
 
     static StreamInfo inspect(String url, Map<String, String> headers, boolean forceHls, int timeoutMs) {
+        return inspect(url, headers, forceHls, timeoutMs, null);
+    }
+
+    /**
+     * Same as {@link #inspect(String, Map, boolean, int)}, and when {@code expect} is a movie, also rejects
+     * (returns null for) an MKV/MP4 whose embedded title or running time shows it is a different film.
+     */
+    static StreamInfo inspect(String url, Map<String, String> headers, boolean forceHls, int timeoutMs, MediaIdentity expect) {
         if (url == null || url.length() < 12 || (!forceHls && isNoiseUrl(url))) return null;
         Map<String, String> safeHeaders = headers != null ? new LinkedHashMap<>(headers) : Collections.emptyMap();
         boolean checkHls = forceHls || isHls(url);
@@ -1006,6 +1014,15 @@ final class StreamSniffer {
                         while (total < head.length && (n = in.read(head, total, head.length - total)) > 0) {
                             total += n;
                         }
+                        if (expect != null) {
+                            ContainerInfo ci = isMkv ? parseMatroskaInfo(head, total) : parseMp4Info(head, total);
+                            String why = expect.wrongFilmReason(ci.title, ci.durationSec);
+                            if (why != null) {
+                                System.out.println("Freedooom skipped wrong film for " + expect.title + ": " + why
+                                    + " (" + new URL(currentUrl).getHost() + ")");
+                                return null;
+                            }
+                        }
                         MkvMeta meta = isMkv ? parseMatroskaTracks(head, total) : parseMp4Meta(head, total);
                         if (meta != null && (meta.width > 0 || meta.height > 0 || !meta.audioLanguages.isEmpty())) {
                             int h = meta.height > 0 ? meta.height : inferHeightFromUrl(currentUrl);
@@ -1043,6 +1060,111 @@ final class StreamSniffer {
             this.audioLanguages = audioLanguages;
             this.subtitleLanguages = subtitleLanguages;
         }
+    }
+
+    /** Running time and embedded title read from a container header (0 / "" when absent). */
+    static final class ContainerInfo {
+        static final ContainerInfo NONE = new ContainerInfo(0L, "");
+        final long durationSec;
+        final String title;
+
+        ContainerInfo(long durationSec, String title) {
+            this.durationSec = Math.max(0L, durationSec);
+            this.title = title != null ? title : "";
+        }
+    }
+
+    /** Parses Matroska Segment Info (0x1549A966) for Duration (scaled by TimestampScale) and Title. */
+    static ContainerInfo parseMatroskaInfo(byte[] buf, int len) {
+        if (buf == null || len < 16) return ContainerInfo.NONE;
+        int search = 0;
+        while (search + 4 < len) {
+            int idx = findBytes4(buf, len, search, (byte) 0x15, (byte) 0x49, (byte) 0xA9, (byte) 0x66);
+            if (idx < 0) return ContainerInfo.NONE;
+            search = idx + 4;
+            // SeekHead entries reference the Info ID as SeekID data (0x53AB, size 0x84); skip those.
+            if (idx >= 3 && (buf[idx - 3] & 0xFF) == 0x53 && (buf[idx - 2] & 0xFF) == 0xAB && (buf[idx - 1] & 0xFF) == 0x84) continue;
+            long[] sz = readEbmlVint(buf, len, idx + 4, false);
+            if (sz == null || sz[0] < 3 || sz[0] > 1_000_000L) continue;
+            int pos = (int) sz[1];
+            int end = (int) Math.min(len, pos + sz[0]);
+            long scale = 1_000_000L;
+            double duration = -1;
+            String title = "";
+            boolean sane = true;
+            while (pos < end) {
+                long[] eid = readEbmlVint(buf, end, pos, true);
+                if (eid == null) { sane = false; break; }
+                long[] esz = readEbmlVint(buf, end, (int) eid[1], false);
+                if (esz == null) { sane = false; break; }
+                int bs = (int) esz[1];
+                long bodyLen = esz[0];
+                if (bodyLen < 0 || bs + bodyLen > end) { sane = false; break; }
+                int be = (int) (bs + bodyLen);
+                if (eid[0] == 0x2AD7B1L && be > bs) {
+                    long v = readBigEndianUint(buf, bs, be);
+                    if (v > 0) scale = v;
+                } else if (eid[0] == 0x4489L) {
+                    if (bodyLen == 4) duration = Float.intBitsToFloat((int) readBigEndianUint(buf, bs, be));
+                    else if (bodyLen == 8) duration = Double.longBitsToDouble(readBigEndianUint(buf, bs, be));
+                } else if (eid[0] == 0x7BA9L && bodyLen > 0 && bodyLen <= 512) {
+                    title = new String(buf, bs, (int) bodyLen, StandardCharsets.UTF_8).replace("\0", "").trim();
+                }
+                pos = be;
+            }
+            if (!sane && duration < 0 && title.isEmpty()) continue;
+            long seconds = 0L;
+            if (duration > 0 && !Double.isNaN(duration) && !Double.isInfinite(duration)) {
+                double secs = duration * scale / 1_000_000_000.0;
+                if (secs > 0 && secs < 48 * 3600) seconds = Math.round(secs);
+            }
+            return new ContainerInfo(seconds, title);
+        }
+        return ContainerInfo.NONE;
+    }
+
+    /** Parses an MP4 moov/mvhd header for the movie running time (title tags are not read). */
+    static ContainerInfo parseMp4Info(byte[] buf, int len) {
+        if (buf == null || len < 32) return ContainerInfo.NONE;
+        int pos = 0;
+        while (pos + 8 <= len) {
+            long sz = readBigEndianUint(buf, pos, pos + 4);
+            int headerLen = 8;
+            if (sz == 1 && pos + 16 <= len) {
+                sz = readBigEndianUint(buf, pos + 8, pos + 16);
+                headerLen = 16;
+            } else if (sz == 0) {
+                sz = len - pos;
+            }
+            if (sz < headerLen) break;
+            int boxEnd = (int) Math.min((long) len, pos + sz);
+            if (isFourCc(buf, pos + 4, 'm', 'o', 'o', 'v')) {
+                int p = pos + headerLen;
+                while (p + 8 <= boxEnd) {
+                    long csz = readBigEndianUint(buf, p, p + 4);
+                    if (csz < 8) break;
+                    int cend = (int) Math.min((long) boxEnd, p + csz);
+                    if (isFourCc(buf, p + 4, 'm', 'v', 'h', 'd') && p + 12 <= cend) {
+                        int ver = buf[p + 8] & 0xFF;
+                        int tsOff = p + 12 + (ver == 1 ? 16 : 8);
+                        int durLen = ver == 1 ? 8 : 4;
+                        if (tsOff + 4 + durLen <= cend) {
+                            long timescale = readBigEndianUint(buf, tsOff, tsOff + 4);
+                            long dur = readBigEndianUint(buf, tsOff + 4, tsOff + 4 + durLen);
+                            if (timescale > 0 && dur > 0 && dur != 0xFFFFFFFFL) {
+                                long secs = dur / timescale;
+                                if (secs > 0 && secs < 48 * 3600) return new ContainerInfo(secs, "");
+                            }
+                        }
+                        return ContainerInfo.NONE;
+                    }
+                    p = cend;
+                }
+                return ContainerInfo.NONE;
+            }
+            pos = boxEnd;
+        }
+        return ContainerInfo.NONE;
     }
 
     /** Parses Matroska EBML Tracks (0x1654AE6B) for real Video PixelWidth/PixelHeight and Audio (TrackType=2) languages. */

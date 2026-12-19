@@ -1,0 +1,1251 @@
+package com.freedooom.tv;
+
+import java.util.Arrays;
+
+public class Checks {
+    public static void main(String[] args) throws Exception {
+        PlaybackWatch watch = new PlaybackWatch();
+        for (int i=0;i<29;i++) assert !watch.timedOut(-1,false,false,false);
+        assert watch.timedOut(-1,false,false,false);
+        watch = new PlaybackWatch();
+        for (int i=0;i<29;i++) assert !watch.timedOut(0,true,false,false);
+        assert watch.timedOut(0,true,false,false);
+        watch = new PlaybackWatch();
+        for (int i=0;i<600;i++) assert !watch.timedOut(i,false,false,false);
+        watch.control("pause");
+        for (int i=0;i<120;i++) assert !watch.timedOut(599,true,false,false);
+        watch.control("forward");
+        for (int i=0;i<120;i++) assert !watch.timedOut(609,true,false,false);
+        watch.control("play");
+        for(int i=0;i<44;i++) assert !watch.timedOut(609,false,false,false);
+        assert watch.timedOut(609,false,false,false);
+        watch = new PlaybackWatch();
+        assert !watch.timedOut(0,false,false,false);
+        assert !watch.timedOut(1,false,false,false);
+        watch.control("pause");
+        watch.control("forward");
+        for(int i=0;i<90;i++) assert !watch.timedOut(11,true,false,false);
+        watch.control("toggle");
+        // A failed resume still reports paused, but must not hang forever.
+        for(int i=0;i<44;i++) assert !watch.timedOut(11,true,false,false);
+        assert watch.timedOut(11,true,false,false) : "Resume failed without fallback";
+        watch = new PlaybackWatch();
+        for (int i=0;i<2;i++) assert !watch.timedOut(0,true,false,true);
+        assert watch.timedOut(0,true,false,true);
+        watch = new PlaybackWatch();
+        for (int i=0;i<70;i++) assert !watch.timedOut(10,true,true,false);
+        assert MovieSources.watchUrl("Catflix","579974","RRR").equals("https://catflix.mov/media/tmdb-movie-579974-rrr");
+        assert MovieSources.watchUrl("7Movies","603","The Matrix").equals("https://7movies.mn/movie/603/watch");
+        assert MovieSources.watchUrl("Catflix","603&x","The Matrix").isEmpty();
+        assert MovieSources.watchUrl("Unknown","603","The Matrix").isEmpty();
+        for(String name:MovieSources.directory()){
+            String url=MovieSources.watchUrl(name,"603","The Matrix");
+            assert MovieSources.allowed(url) && MovieSources.adapter(url).equals(name) && url.contains("603"):name;
+        }
+        assert MovieSources.allowed("https://arrowtv.net/watch/movie/603");
+        assert !MovieSources.allowed("https://arrowtv.net.example.com/watch/movie/603");
+        assert !MovieSources.allowed("http://arrowtv.net/");
+        assert MovieSources.match("Unknown","603","The Matrix").isEmpty();
+        assert MovieSources.match("ArrowTV","123?","The Matrix").isEmpty();
+        assert MovieSources.matches("<title>The Matrix (1999) — Watch</title>","The Matrix");
+        assert MovieSources.matches("<title>Watch WALL·E (2008)</title>","WALL-E");
+        assert !MovieSources.matches("<title>Itinerary</title>","It");
+        assert !MovieSources.matches("<title>Offline</title>","RRR");
+        var ranked=MovieSources.rank("<a href=\"https://sleepy.lat/\"><a href=\"https://arrowtv.net/\"><a href=\"https://sleepy.lat/\"><a href=\"https://bingr.st/home\">");
+        assert ranked.subList(0,3).equals(Arrays.asList("Sleepy","ArrowTV","Bingr"));
+        assert ranked.size()==MovieSources.rank("").size() && ranked.containsAll(MovieSources.rank(""));
+        assert MovieSources.adapter("https://watched.cx/").equals("Watched");
+        assert MovieSources.adapter("https://watched.cx.invalid/").isEmpty();
+        assert MovieSources.allowed("https://sinya.st/m/the-matrix-603?w=1");
+        assert !MovieSources.allowed("https://streamwatch.online/");
+        assert !MovieSources.rank("<a href=\"https://example.org/\">").contains("example.org");
+        assert MovieSources.match("7Shows","603","  ").isEmpty();
+        // StreamSniffer URL filtering, HLS master playlist parsing, and Telugu language scoring
+        assert StreamSniffer.isStreamCandidate("https://cdn.example.com/hls/master.m3u8?token=abc");
+        assert StreamSniffer.isStreamCandidate("https://cdn.example.com/video/movie.mp4");
+        assert !StreamSniffer.isStreamCandidate("https://cdn.example.com/hls/seg001.ts");
+        assert !StreamSniffer.isStreamCandidate("https://doubleclick.net/ads/preroll.mp4");
+        assert !StreamSniffer.isStreamCandidate("https://cdn.example.com/subs/telugu.vtt");
+        assert "te".equals(StreamSniffer.isoCode("Telugu"));
+        assert StreamSniffer.matchesLanguage("Telugu (te)", "Telugu");
+        assert StreamSniffer.matchesLanguage("te", "Telugu");
+        assert !StreamSniffer.matchesLanguage("Tamil (ta)", "Telugu");
+        String hlsTelugu1080 = "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"ta\",NAME=\"Tamil\"\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"te\",NAME=\"Telugu\"\n"
+            + "#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"s\",LANGUAGE=\"en\",NAME=\"English\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080,AUDIO=\"a\"\n1080.m3u8\n";
+        String hlsTamil4k = "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",LANGUAGE=\"ta\",NAME=\"Tamil\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=3840x2160,AUDIO=\"a\"\n2160.m3u8\n";
+        var infoTe = StreamSniffer.parsePlaylist("https://a.invalid/master.m3u8", null, hlsTelugu1080);
+        var infoTa = StreamSniffer.parsePlaylist("https://b.invalid/master.m3u8", null, hlsTamil4k);
+        assert infoTe != null && infoTe.maxHeight == 1080 && infoTe.hasAudioLanguage("Telugu") && "1080p".equals(infoTe.qualityLabel());
+        assert infoTa != null && infoTa.maxHeight == 2160 && !infoTa.hasAudioLanguage("Telugu") && "4K".equals(infoTa.qualityLabel());
+        assert infoTe.score("Telugu") > infoTa.score("Telugu") : "Preferred language stream must outrank higher-res non-matching stream";
+        assert infoTa.score("Original") > infoTe.score("Original") : "Higher resolution must win when no preferred language is set";
+        assert StreamSniffer.isSubtitleCandidate("https://sub.wyzie.ru/c/telugu_01.vtt");
+        assert StreamSniffer.isSubtitleCandidate("https://cdn.example.com/captions/en.srt?v=2");
+        assert !StreamSniffer.isSubtitleCandidate("https://cdn.example.com/sprites/thumbnails.vtt");
+        var subTe = StreamSniffer.parseSubtitleUrl("https://sub.wyzie.ru/c/telugu_01.vtt");
+        assert subTe != null && "te".equals(subTe.language) && "Telugu".equals(subTe.label) && "text/vtt".equals(subTe.mimeType);
+        var subEn = StreamSniffer.parseSubtitleUrl("https://cdn.example.com/captions/en.srt");
+        assert subEn != null && "en".equals(subEn.language) && "English".equals(subEn.label) && "application/x-subrip".equals(subEn.mimeType);
+        // Header normalization (case-insensitive + real UA fallback), URL height/language inference, and site badges
+        java.util.Map<String, String> rawHeaders = new java.util.LinkedHashMap<>();
+        rawHeaders.put("referer", "https://catflix.mov/");
+        rawHeaders.put("origin", "https://catflix.mov");
+        var norm = StreamSniffer.normalizeHeaders(rawHeaders, "https://fallback.invalid/", "Mozilla/5.0 TV", "sid=1");
+        assert "https://catflix.mov/".equals(norm.get("Referer")) && "https://catflix.mov".equals(norm.get("Origin"))
+            && "Mozilla/5.0 TV".equals(norm.get("User-Agent")) && "sid=1".equals(norm.get("Cookie"));
+        assert StreamSniffer.inferHeightFromUrl("https://totallyacdn.fun/aws/hls/257752/video_2160p.m3u8?sign=x") == 2160;
+        var variant4k = StreamSniffer.parsePlaylist("https://totallyacdn.fun/aws/hls/257752/video_2160p.m3u8?sign=x", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
+        assert variant4k != null && variant4k.is4K() && "4K".equals(variant4k.qualityLabel());
+        var tagged = infoTa.withSite("Catflix", "https://catflix.mov/media/tmdb-movie-603-the-matrix");
+        assert "Catflix · 4K · Tamil (ta) · Seekable".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
+        var hindiUrlInfo = StreamSniffer.parsePlaylist("https://img1.fcxmb.com/myhls/6yue/The_Matrix_Hindi/index_266.m3u8", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
+        assert hindiUrlInfo != null && hindiUrlInfo.hasAudioLanguage("Hindi");
+        assert StreamSniffer.isStreamCandidate("https://sinya.st/api/c?t=Qsef8RQIcmPSWNxM9U_whxRB2BSsF_bPs&one=1");
+        assert StreamSniffer.isStreamCandidate("https://wren5-5-253-86-137.sslip.io/proxy?u=eHZmOY_n4cn_UqmO3tm047YF08DWaR1cBPd3");
+        assert !StreamSniffer.isStreamCandidate("https://sinya.st/api/c?t=w_Au01KwhEQwbn43&n=0");
+        // Verify disguised 64-byte PNG prefix before MPEG-TS (0x47 every 188 bytes) is stripped cleanly
+        byte[] fakePngTs = new byte[64 + 188 * 3];
+        fakePngTs[0] = (byte) 0x89; fakePngTs[1] = 0x50; fakePngTs[2] = 0x4E; fakePngTs[3] = 0x47;
+        fakePngTs[4] = 0x0D; fakePngTs[5] = 0x0A; fakePngTs[6] = 0x1A; fakePngTs[7] = 0x0A;
+        fakePngTs[64] = 0x47; fakePngTs[64 + 188] = 0x47; fakePngTs[64 + 376] = 0x47;
+        assert StreamSniffer.findDisguisedMediaOffset(fakePngTs, fakePngTs.length) == 64;
+        byte[] cleanTs = new byte[188 * 2];
+        cleanTs[0] = 0x47; cleanTs[188] = 0x47;
+        assert StreamSniffer.findDisguisedMediaOffset(cleanTs, cleanTs.length) == 0;
+        // Word-boundary language matching: must not false-positive on substrings like "High" or "Text" or "Tagalog"
+        assert !StreamSniffer.matchesLanguage("Audio High", "Hindi");
+        assert !StreamSniffer.matchesLanguage("Stereo Text", "Telugu");
+        assert !StreamSniffer.matchesLanguage("Tagalog", "Tamil");
+        assert StreamSniffer.matchesLanguage("Orion · Telugu", "Telugu");
+        assert StreamSniffer.matchesLanguage("Bangla", "Bengali");
+        assert StreamSniffer.matchesLanguage("te-IN", "Telugu");
+        // Audio-only and subtitle-only m3u8 playlists must be rejected as video streams
+        assert !StreamSniffer.isStreamCandidate("https://maple6.darkbright6.top/p/abc/audio_telugu.m3u8");
+        assert !StreamSniffer.isStreamCandidate("https://maple6.darkbright6.top/p/abc/subtitles_en.m3u8");
+        assert !StreamSniffer.isStreamCandidate("https://embed.lemovie.site/playlist/movie/579974/audio_0.m3u8?token=x");
+        assert !StreamSniffer.isStreamCandidate("https://embed.lemovie.site/playlist/movie/579974/subs_en.m3u8?token=x");
+        assert StreamSniffer.parsePlaylist("https://cdn.invalid/sub.m3u8", null,
+            "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.vtt\n") == null;
+        // CinemaScope widescreen 4K (3840x1600) and 1080p (1920x800) must classify properly
+        String kalki4k = "#EXTM3U\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Telugu\",DEFAULT=YES,URI=\"audio_telugu.m3u8\"\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"Tamil\",DEFAULT=NO,URI=\"audio_tamil.m3u8\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=16179250,RESOLUTION=3840x1600,AUDIO=\"audio\"\nvideo_2160.m3u8\n";
+        var infoKalki = StreamSniffer.parsePlaylist("https://maple6.invalid/index.m3u8", null, kalki4k);
+        assert infoKalki != null && infoKalki.is4K() && "4K".equals(infoKalki.qualityLabel())
+            && infoKalki.hasAudioLanguage("Telugu") && infoKalki.hasAudioLanguage("Tamil") && !infoKalki.hasAudioLanguage("Hindi");
+        String scope1080 = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x800\nv.m3u8\n";
+        var infoScope1080 = StreamSniffer.parsePlaylist("https://c.invalid/m.m3u8", null, scope1080);
+        assert infoScope1080 != null && !infoScope1080.is4K() && "1080p".equals(infoScope1080.qualityLabel());
+        // Cross-site ranking & fallback:
+        // 1. Play Best (Original): 4K beats 1080p; wrong-language dub (Hindi for English film) is penalized below Original/unlabeled
+        var matrixHindi1080 = StreamSniffer.parsePlaylist("https://img1.invalid/The_Matrix_Hindi/index.m3u8", null,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nv.m3u8\n").withSite("7Movies", "https://7movies.mn/movie/603/watch");
+        var matrixUnlabeled1080 = StreamSniffer.parsePlaylist("https://cdn.invalid/matrix/master.m3u8", null,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nv.m3u8\n").withSite("Sinya", "https://sinya.st/m/the-matrix-603?w=1");
+        var matrix4k = StreamSniffer.parsePlaylist("https://cat.invalid/matrix/master.m3u8", null,
+            "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=16000000,RESOLUTION=3840x2160\nv.m3u8\n").withSite("Catflix", "https://catflix.mov/media/tmdb-movie-603-the-matrix");
+        var rankOrig = StreamSniffer.rankStreams(Arrays.asList(matrixHindi1080, matrixUnlabeled1080, matrix4k), "Original", "English");
+        assert rankOrig.streams.get(0).siteName.equals("Catflix") : "4K must beat 1080p";
+        assert rankOrig.streams.get(1).siteName.equals("Sinya") : "Unlabeled original must beat known Hindi dub for English movie";
+        assert rankOrig.streams.get(2).siteName.equals("7Movies") : "Wrong-language dub must rank last for Original";
+        assert !rankOrig.languageFallback;
+        // 2. Requested audio (Telugu) available at 1080p vs non-Telugu at 4K -> 1080p Telugu must win!
+        var rankTe = StreamSniffer.rankStreams(Arrays.asList(infoTa.withSite("Catflix", ""), infoTe.withSite("LE MOVIE", "")), "Telugu", "Telugu");
+        assert rankTe.streams.get(0).siteName.equals("LE MOVIE") && !rankTe.languageFallback;
+        // 3. Requested audio (Hindi) NOT available anywhere -> must flag languageFallback & pick Original (Telugu) 4K over Tamil 4K!
+        var rrr4kTe = infoKalki.withSite("7Movies", "");
+        var rrr4kTa = infoTa.withSite("Other", "");
+        var rankFallback = StreamSniffer.rankStreams(Arrays.asList(rrr4kTa, rrr4kTe), "Hindi", "Telugu");
+        assert rankFallback.languageFallback : "Missing requested language must flag fallback";
+        assert rankFallback.streams.get(0).siteName.equals("7Movies") : "Fallback must prefer Original language (Telugu) at highest quality";
+        // "Original (und)" must not be penalized as a wrong dub, and must classify as UNVERIFIED (never CONFIRMED)
+        StreamSniffer.StreamInfo undOrig = new StreamSniffer.StreamInfo(
+            "https://cinezo.invalid/m.m3u8", null, 1920, 1080, 4000000, true,
+            Arrays.asList("Original (und)"), java.util.Collections.emptyList(), "Cinezo", "", true);
+        assert !undOrig.isWrongDub("Telugu");
+        assert undOrig.audioEvidence("Original", "Telugu") == StreamSniffer.AudioEvidence.UNVERIFIED;
+
+        // Sita Ramam audio-first guarantee: confirmed 720p Telugu MUST outrank unlabeled 4K AND Tamil 4K for Original (orig=Telugu)
+        StreamSniffer.StreamInfo sitaTelugu720 = new StreamSniffer.StreamInfo(
+            "https://embed.lemovie.site/sita/master.m3u8", null, 1280, 720, 2200000, true,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(), "LE MOVIE", "", true);
+        StreamSniffer.StreamInfo sitaUnlabeled4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/sita/4k.m3u8", null, 3840, 2160, 16000000, true,
+            java.util.Collections.emptyList(), java.util.Collections.emptyList(), "Unlabeled", "", true);
+        StreamSniffer.StreamInfo sitaTamil4k = infoTa.withSite("WrongDub", "");
+        var rankSita = StreamSniffer.rankStreams(Arrays.asList(sitaTamil4k, sitaUnlabeled4k, sitaTelugu720), "Original", "Telugu");
+        assert "LE MOVIE".equals(rankSita.streams.get(0).siteName) : "Confirmed Telugu 720p must beat unlabeled 4K & Tamil 4K";
+        assert rankSita.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED;
+        assert sitaTamil4k.audioEvidence("Original", "Telugu") == StreamSniffer.AudioEvidence.MISMATCH;
+
+        // Evidence-merging deduplication: late language + height metadata for same URL must merge, never drop
+        StreamSniffer.StreamInfo bare = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/shared/master.m3u8", null, 0, 720, 0, true,
+            java.util.Collections.emptyList(), java.util.Collections.emptyList(), "Mirror", "", true);
+        StreamSniffer.StreamInfo lateMeta = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/shared/master.m3u8", null, 3840, 2160, 14000000, true,
+            Arrays.asList("Telugu", "Hindi"), Arrays.asList("English"), "Mirror", "", true);
+        var mergedRank = StreamSniffer.rankStreams(Arrays.asList(bare, lateMeta), "Telugu", "Telugu");
+        assert mergedRank.streams.size() == 1
+            && mergedRank.streams.get(0).is4K()
+            && mergedRank.streams.get(0).hasAudioLanguage("Telugu")
+            && mergedRank.streams.get(0).hasAudioLanguage("Hindi")
+            && mergedRank.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED;
+
+        // Resolution & multi-audio parsing from Stremio release titles (must not confuse "1080p.DS4K" with 4K!)
+        assert StreamSniffer.inferHeightFromText("Pushpa.2021.1080p.DS4K.WEB-DL.Hindi.5.1-Telugu.5.1.mkv") == 1080;
+        assert StreamSniffer.inferHeightFromText("RRR 2022 MoviesHunt 2160p | 4K · Hindi, Telugu") == 2160;
+        assert StreamSniffer.inferHeightFromText("The Matrix UHD HDR") == 2160;
+        var multiLangs = StreamSniffer.extractLanguagesFromText("Sita.Ramam.2022.1080p.WEB-DL.Multi.Audio · Hindi, Tamil, Telugu");
+        assert multiLangs.contains("Hindi") && multiLangs.contains("Tamil") && multiLangs.contains("Telugu");
+        var shortMulti = StreamSniffer.extractLanguagesFromText("[DSM] RRR Multi Auds [Tel + Tam + Kan + Mal + Hin] 4K HEVC");
+        assert shortMulti.contains("Telugu") && shortMulti.contains("Tamil") && shortMulti.contains("Kannada")
+            && shortMulti.contains("Malayalam") && shortMulti.contains("Hindi");
+        assert StreamSniffer.extractLanguagesFromText("Audio High Stereo Text").isEmpty();
+
+        // Direct media byte probe checks (Matroska EBML, MP4 ftyp, HLS, DASH, rejecting HTML/JSON)
+        byte[] mkvHead = new byte[] { 0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0x01, 0x00, 0x00, 0x00 };
+        byte[] mp4Head = new byte[] { 0x00, 0x00, 0x00, 0x20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm' };
+        byte[] htmlHead = "<!DOCTYPE html><html><body>403</body></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assert StreamSniffer.isPlayableDirectMedia(mkvHead, mkvHead.length, "video/matroska");
+        assert StreamSniffer.isPlayableDirectMedia(mp4Head, mp4Head.length, "application/octet-stream");
+        assert !StreamSniffer.isPlayableDirectMedia(htmlHead, htmlHead.length, "text/html");
+        assert StreamSniffer.isDash("https://cdn.invalid/stream/manifest.mpd?t=1");
+
+        // Matroska EBML Tracks header parser: verifies 3840x2160 video + audio-only TrackType=2 (tam, tel), never leaking subtitle TrackType=17 (eng)
+        byte[] syntheticMkv = new byte[] {
+            0x16, 0x54, (byte) 0xAE, 0x6B, (byte) (0x80 | 45),
+            // Track 1: Video 3840x2160 (TrackType=1, Video: PixelWidth=0x0F00, PixelHeight=0x0870)
+            (byte) 0xAE, (byte) (0x80 | 13),
+                (byte) 0x83, (byte) 0x81, 0x01,
+                (byte) 0xE0, (byte) (0x80 | 8), (byte) 0xB0, (byte) 0x82, 0x0F, 0x00, (byte) 0xBA, (byte) 0x82, 0x08, 0x70,
+            // Track 2: Audio Tamil (TrackType=2, Language="tam")
+            (byte) 0xAE, (byte) (0x80 | 10),
+                (byte) 0x83, (byte) 0x81, 0x02,
+                0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 't', 'a', 'm',
+            // Track 3: Audio Telugu (TrackType=2, Language="tel")
+            (byte) 0xAE, (byte) (0x80 | 10),
+                (byte) 0x83, (byte) 0x81, 0x02,
+                0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 't', 'e', 'l',
+            // Track 4: Subtitle English (TrackType=17, Language="eng") — must NOT appear in audioLanguages
+            (byte) 0xAE, (byte) (0x80 | 10),
+                (byte) 0x83, (byte) 0x81, 0x11,
+                0x22, (byte) 0xB5, (byte) 0x9C, (byte) 0x83, 'e', 'n', 'g'
+        };
+        // Recalculate exact outer Tracks payload length (15 + 12 + 12 + 12 = 51)
+        syntheticMkv[4] = (byte) (0x80 | 51);
+        StreamSniffer.MkvMeta parsedMkv = StreamSniffer.parseMatroskaTracks(syntheticMkv, syntheticMkv.length);
+        assert parsedMkv != null && parsedMkv.width == 3840 && parsedMkv.height == 2160
+            && parsedMkv.audioLanguages.equals(Arrays.asList("Tamil", "Telugu"))
+            && parsedMkv.subtitleLanguages.equals(Arrays.asList("English"))
+            : "MKV header parser must read 4K + audio-only tracks without leaking subtitles";
+
+        // Canonical MediaIdentity: One Piece 1999 anime vs One Piece 2023 live action stay 100% isolated
+        MediaIdentity opAnime = new MediaIdentity("series", "tt0388629", "37854", "One Piece", "1999", "", 1, 12, "Japanese", "Original");
+        MediaIdentity opLive = new MediaIdentity("series", "tt11737520", "111110", "One Piece", "2023", "", 1, 1, "English", "Original");
+        assert !opAnime.canonicalTitleId().equals(opLive.canonicalTitleId());
+        assert "series:tt0388629:s1e12".equals(opAnime.progressKey());
+        assert "series:tt11737520:s1e1".equals(opLive.progressKey());
+        assert "tt0388629:1:12".equals(opAnime.stremioId());
+        assert "tt11737520:1:1".equals(opLive.stremioId());
+        MediaIdentity sitaId = new MediaIdentity("movie", "tt20850406", "894803", "Sita Ramam", "2022", "", 0, 0, "Telugu", "Original");
+        assert "movie:tt20850406".equals(sitaId.progressKey()) && "tmdb:894803".equals(sitaId.legacyMovieKey());
+
+        // ProviderHealth circuit breaker: empty clears streak; 5 failures trip 2-min cooldown; dead URLs & mislabel flags expire cleanly
+        final long[] now = new long[] { 1_000_000L };
+        ProviderHealth health = new ProviderHealth(() -> now[0]);
+        for (int i = 0; i < 4; i++) health.recordFailure("p1");
+        assert !health.isInCooldown("p1") && health.consecutiveFailures("p1") == 4;
+        health.recordEmpty("p1", 120L);
+        assert health.consecutiveFailures("p1") == 0 && !health.isInCooldown("p1");
+        for (int i = 0; i < 5; i++) health.recordFailure("p1");
+        assert health.isInCooldown("p1");
+        now[0] += ProviderHealth.PROVIDER_COOLDOWN_MS + 1L;
+        assert !health.isInCooldown("p1");
+        health.markUrlDead("https://dead.invalid/1.mkv");
+        assert health.isUrlDead("https://dead.invalid/1.mkv");
+        health.flagMislabeledAudio("tt20850406", "https://bad.invalid/tamil.m3u8");
+        assert health.isMislabeledAudio("tt20850406", "https://bad.invalid/tamil.m3u8");
+        health.rememberWinner(sitaId.rememberedKey(), "lemovie-direct");
+        health.setManualAudioOverride("tt20850406", "Telugu");
+        ProviderHealth restored = new ProviderHealth(() -> now[0]);
+        restored.loadRemembered(health.serializeRemembered());
+        restored.loadManualAudio(health.serializeManualAudio());
+        assert "lemovie-direct".equals(restored.rememberedProvider(sitaId.rememberedKey()));
+        assert "Telugu".equals(restored.manualAudioOverride("tt20850406"));
+
+        // Packaged assets/backends.json validation + Stremio/VegaPlay/ArchiveDirect/OpenSubtitles/Wikidata/TVMaze parsers
+        String backendsJson = java.nio.file.Files.readString(java.nio.file.Path.of("assets/backends.json"));
+        var specs = StreamBackend.loadSpecs(backendsJson);
+        assert specs.stream().filter(sp -> sp.supports(sitaId)).map(sp -> sp.baseUrl).distinct().count() >= 11;
+        var partTwo = new MediaIdentity("movie", "tt1954470", "", "Gangs of Wasseypur: Part 2", "2012", "part2", 0, 0, "Hindi", "Original");
+        assert specs.stream().filter(sp -> sp.supports(partTwo)).count() == 1;
+        String archivePath = "https://archive.org/download/part-2/Gangs.of.Wasseypur.2012.Part";
+        assert StreamBackend.StremioProvider.matchesArchiveFile(archivePath + "2.mkv", partTwo);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath + "1.mkv", partTwo);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath.replace("2012", "2021") + "2.mkv", partTwo);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath.replace("archive.org", "example.org") + "2.mkv", partTwo);
+        assert StreamBackend.buildProviders(specs).size() == specs.size();
+        assert specs.stream().allMatch(sp -> sp.baseUrl.startsWith("https://"));
+        assert specs.stream().anyMatch(sp -> "vegaplay".equals(sp.type) && sp.supports(sitaId));
+        assert specs.stream().anyMatch(sp -> "archive-direct".equals(sp.type) && sp.supports(sitaId));
+        assert specs.stream().anyMatch(sp -> sp.supports4K && sp.supports(sitaId));
+        assert specs.stream().anyMatch(sp -> sp.supports(opAnime));
+
+        // VegaPlay pa!~ base64url XOR decoding + multi-audio HLS parsing
+        String sealKey = "test-key";
+        String plainUrl = "https://cdn.example/master.m3u8";
+        byte[] xored = new byte[plainUrl.length()];
+        for (int i = 0; i < plainUrl.length(); i++) xored[i] = (byte) (plainUrl.charAt(i) ^ sealKey.charAt(i % sealKey.length()));
+        String sealed = "pa!~" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(xored);
+        assert plainUrl.equals(StreamBackend.VegaPlayProvider.decodeSealedUrl(sealed, sealKey));
+        String vegaHtml = "<script>window.__PA_SEAL_KEY__=\"" + sealKey + "\";"
+            + "window.__PA_PLAY__={\"streams\":[{\"label\":\"Server 1\",\"m3u8_url\":\"" + sealed + "\","
+            + "\"qualities\":[{\"label\":\"1080p\",\"slug\":\"1080\"}],"
+            + "\"languages\":[{\"name\":\"Telugu\",\"code\":\"te\"},{\"name\":\"Hindi\",\"code\":\"hi\"}]}]};</script>";
+        var vegaParsed = StreamBackend.VegaPlayProvider.parseVegaPlayHtml(vegaHtml, "VegaPlay", java.util.Collections.emptyMap());
+        assert vegaParsed.size() == 1 && plainUrl.equals(vegaParsed.get(0).url)
+            && vegaParsed.get(0).heightHint == 1080
+            && vegaParsed.get(0).audioLanguages.contains("Telugu")
+            && vegaParsed.get(0).audioLanguages.contains("Hindi");
+        // Disguised .js master HLS playlist from VegaPlay must parse when allowDisguisedExtension=true
+        String disguisedHls = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Tamil\",LANGUAGE=\"ta\"\n"
+            + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Telugu\",LANGUAGE=\"te\"\n"
+            + "#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1920x804,AUDIO=\"a\"\nv.html\n";
+        assert StreamSniffer.parsePlaylist("https://uprising.best/range/abc.js", java.util.Collections.emptyMap(), disguisedHls) == null;
+        var disguisedParsed = StreamSniffer.parsePlaylist("https://uprising.best/range/abc.js", java.util.Collections.emptyMap(), disguisedHls, true);
+        assert disguisedParsed != null && "1080p".equals(disguisedParsed.qualityLabel())
+            && disguisedParsed.hasAudioLanguage("Tamil") && disguisedParsed.hasAudioLanguage("Telugu");
+
+        // ArchiveDirect strict title/year/junk/runtime filtering & language ordering
+        MediaIdentity pelliId = new MediaIdentity("movie", "tt5824826", "393841", "Pelli Choopulu", "2016", "", 0, 0, "Telugu", "Original");
+        MediaIdentity jerseyId = new MediaIdentity("movie", "tt8948790", "588921", "Jersey", "2019", "", 0, 0, "Telugu", "Original");
+        String archiveSearch = "{\"response\":{\"docs\":["
+            + "{\"identifier\":\"pelli-choopulu-song-clip\",\"title\":\"Pelli Choopulu Video Song 2016\",\"year\":\"2016\"},"
+            + "{\"identifier\":\"pelli-choopulu-hindi-dub\",\"title\":\"Pelli Choopulu 2016 Hindi Dubbed\",\"year\":\"2016\"},"
+            + "{\"identifier\":\"pelli-choopulu-2016\",\"title\":\"Pelli Choopulu 2016\",\"year\":\"2016\"}"
+            + "]}}";
+        var pelliDocs = StreamBackend.ArchiveDirectProvider.selectArchiveDocs(archiveSearch, pelliId);
+        assert pelliDocs.size() == 2 && "pelli-choopulu-2016".equals(pelliDocs.get(0).identifier)
+            : "Song clip must be rejected and neutral/Telugu edition must outrank Hindi dub";
+
+        String jerseyJunkSearch = "{\"response\":{\"docs\":["
+            + "{\"identifier\":\"twitch-vod-v2058864844\",\"title\":\"Jersey stream highlight\",\"year\":\"2024\"},"
+            + "{\"identifier\":\"unrelated-jersey-doc\",\"title\":\"Jersey Shore Memories\",\"year\":\"2011\"}"
+            + "]}}";
+        assert StreamBackend.ArchiveDirectProvider.selectArchiveDocs(jerseyJunkSearch, jerseyId).isEmpty()
+            : "Single-word titles must reject Twitch VODs and wrong-year false positives";
+
+        String archiveMeta = "{\"metadata\":{\"language\":\"\"},\"files\":["
+            + "{\"name\":\"Pelli-Choopulu-2016.ia.mp4\",\"length\":\"7133\",\"size\":\"100000000\",\"height\":\"360\",\"width\":\"640\"},"
+            + "{\"name\":\"trailer.mp4\",\"length\":\"140\",\"size\":\"15000000\",\"height\":\"720\",\"width\":\"1280\"},"
+            + "{\"name\":\"Pelli-Choopulu-2016.mp4\",\"length\":\"7133.67\",\"size\":\"709937563\",\"height\":\"480\",\"width\":\"1080\"}"
+            + "]}";
+        var archiveFiles = StreamBackend.ArchiveDirectProvider.extractArchiveFiles(
+            "https://archive.org", "pelli-choopulu-2016", archiveMeta, "Pelli Choopulu 2016", "Archive");
+        assert archiveFiles.size() == 1
+            && archiveFiles.get(0).url.equals("https://archive.org/download/pelli-choopulu-2016/Pelli-Choopulu-2016.mp4")
+            && archiveFiles.get(0).audioLanguages.isEmpty() : "Missing metadata must stay unverified, never fabricated";
+
+        String sampleStremio = "{\"streams\":["
+            + "{\"name\":\"PenguPlay\",\"title\":\"You must sign in\",\"url\":\"https://pengu.uk/signin.mp4\"},"
+            + "{\"name\":\"Donate\",\"title\":\"Support us\",\"externalUrl\":\"https://ko-fi.com/x\"},"
+            + "{\"name\":\"Torrent\",\"infoHash\":\"abcdef123456\"},"
+            + "{\"name\":\"VidSrc\",\"url\":\"https://vidsrc.xyz/embed/movie?imdb=tt0133093\"},"
+            + "{\"name\":\"PlavioHD 2160p\",\"title\":\"RRR 2022 4K · Hindi, Telugu · 15.6 GB\","
+            + "\"url\":\"https://video-downloads.googleusercontent.com/abc123\","
+            + "\"behaviorHints\":{\"videoSize\":16750372454,\"proxyHeaders\":{\"request\":{\"Referer\":\"https://hd.plavio.site/\"}}}}"
+            + "]}";
+        var parsedStremio = StreamBackend.parseStremioStreams(sampleStremio, "PlavioHD");
+        assert parsedStremio.size() == 1 : "Must filter signin/donate/torrent/embed and keep direct HTTPS only";
+        assert parsedStremio.get(0).heightHint == 2160
+            && parsedStremio.get(0).audioLanguages.contains("Telugu")
+            && parsedStremio.get(0).audioLanguages.contains("Hindi")
+            && "https://hd.plavio.site/".equals(parsedStremio.get(0).headers.get("Referer"));
+
+        // Container truth beats lying Stremio text labels (e.g. Pushpa 4K labeled "Hindi, Telugu" when MKV header only has Hindi)
+        StreamBackend.Spec dummySpec = new StreamBackend.Spec("plavio", "PlavioHD", "stremio", "https://hd.plavio.site", "",
+            new java.util.LinkedHashSet<>(Arrays.asList("movie")),
+            new java.util.LinkedHashSet<>(Arrays.asList("imdb")), 1, 1, true, true);
+        StreamSniffer.StreamInfo mkvHindiOnly4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/pushpa4k.mkv", java.util.Collections.emptyMap(), 3840, 1600, 0L, false,
+            Arrays.asList("Hindi"), java.util.Collections.emptyList(), "", "", false, false, "", "", 0L);
+        StreamBackend.RawStremioCandidate lyingTitle = new StreamBackend.RawStremioCandidate(
+            "https://cdn.invalid/pushpa4k.mkv", java.util.Collections.emptyMap(), "PlavioHD",
+            "4K · Hindi, Tamil, Telugu, Malayalam, Kannada · 12 GB", 2160,
+            Arrays.asList("Hindi", "Tamil", "Telugu", "Malayalam", "Kannada"), 12_000_000_000L, java.util.Collections.emptyList());
+        StreamSniffer.StreamInfo honest4k = StreamBackend.StremioProvider.mergeVerifiedWithHints(mkvHindiOnly4k, lyingTitle, dummySpec);
+        assert honest4k.audioLanguages.equals(Arrays.asList("Hindi"))
+            && honest4k.audioEvidence("Telugu", "Telugu") == StreamSniffer.AudioEvidence.MISMATCH
+            : "Verified MKV container audio must never be overridden by lying provider title labels";
+
+        assert StreamBackend.LeMovieProvider.isImageObfuscatedHeader(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a})
+            && !StreamBackend.LeMovieProvider.isImageObfuscatedHeader(new byte[]{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p'})
+            : "Must detect PNG-obfuscated fMP4 init headers without rejecting valid MP4 ftyp boxes";
+
+        assert StreamBackend.StremioProvider.isMovieJunkCandidate(new StreamBackend.RawStremioCandidate(
+                "https://cdn.invalid/x.m3u8", java.util.Collections.emptyMap(), "Yastream", "Parasite S01E01 | 2 minutes | 720p",
+                720, java.util.Collections.emptyList(), 0L, java.util.Collections.emptyList()))
+            && !StreamBackend.StremioProvider.isMovieJunkCandidate(new StreamBackend.RawStremioCandidate(
+                "https://cdn.invalid/y.mkv", java.util.Collections.emptyMap(), "PlavioHD", "Parasite 2019 2160p WEB-DL 4K",
+                2160, java.util.Collections.emptyList(), 0L, java.util.Collections.emptyList()))
+            : "Must filter S01E01 / 2-minute clip junk from movie streams";
+
+        assert StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("Mirai (2025 ).mp4", "Little Hearts")
+            && !StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("Little Hearts (2025).mp4", "Little Hearts")
+            && !StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("D55_SCN.mp4", "Spirited Away")
+            : "Must reject wrong movie files inside mislabeled Archive bundles while keeping matching/opaque filenames";
+
+        assert "Nuvvu Naaku Nachav".equalsIgnoreCase(StreamBackend.ArchiveDirectProvider.relaxedTranslitQuery("Nuvvu Naaku Nachchav"))
+            && StreamBackend.ArchiveDirectProvider.normalizeFuzzyTitle("Nuvvu Naaku Nachav 2001")
+                .contains(StreamBackend.ArchiveDirectProvider.normalizeFuzzyTitle("Nuvvu Naaku Nachchav"))
+            : "Must normalize Indian transliteration variants like Nachchav -> Nachav";
+
+        String sampleSubs = "{\"subtitles\":["
+            + "{\"url\":\"https://subs5.strem.io/en/1.srt\",\"lang\":\"eng\"},"
+            + "{\"url\":\"https://subs5.strem.io/te/2.srt\",\"lang\":\"tel\"}"
+            + "]}";
+        var parsedSubs = StreamBackend.parseOpenSubtitles(sampleSubs, "Telugu", "Telugu");
+        assert parsedSubs.size() == 2 && "en".equals(parsedSubs.get(0).language) && "te".equals(parsedSubs.get(1).language);
+        assert "English".equals(MovieSources.parseTvMazeLanguage("{\"language\":\"English\"}"));
+        assert "Telugu".equals(MovieSources.parseWikidataLanguage("{\"results\":{\"bindings\":[{\"langLabel\":{\"value\":\"Telugu\"}}]}}"));
+
+        // BackendResolver staged 4K upgrade, warm remembered hit, and monotonic cancellation
+        StreamBackend.Spec fast1080Spec = new StreamBackend.Spec(
+            "fast-1080", "Fast1080", "lemovie", "https://fast.invalid", "",
+            new java.util.LinkedHashSet<>(Arrays.asList("movie", "series")),
+            new java.util.LinkedHashSet<>(Arrays.asList("tmdb", "imdb")), 0, 1, false, true);
+        StreamBackend.Spec fast4kSpec = new StreamBackend.Spec(
+            "fast-4k", "Fast4K", "stremio", "https://4k.invalid", "",
+            new java.util.LinkedHashSet<>(Arrays.asList("movie", "series")),
+            new java.util.LinkedHashSet<>(Arrays.asList("imdb")), 1, 1, true, true);
+        StreamBackend.Provider p1080 = new StreamBackend.Provider() {
+            public StreamBackend.Spec spec() { return fast1080Spec; }
+            public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                return new StreamBackend.FetchResult("fast-1080", "Fast1080",
+                    Arrays.asList(sitaTelugu720.withProvider("fast-1080", "Fast1080", "720p HLS", 0L)),
+                    java.util.Collections.emptyList(), false, 20L);
+            }
+        };
+        StreamBackend.Provider p4k = new StreamBackend.Provider() {
+            public StreamBackend.Spec spec() { return fast4kSpec; }
+            public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                try { Thread.sleep(80); } catch (InterruptedException ignored) {}
+                StreamSniffer.StreamInfo s4k = new StreamSniffer.StreamInfo(
+                    "https://4k.invalid/sita.mkv", null, 3840, 2160, 16000000, false,
+                    Arrays.asList("Telugu", "Hindi"), java.util.Collections.emptyList(),
+                    "Fast4K", "", false, false, "fast-4k", "4K Multi", 12_000_000_000L);
+                return new StreamBackend.FetchResult("fast-4k", "Fast4K", Arrays.asList(s4k),
+                    java.util.Collections.emptyList(), false, 80L);
+            }
+        };
+        ProviderHealth testHealth = new ProviderHealth();
+        BackendResolver mockResolver = new BackendResolver(
+            Arrays.asList(p1080, p4k), testHealth, id -> java.util.Collections.emptyList(),
+            120L, 40L, 250L, 2000L);
+        java.util.concurrent.CountDownLatch latch1 = new java.util.concurrent.CountDownLatch(1);
+        final BackendResolver.Outcome[] out1 = new BackendResolver.Outcome[1];
+        mockResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { out1[0] = o; latch1.countDown(); }
+        });
+        assert latch1.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert out1[0] != null && out1[0].streams.size() == 2 && out1[0].streams.get(0).is4K()
+            && "fast-4k".equals(out1[0].streams.get(0).providerId) : "Cold race must pick verified 4K Telugu";
+
+        // Container-verified 4K (MKV/MP4/HLS) must outrank unverified filename-only "4K" guesses
+        StreamSniffer.StreamInfo unverified4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/fake_4k_2160p.mp4", null, 0, 2160, 0, false,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(),
+            "Fake4K", "", false, false, "fake4k", "4K", 0L, false);
+        StreamSniffer.StreamInfo verified4k = new StreamSniffer.StreamInfo(
+            "https://cdn.invalid/real_4k.mkv", null, 3840, 1600, 0, false,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(),
+            "Real4K", "", false, false, "real4k", "4K", 0L, true);
+        assert !unverified4k.isVerified4K() && verified4k.isVerified4K();
+        var v4kRank = StreamSniffer.rankStreams(Arrays.asList(unverified4k, verified4k), "Original", "Telugu");
+        assert verified4k.url.equals(v4kRank.streams.get(0).url)
+            : "Container-verified 4K must strictly beat unverified filename 4K guesses";
+
+        // Synthetic MP4 moov->trak parser: verifies 3840x2160 video tkhd + Telugu audio mdhd
+        byte[] syntheticMp4 = buildSynthetic4kMp4("tel", 3840, 2160);
+        StreamSniffer.MkvMeta parsedMp4 = StreamSniffer.parseMp4Meta(syntheticMp4, syntheticMp4.length);
+        assert parsedMp4 != null && parsedMp4.width == 3840 && parsedMp4.height == 2160
+            && parsedMp4.audioLanguages.equals(Arrays.asList("Telugu"))
+            : "MP4 moov/trak parser must verify true 4K tkhd dimensions and mdhd audio language";
+
+        // Warm remembered 4K hit + predictive 0ms prefetch cache + strict 4K upgrade over remembered 1080p
+        testHealth.rememberWinner(sitaId.rememberedKey(), "fast-4k");
+        BackendResolver prefetchResolver = new BackendResolver(
+            Arrays.asList(p1080, p4k), testHealth, id -> java.util.Collections.emptyList(),
+            120L, 40L, 250L, 2000L);
+        prefetchResolver.prefetch(sitaId);
+        Thread.sleep(220);
+        java.util.concurrent.CountDownLatch latch2 = new java.util.concurrent.CountDownLatch(1);
+        final BackendResolver.Outcome[] out2 = new BackendResolver.Outcome[1];
+        prefetchResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { out2[0] = o; latch2.countDown(); }
+        });
+        assert latch2.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert out2[0] != null && out2[0].warmHit && out2[0].elapsedMs == 0L
+            && out2[0].streams.get(0).isVerified4K()
+            && "fast-4k".equals(out2[0].streams.get(0).providerId)
+            : "Predictive detail-page prefetch must deliver verified 4K in 0ms on Play";
+
+        // Even if 1080p was previously remembered, strict-4K-first must still race Stage-1 4K and pick verified 4K
+        ProviderHealth health1080 = new ProviderHealth();
+        health1080.rememberWinner(sitaId.rememberedKey(), "fast-1080");
+        BackendResolver strict4kResolver = new BackendResolver(
+            Arrays.asList(p1080, p4k), health1080, id -> java.util.Collections.emptyList(),
+            120L, 40L, 250L, 2000L);
+        java.util.concurrent.CountDownLatch latch3 = new java.util.concurrent.CountDownLatch(1);
+        final BackendResolver.Outcome[] out3 = new BackendResolver.Outcome[1];
+        strict4kResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { out3[0] = o; latch3.countDown(); }
+        });
+        assert latch3.await(3, java.util.concurrent.TimeUnit.SECONDS);
+        assert out3[0] != null && out3[0].streams.get(0).isVerified4K()
+            && "fast-4k".equals(out3[0].streams.get(0).providerId)
+            : "Strict 4K-first must never settle on 1080p while Stage-1 4K backend is still resolving";
+
+        // ParallelRangeFetcher: real localhost HTTP 206 multi-connection assembly, seek, and HTTP 200 bypass
+        verifyParallelRangeFetcher();
+
+        // On-device ML RecommendationEngine: anti-slop gate, Empirical-Bayes, SGD logistic regression, negative learning, MMR, item-item similarity
+        verifyRecommendationEngine();
+
+        // Monotonic cancellation suppresses late completion callback
+        java.util.concurrent.atomic.AtomicBoolean leakedCallback = new java.util.concurrent.atomic.AtomicBoolean(false);
+        StreamBackend.Provider slowProvider = new StreamBackend.Provider() {
+            public StreamBackend.Spec spec() { return fast4kSpec; }
+            public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+                return new StreamBackend.FetchResult("fast-4k", "Fast4K", Arrays.asList(sitaTelugu720),
+                    java.util.Collections.emptyList(), false, 250L);
+            }
+        };
+        BackendResolver cancelResolver = new BackendResolver(
+            Arrays.asList(slowProvider), new ProviderHealth(), id -> java.util.Collections.emptyList(),
+            100L, 40L, 100L, 1000L);
+        long cancelledAttempt = cancelResolver.start(sitaId, new BackendResolver.Listener() {
+            public void onProgress(BackendResolver.Progress p) {}
+            public void onComplete(BackendResolver.Outcome o) { leakedCallback.set(true); }
+        });
+        cancelResolver.cancel(cancelledAttempt);
+        Thread.sleep(320);
+        assert !leakedCallback.get() : "Cancelled attempt must never fire onComplete";
+
+        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, 4K verification, parallel range, and staged resolver checks passed");
+    }
+
+    private static byte[] buildSynthetic4kMp4(String iso639_2, int width, int height) {
+        // ftyp (16) + moov containing video trak (tkhd + mdia/hdlr=vide) and audio trak (mdia/mdhd + hdlr=soun)
+        byte[] ftyp = new byte[] {
+            0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0
+        };
+        byte[] tkhd = new byte[92];
+        putU32(tkhd, 0, 92); putFourCc(tkhd, 4, "tkhd");
+        putU32(tkhd, 84, width << 16); putU32(tkhd, 88, height << 16);
+        byte[] vHdlr = new byte[32];
+        putU32(vHdlr, 0, 32); putFourCc(vHdlr, 4, "hdlr"); putFourCc(vHdlr, 16, "vide");
+        byte[] vMdia = wrapBox("mdia", vHdlr);
+        byte[] vTrak = wrapBox("trak", concat(tkhd, vMdia));
+
+        byte[] aMdhd = new byte[32];
+        putU32(aMdhd, 0, 32); putFourCc(aMdhd, 4, "mdhd");
+        int packed = ((iso639_2.charAt(0) - 0x60) << 10)
+            | ((iso639_2.charAt(1) - 0x60) << 5)
+            | (iso639_2.charAt(2) - 0x60);
+        aMdhd[28] = (byte) ((packed >> 8) & 0xFF);
+        aMdhd[29] = (byte) (packed & 0xFF);
+        byte[] aHdlr = new byte[32];
+        putU32(aHdlr, 0, 32); putFourCc(aHdlr, 4, "hdlr"); putFourCc(aHdlr, 16, "soun");
+        byte[] aMdia = wrapBox("mdia", concat(aMdhd, aHdlr));
+        byte[] aTrak = wrapBox("trak", aMdia);
+
+        byte[] moov = wrapBox("moov", concat(vTrak, aTrak));
+        return concat(ftyp, moov);
+    }
+
+    private static byte[] wrapBox(String type, byte[] payload) {
+        byte[] out = new byte[8 + payload.length];
+        putU32(out, 0, out.length);
+        putFourCc(out, 4, type);
+        System.arraycopy(payload, 0, out, 8, payload.length);
+        return out;
+    }
+
+    private static byte[] concat(byte[] a, byte[] b) {
+        byte[] out = new byte[a.length + b.length];
+        System.arraycopy(a, 0, out, 0, a.length);
+        System.arraycopy(b, 0, out, a.length, b.length);
+        return out;
+    }
+
+    private static void putU32(byte[] buf, int off, int val) {
+        buf[off] = (byte) ((val >>> 24) & 0xFF);
+        buf[off + 1] = (byte) ((val >>> 16) & 0xFF);
+        buf[off + 2] = (byte) ((val >>> 8) & 0xFF);
+        buf[off + 3] = (byte) (val & 0xFF);
+    }
+
+    private static void putFourCc(byte[] buf, int off, String s) {
+        for (int i = 0; i < 4; i++) buf[off + i] = (byte) s.charAt(i);
+    }
+
+    private static void verifyParallelRangeFetcher() throws Exception {
+        final int totalLen = 3_400_000; // 3.4 MB spans 4 chunks (1 MB each + 0.4 MB tail)
+        final byte[] payload = new byte[totalLen];
+        for (int i = 0; i < totalLen; i++) payload[i] = (byte) ((i * 31 + (i >> 10) * 17) & 0xFF);
+        final java.util.concurrent.atomic.AtomicInteger rangeHits = new java.util.concurrent.atomic.AtomicInteger(0);
+
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var rangeWorkers = java.util.concurrent.Executors.newCachedThreadPool();
+        server.setExecutor(rangeWorkers);
+        server.createContext("/range.mkv", ex -> {
+            String rh = ex.getRequestHeaders().getFirst("Range");
+            long s = 0, e = totalLen - 1;
+            if (rh != null && rh.startsWith("bytes=")) {
+                rangeHits.incrementAndGet();
+                String[] parts = rh.substring(6).split("-", 2);
+                s = Long.parseLong(parts[0]);
+                if (parts.length > 1 && !parts[1].isEmpty()) e = Math.min(totalLen - 1, Long.parseLong(parts[1]));
+                int len = (int) (e - s + 1);
+                ex.getResponseHeaders().set("Content-Range", "bytes " + s + "-" + e + "/" + totalLen);
+                ex.sendResponseHeaders(206, len);
+                try (java.io.OutputStream os = ex.getResponseBody()) {
+                    os.write(payload, (int) s, len);
+                }
+            } else {
+                ex.sendResponseHeaders(200, totalLen);
+                try (java.io.OutputStream os = ex.getResponseBody()) {
+                    os.write(payload);
+                }
+            }
+        });
+        server.createContext("/norange.mkv", ex -> {
+            ex.sendResponseHeaders(200, totalLen);
+            try (java.io.OutputStream os = ex.getResponseBody()) {
+                os.write(payload);
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            // 1. Full sequential multi-chunk HTTP 206 read
+            ParallelRangeFetcher f1 = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/range.mkv", java.util.Collections.emptyMap(), 0L, -1L, 6);
+            long openedLen = f1.open();
+            assert openedLen == totalLen && !f1.isPassthrough() : "HTTP 206 server must activate parallel chunks";
+            byte[] got = new byte[totalLen];
+            int pos = 0;
+            while (pos < totalLen) {
+                int r = f1.read(got, pos, Math.min(65536, totalLen - pos));
+                assert r > 0 : "Unexpected EOF at " + pos;
+                pos += r;
+            }
+            assert f1.read(new byte[16], 0, 16) == -1 : "Must return -1 at exact EOF";
+            f1.close();
+            assert Arrays.equals(payload, got) : "ParallelRangeFetcher output must match source byte-for-byte";
+            assert rangeHits.get() >= 4 : "Expected >=4 parallel chunk requests, got " + rangeHits.get();
+
+            // 2. Mid-file seek read
+            int seekOff = 1_500_000;
+            ParallelRangeFetcher f2 = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/range.mkv", java.util.Collections.emptyMap(), seekOff, -1L, 4);
+            long rem = f2.open();
+            assert rem == totalLen - seekOff && !f2.isPassthrough();
+            byte[] tail = new byte[totalLen - seekOff];
+            int tp = 0;
+            while (tp < tail.length) {
+                int r = f2.read(tail, tp, Math.min(32768, tail.length - tp));
+                assert r > 0;
+                tp += r;
+            }
+            f2.close();
+            for (int i = 0; i < tail.length; i++) {
+                assert tail[i] == payload[seekOff + i] : "Mid-file seek mismatch at offset " + (seekOff + i);
+            }
+
+            // 2b. Simulate MKV SeekHead -> EOF Cues -> 0ms Head-Cache resume at byte 32,768 across chunk boundaries
+            int mkvResumeOff = 32_768;
+            ParallelRangeFetcher fHead = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/range.mkv", java.util.Collections.emptyMap(), mkvResumeOff, -1L, 6);
+            long remHead = fHead.open();
+            assert remHead == totalLen - mkvResumeOff && !fHead.isPassthrough();
+            byte[] afterHead = new byte[totalLen - mkvResumeOff];
+            int hp = 0;
+            while (hp < afterHead.length) {
+                int r = fHead.read(afterHead, hp, Math.min(65536, afterHead.length - hp));
+                assert r > 0;
+                hp += r;
+            }
+            fHead.close();
+            for (int i = 0; i < afterHead.length; i++) {
+                assert afterHead[i] == payload[mkvResumeOff + i] : "Head-cache resume mismatch at offset " + (mkvResumeOff + i);
+            }
+
+            // 3. HTTP 200 non-range server bypasses cleanly without breaking playback
+            ParallelRangeFetcher f3 = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + port + "/norange.mkv", java.util.Collections.emptyMap(), 0L, -1L, 4);
+            long len3 = f3.open();
+            assert len3 == totalLen && f3.isPassthrough() : "HTTP 200 server must cleanly stay single-stream";
+            byte[] head3 = new byte[128_000];
+            int p3 = 0;
+            while (p3 < head3.length) {
+                int r = f3.read(head3, p3, head3.length - p3);
+                assert r > 0;
+                p3 += r;
+            }
+            f3.close();
+            for (int i = 0; i < head3.length; i++) assert head3[i] == payload[i];
+
+            // 5. Proactive Matroska HEAD (0..768 KB) + TAIL (EOF-256 KB Cues) RAM pre-warming -> 0 extra HTTP requests!
+            ParallelRangeFetcher.clearCaches();
+            String warmUrl = "http://127.0.0.1:" + port + "/range.mkv?warm=1";
+            int hitsBeforePrewarm = rangeHits.get();
+            assert ParallelRangeFetcher.prewarmBlocking(warmUrl, java.util.Collections.emptyMap())
+                : "prewarmBlocking must populate HEAD and TAIL caches";
+            assert ParallelRangeFetcher.isHeadCached(warmUrl) && ParallelRangeFetcher.isTailCached(warmUrl)
+                : "Both HEAD and TAIL caches must be populated";
+            assert rangeHits.get() == hitsBeforePrewarm + 2 : "Prewarm must issue exactly 2 range requests (HEAD + TAIL)";
+
+            // 5a. Byte-0 MKV SeekHead probe (32 KB) -> ZERO extra HTTP requests!
+            int hitsAfterPrewarm = rangeHits.get();
+            ParallelRangeFetcher fSeekHead = new ParallelRangeFetcher(warmUrl, java.util.Collections.emptyMap(), 0L, -1L, 6);
+            assert fSeekHead.open() == totalLen;
+            byte[] seekHead = new byte[32768];
+            int shPos = 0;
+            while (shPos < seekHead.length) {
+                int r = fSeekHead.read(seekHead, shPos, seekHead.length - shPos);
+                assert r > 0;
+                shPos += r;
+            }
+            fSeekHead.close();
+            for (int i = 0; i < seekHead.length; i++) assert seekHead[i] == payload[i] : "SeekHead byte mismatch at " + i;
+            assert rangeHits.get() == hitsAfterPrewarm : "Byte-0 MKV SeekHead probe must hit HEAD_CACHE with 0 HTTP calls!";
+
+            // 5b. EOF MKV Cues read (last 64 KB) -> ZERO extra HTTP requests (0ms TAIL_CACHE hit)!
+            int cuesStart = totalLen - 65536;
+            ParallelRangeFetcher fCues = new ParallelRangeFetcher(warmUrl, java.util.Collections.emptyMap(), cuesStart, -1L, 6);
+            assert fCues.open() == 65536;
+            byte[] cues = new byte[65536];
+            int cPos = 0;
+            while (cPos < cues.length) {
+                int r = fCues.read(cues, cPos, cues.length - cPos);
+                assert r > 0;
+                cPos += r;
+            }
+            fCues.close();
+            for (int i = 0; i < cues.length; i++) assert cues[i] == payload[cuesStart + i] : "TAIL_CACHE Cues byte mismatch at " + i;
+            assert rangeHits.get() == hitsAfterPrewarm : "EOF MKV Cues read must hit TAIL_CACHE with 0 HTTP calls!";
+
+            // 5c. Cluster #1 resume at 32 KB across HEAD_CACHE -> Chunk 1 boundary (1.2 MB) -> byte-exact!
+            int resumeOff = 32768;
+            int resumeLen = 1_200_000;
+            ParallelRangeFetcher fResume = new ParallelRangeFetcher(warmUrl, java.util.Collections.emptyMap(), resumeOff, resumeLen, 6);
+            assert fResume.open() == resumeLen;
+            byte[] resumed = new byte[resumeLen];
+            int rPos = 0;
+            while (rPos < resumeLen) {
+                int r = fResume.read(resumed, rPos, Math.min(65536, resumeLen - rPos));
+                assert r > 0;
+                rPos += r;
+            }
+            fResume.close();
+            for (int i = 0; i < resumeLen; i++) assert resumed[i] == payload[resumeOff + i] : "Resume byte mismatch at " + i;
+
+            // 6. Persistent per-host CDN speed serialization round-trip (skips loopback)
+            ParallelRangeFetcher.loadHostSpeeds("fast.r2.example=146.5;slow.r2.example=2.8;127.0.0.1=999.0");
+            assert Math.abs(ParallelRangeFetcher.knownHostConnMbps("https://fast.r2.example/video.mkv") - 146.5) < 0.2;
+            assert Math.abs(ParallelRangeFetcher.knownHostConnMbps("https://slow.r2.example/video.mkv") - 2.8) < 0.2;
+            String exported = ParallelRangeFetcher.exportHostSpeeds();
+            assert exported.contains("fast.r2.example=146.5") && exported.contains("slow.r2.example=2.8")
+                && !exported.contains("127.0.0.1") : "Bad exported host speeds: " + exported;
+            ParallelRangeFetcher.clearCaches();
+        } finally {
+            server.stop(0);
+            rangeWorkers.shutdownNow();
+        }
+    }
+
+    private static RecommendationEngine.MediaItem mkItem(
+            String imdb, String type, String name, String year, String released,
+            double rating, String lang, String country, String[] genres, String[] dirs,
+            String[] cast, String desc, int runtimeMin, double trakt, int sitelinks) {
+        RecommendationEngine.MediaItem m = new RecommendationEngine.MediaItem();
+        m.id = imdb;
+        m.imdbId = imdb;
+        m.type = type;
+        m.name = name;
+        m.releaseInfo = year;
+        m.year = RecommendationEngine.extractYear(year, released);
+        m.released = released;
+        m.releasedEpochMs = RecommendationEngine.parseReleasedEpochMs(released);
+        m.imdbRating = rating;
+        m.lang = lang;
+        m.country = country;
+        m.genres = new java.util.ArrayList<>(Arrays.asList(genres));
+        m.directors = new java.util.ArrayList<>(Arrays.asList(dirs));
+        m.cast = new java.util.ArrayList<>(Arrays.asList(cast));
+        m.description = desc;
+        m.runtime = runtimeMin > 0 ? (runtimeMin + " min") : "";
+        m.runtimeMin = runtimeMin;
+        m.poster = "https://img.example/" + imdb + ".jpg";
+        m.background = "https://img.example/" + imdb + "_bg.jpg";
+        m.trakt = trakt;
+        m.sitelinks = sitelinks;
+        m.sourceTag = "test";
+        return m;
+    }
+
+    private static void verifyRecommendationEngine() {
+        long nowMs = RecommendationEngine.parseReleasedEpochMs("2026-12-14T12:00:00.000Z");
+
+        // 1. Anti-slop gate rejects future unreleased, low-rated slop, unrated placeholders, and short non-doc clips
+        RecommendationEngine.MediaItem futureSlop = mkItem(
+            "tt9000001", "movie", "Avengers: Doomsday", "2026", "2026-12-20T00:00:00.000Z",
+            0.0, "English", "United States", new String[]{"Action", "Sci-Fi"}, new String[]{"Russo"},
+            new String[]{"Actor A"}, "Future unreleased blockbuster.", 150, 800, 30);
+        RecommendationEngine.MediaItem lowRatedSlop = mkItem(
+            "tt23790696", "movie", "The Raja Saab", "2026", "2026-01-09T00:00:00.000Z",
+            3.1, "Telugu", "India", new String[]{"Action", "Comedy"}, new String[]{"Maruthi"},
+            new String[]{"Prabhas"}, "Low rated slop.", 140, 64, 6);
+        RecommendationEngine.MediaItem unratedPlaceholder = mkItem(
+            "tt9000002", "movie", "The Mosquito Bowl", "2026", "",
+            0.0, "English", "United States", new String[]{"Drama"}, new String[]{},
+            new String[]{}, "No votes yet.", 110, 12, 0);
+        RecommendationEngine.MediaItem shortPromo = mkItem(
+            "tt9000003", "movie", "Random Behind The Scenes", "2025", "2025-05-01T00:00:00.000Z",
+            7.5, "English", "United States", new String[]{"Drama"}, new String[]{"Dir"},
+            new String[]{"Star"}, "Short promo clip.", 25, 100, 5);
+        RecommendationEngine.MediaItem acclaimedNew = mkItem(
+            "tt34365591", "movie", "Mahavatar Narsimha", "2025", "2025-08-01T00:00:00.000Z",
+            8.5, "Telugu", "India", new String[]{"Action", "Drama"}, new String[]{"Ashwin Kumar"},
+            new String[]{"Aditya Raj Sharma"}, "Mythological epic warrior battle for dharma.", 135, 120, 12);
+
+        assert !RecommendationEngine.passesAntiSlop(futureSlop, nowMs, false) : "Future unreleased movie must be rejected";
+        assert !RecommendationEngine.passesAntiSlop(lowRatedSlop, nowMs, false) : "3.1-rated slop must be rejected";
+        assert !RecommendationEngine.passesAntiSlop(unratedPlaceholder, nowMs, false) : "Unrated placeholder must be rejected";
+        assert !RecommendationEngine.passesAntiSlop(shortPromo, nowMs, false) : "25-min non-doc movie must be rejected";
+        assert RecommendationEngine.passesAntiSlop(acclaimedNew, nowMs, false) : "Acclaimed released hit must pass";
+        assert RecommendationEngine.passesAntiSlop(acclaimedNew, nowMs, true) : "Acclaimed 2025 hit must pass strict new release";
+
+        // 2. Empirical-Bayes rating shrinkage tames tiny-vote 9.7 outliers below high-notoriety 8.5 classics
+        RecommendationEngine.MediaItem tinyVoteOutlier = mkItem(
+            "tt9000004", "movie", "Itllu Arjuna", "2026", "2026-03-01T00:00:00.000Z",
+            9.7, "Telugu", "India", new String[]{"Action"}, new String[]{"Mahesh Uppala"},
+            new String[]{"Newcomer"}, "Tiny sample rating.", 130, 3, 0);
+        RecommendationEngine.MediaItem sitaRamam = mkItem(
+            "tt20850406", "movie", "Sita Ramam", "2022", "2022-08-05T00:00:00.000Z",
+            8.5, "Telugu", "India", new String[]{"Action", "Drama", "Romance"}, new String[]{"Hanu Raghavapudi"},
+            new String[]{"Dulquer Salmaan", "Mrunal Thakur", "Rashmika Mandanna"},
+            "An orphan soldier in Kashmir receives love letters from a mysterious woman across war borders.", 163, 260, 18);
+        assert RecommendationEngine.bayesianQuality(sitaRamam) > RecommendationEngine.bayesianQuality(tinyVoteOutlier)
+            : "Bayesian shrinkage must rank high-notoriety 8.5 above tiny-vote 9.7 outlier";
+
+        // 3. Build rich pool for SGD Logistic Regression, People Graph, Language Preference, and MMR checks
+        RecommendationEngine.MediaItem pushpa = mkItem(
+            "tt9389998", "movie", "Pushpa: The Rise", "2021", "2021-12-17T00:00:00.000Z",
+            7.6, "Telugu", "India", new String[]{"Action", "Crime", "Drama"}, new String[]{"Sukumar"},
+            new String[]{"Allu Arjun", "Rashmika Mandanna", "Fahadh Faasil"},
+            "A labourer rises through the smuggling syndicate of red sandalwood forests.", 179, 310, 22);
+        RecommendationEngine.MediaItem rrr = mkItem(
+            "tt8178634", "movie", "RRR", "2022", "2022-03-25T00:00:00.000Z",
+            7.8, "Telugu", "India", new String[]{"Action", "Adventure", "Drama"}, new String[]{"S. S. Rajamouli"},
+            new String[]{"N. T. Rama Rao Jr.", "Ram Charan", "Alia Bhatt"},
+            "Two fearless revolutionaries fight colonial rule in an epic friendship.", 187, 500, 35);
+        RecommendationEngine.MediaItem hiNanna = mkItem(
+            "tt25433734", "movie", "Hi Nanna", "2023", "2023-12-07T00:00:00.000Z",
+            8.2, "Telugu", "India", new String[]{"Drama", "Romance"}, new String[]{"Shouryuv"},
+            new String[]{"Nani", "Mrunal Thakur"},
+            "A devoted father tells his daughter the heartfelt love story of her mother.", 155, 180, 14);
+        RecommendationEngine.MediaItem hanuNext = mkItem(
+            "tt9000010", "movie", "Fauji", "2026", "2026-04-10T00:00:00.000Z",
+            7.9, "Telugu", "India", new String[]{"Action", "Drama", "Romance"}, new String[]{"Hanu Raghavapudi"},
+            new String[]{"Dulquer Salmaan", "Rashmika Mandanna"},
+            "A fearless soldier writes letters during wartime romance across borders.", 162, 150, 10);
+        RecommendationEngine.MediaItem genericTelugu = mkItem(
+            "tt9000011", "movie", "Other Telugu Film", "2026", "2026-04-10T00:00:00.000Z",
+            7.9, "Telugu", "India", new String[]{"Action", "Drama", "Romance"}, new String[]{"Unknown Director"},
+            new String[]{"Unrelated Star A", "Unrelated Star B"},
+            "A standard story set in a coastal town.", 162, 150, 10);
+        RecommendationEngine.MediaItem dhurandhar = mkItem(
+            "tt39139925", "movie", "Dhurandhar: The Revenge", "2026", "2026-03-19T00:00:00.000Z",
+            8.2, "Hindi", "India", new String[]{"Action", "Crime", "Thriller"}, new String[]{"Aditya Dhar"},
+            new String[]{"Ranveer Singh", "Akshaye Khanna"},
+            "An undercover intelligence operative dismantles a terror syndicate.", 158, 190, 16);
+        RecommendationEngine.MediaItem horrorA = mkItem(
+            "tt9000020", "movie", "Haunted Basement", "2025", "2025-10-15T00:00:00.000Z",
+            7.4, "English", "United States", new String[]{"Horror", "Mystery"}, new String[]{"Horror Dir"},
+            new String[]{"Scream Actor"}, "A demonic ghost haunts a cursed farmhouse in the woods.", 94, 210, 12);
+        RecommendationEngine.MediaItem horrorB = mkItem(
+            "tt9000021", "movie", "Cursed Attic", "2025", "2025-10-20T00:00:00.000Z",
+            7.5, "English", "United States", new String[]{"Horror", "Mystery"}, new String[]{"Horror Dir"},
+            new String[]{"Scream Actor"}, "A cursed ghost terrorizes a family in a dark farmhouse.", 92, 220, 12);
+        RecommendationEngine.MediaItem frenchComedy = mkItem(
+            "tt9000022", "movie", "Parisian Pastry", "2024", "2024-05-12T00:00:00.000Z",
+            7.3, "French", "France", new String[]{"Comedy"}, new String[]{"Chef Dir"},
+            new String[]{"French Comic"}, "A clumsy baker competes in a hilarious croissant tournament.", 96, 170, 11);
+        RecommendationEngine.MediaItem dune2 = mkItem(
+            "tt15239678", "movie", "Dune: Part Two", "2024", "2024-03-01T00:00:00.000Z",
+            8.4, "English", "United States", new String[]{"Sci-Fi", "Adventure", "Action"}, new String[]{"Denis Villeneuve"},
+            new String[]{"Timothee Chalamet", "Zendaya"}, "Paul Atreides unites with the Fremen across desert wars.", 166, 600, 40);
+        RecommendationEngine.MediaItem breakingBad = mkItem(
+            "tt0903747", "series", "Breaking Bad", "2008", "2008-01-20T00:00:00.000Z",
+            9.5, "English", "United States", new String[]{"Crime", "Drama", "Thriller"}, new String[]{"Vince Gilligan"},
+            new String[]{"Bryan Cranston", "Aaron Paul"}, "A chemistry teacher builds a crime empire.", 49, 900, 60);
+        RecommendationEngine.MediaItem onePiece = mkItem(
+            "tt0388629", "series", "One Piece", "1999", "1999-10-20T00:00:00.000Z",
+            9.0, "Japanese", "Japan", new String[]{"Animation", "Action", "Adventure"}, new String[]{"Konosuke Uda"},
+            new String[]{"Mayumi Tanaka"}, "Pirate crew sails for the greatest treasure.", 24, 850, 55);
+
+        java.util.List<RecommendationEngine.MediaItem> pool = Arrays.asList(
+            futureSlop, lowRatedSlop, unratedPlaceholder, shortPromo, acclaimedNew, tinyVoteOutlier,
+            sitaRamam, pushpa, rrr, hiNanna, hanuNext, genericTelugu, dhurandhar,
+            horrorA, horrorB, frenchComedy, dune2, breakingBad, onePiece);
+
+        // User completed Sita Ramam + watched 75% of Pushpa + saved RRR
+        java.util.List<RecommendationEngine.UserSignal> signals = Arrays.asList(
+            new RecommendationEngine.UserSignal("movie:tt20850406", "tt20850406", "", "movie",
+                1.0, 1.25, nowMs - 86_400_000L, "complete", sitaRamam),
+            new RecommendationEngine.UserSignal("movie:tt9389998", "tt9389998", "", "movie",
+                0.78, 1.05, nowMs - 2 * 86_400_000L, "watch", pushpa),
+            new RecommendationEngine.UserSignal("movie:tt8178634", "tt8178634", "", "movie",
+                0.85, 1.0, nowMs - 3 * 86_400_000L, "save", rrr)
+        );
+
+        RecommendationEngine.HomeFeed feed = RecommendationEngine.buildHomeFeed(
+            pool, signals, "Original", CatalogRecommender.ALL_LANGUAGES, nowMs);
+
+        // Slop rejected count must include futureSlop, lowRatedSlop, unratedPlaceholder, shortPromo
+        assert feed.filteredOutSlop >= 4 : "Expected >=4 slop items rejected, got " + feed.filteredOutSlop;
+        // Model learned Telugu as #1 language and Action/Drama as top genres
+        assert "Telugu".equals(feed.languageOrder.get(0)) : "Expected Telugu #1 language, got " + feed.languageOrder;
+        assert feed.model.topGenres(3).contains("Action") && feed.model.topGenres(3).contains("Drama")
+            : "Expected Action & Drama learned, got " + feed.model.topGenres(4);
+
+        // Director + Cast graph check: Fauji (same director Hanu Raghavapudi & Dulquer/Rashmika) MUST beat identical genericTelugu!
+        RecommendationEngine.ScoredItem scHanu = RecommendationEngine.scoreItem(hanuNext, feed.model, nowMs, false);
+        RecommendationEngine.ScoredItem scGeneric = RecommendationEngine.scoreItem(genericTelugu, feed.model, nowMs, false);
+        RecommendationEngine.ScoredItem scHorror = RecommendationEngine.scoreItem(horrorA, feed.model, nowMs, false);
+        RecommendationEngine.ScoredItem scFrench = RecommendationEngine.scoreItem(frenchComedy, feed.model, nowMs, false);
+        assert scHanu.totalScore > scGeneric.totalScore
+            : "Director+cast match must outscore generic same-genre film: " + scHanu.totalScore + " vs " + scGeneric.totalScore;
+        assert scHanu.modelProb > scHorror.modelProb + 0.15
+            : "SGD Logistic Regression must predict much higher probability for Telugu Action-Drama than English Horror: "
+                + scHanu.modelProb + " vs " + scHorror.modelProb;
+        assert scGeneric.totalScore > scFrench.totalScore : "Telugu Action-Drama must beat unrelated French Comedy";
+
+        // Verify Home rails exist & zero slop leaks into ANY rail
+        boolean hasTopPicks = false, hasNewAcclaimed = false, hasBecauseWatched = false;
+        for (RecommendationEngine.Rail r : feed.rails) {
+            if ("top_picks".equals(r.id)) hasTopPicks = true;
+            if ("new_acclaimed".equals(r.id)) {
+                hasNewAcclaimed = true;
+                for (RecommendationEngine.ScoredItem si : r.items) {
+                    assert si.item.imdbRating >= RecommendationEngine.MIN_NEW_RELEASE_FLOOR
+                        : "New & acclaimed leaked low rating: " + si.item.name;
+                    assert si.item.releasedEpochMs <= nowMs : "New & acclaimed leaked future movie: " + si.item.name;
+                }
+            }
+            if ("because_watched".equals(r.id)) {
+                hasBecauseWatched = true;
+                assert r.title.contains("Sita Ramam") : "Expected Because you watched Sita Ramam, got " + r.title;
+            }
+            for (RecommendationEngine.ScoredItem si : r.items) {
+                assert !"tt9000001".equals(si.item.imdbId) : "Future slop leaked into rail " + r.id;
+                assert !"tt23790696".equals(si.item.imdbId) : "Low-rated slop leaked into rail " + r.id;
+                assert !"tt9000002".equals(si.item.imdbId) : "Unrated slop leaked into rail " + r.id;
+            }
+        }
+        assert hasTopPicks && hasNewAcclaimed && hasBecauseWatched
+            : "Expected top_picks, new_acclaimed, and because_watched rails";
+
+        // 4. Online Negative Learning ("Not for me"): dismissing horrorA hides it AND lowers SGD probability for unseen horrorB!
+        double horrorBProbBefore = RecommendationEngine.scoreItem(horrorB, feed.model, nowMs, false).modelProb;
+        java.util.List<RecommendationEngine.UserSignal> withDismiss = new java.util.ArrayList<>(signals);
+        withDismiss.add(new RecommendationEngine.UserSignal("movie:tt9000020", "tt9000020", "", "movie",
+            -1.0, 1.35, nowMs, "dismiss", horrorA));
+        RecommendationEngine.HomeFeed feedAfterDismiss = RecommendationEngine.buildHomeFeed(
+            pool, withDismiss, "Original", CatalogRecommender.ALL_LANGUAGES, nowMs);
+        double horrorBProbAfter = RecommendationEngine.scoreItem(horrorB, feedAfterDismiss.model, nowMs, false).modelProb;
+        assert horrorBProbAfter < horrorBProbBefore
+            : "Dismissing Horror A must lower SGD probability for unseen Horror B: "
+                + horrorBProbAfter + " vs " + horrorBProbBefore;
+        for (RecommendationEngine.Rail r : feedAfterDismiss.rails) {
+            for (RecommendationEngine.ScoredItem si : r.items) {
+                assert !"tt9000020".equals(si.item.imdbId) : "Dismissed movie must never reappear in any rail";
+            }
+        }
+
+        // 5. Item-item similarity ("More like this") for Sita Ramam ranks Fauji/Hi Nanna above Horror
+        java.util.List<RecommendationEngine.ScoredItem> sims = RecommendationEngine.similarTo(
+            sitaRamam, pool, feed.model, nowMs, 5);
+        assert !sims.isEmpty() && ("tt9000010".equals(sims.get(0).item.imdbId) || "tt25433734".equals(sims.get(0).item.imdbId))
+            : "Top similar to Sita Ramam should be Fauji or Hi Nanna, got " + (sims.isEmpty() ? "empty" : sims.get(0).item.name);
+
+        // 6. Real progress/event JSON round-trip parser + Wikidata release parser
+        String progJson = "{\"movie:tt20850406\":{\"seconds\":8500,\"duration\":9600,\"completed\":true,\"updated\":" + nowMs
+            + ",\"meta\":{\"id\":\"tt20850406\",\"imdb_id\":\"tt20850406\",\"type\":\"movie\",\"name\":\"Sita Ramam\",\"lang\":\"Telugu\"}}}";
+        String evJson = "[{\"action\":\"dismiss\",\"type\":\"movie\",\"id\":\"tt9000020\",\"imdb\":\"tt9000020\",\"ts\":" + nowMs + "}]";
+        java.util.List<RecommendationEngine.UserSignal> parsedSigs = RecommendationEngine.parseSignalsFromState(
+            progJson, "[]", evJson, nowMs);
+        assert parsedSigs.size() == 2 && parsedSigs.get(0).label == 1.0 && parsedSigs.get(1).label == -1.0;
+
+        String wdJson = "{\"results\":{\"bindings\":[{\"imdb\":{\"value\":\"tt34365591\"},\"sitelinks\":{\"value\":\"12\"}}]}}";
+        java.util.Map<String, Integer> wdParsed = CatalogRecommender.parseWikidataReleases(wdJson);
+        assert wdParsed.getOrDefault("tt34365591", 0) == 12 : "Wikidata release parser failed";
+
+        // 7. MiniJson.stringify round-trip on complete HomeFeed JSON
+        String feedJson = MiniJson.stringify(feed.toJsonMap());
+        java.util.Map<String, Object> roundTrip = MiniJson.asObject(MiniJson.parse(feedJson));
+        assert roundTrip != null && MiniJson.asArray(roundTrip.get("rails")).size() == feed.rails.size();
+
+        // 8. CatalogRecommender HomeFeed memoization + instant invalidation on language/state change
+        try {
+            java.io.File tmpDir = java.nio.file.Files.createTempDirectory("freedooom-rec-test").toFile();
+            tmpDir.deleteOnExit();
+            String miniCatalog = "[{\"id\":\"1\",\"imdb\":\"tt20850406\",\"title\":\"Sita Ramam\",\"year\":2022,"
+                + "\"rating\":8.5,\"lang\":\"Telugu\",\"genres\":[\"Drama\",\"Romance\"],\"plot\":\"Classic love story.\"}]";
+            CatalogRecommender rec = new CatalogRecommender(tmpDir, miniCatalog, CatalogRecommender.defaultStarterSeriesAndAnime());
+            CatalogRecommender.FeedPayload p1 = rec.recommendWithJson("{}", "[]", "[]", "Original", false);
+            assert !p1.cacheHit && p1.json != null && p1.json.contains("rails");
+            CatalogRecommender.FeedPayload p2 = rec.recommendWithJson("{}", "[]", "[]", "Original", false);
+            assert p2.cacheHit && p2.json.equals(p1.json) : "Unchanged inputs must return memoized HomeFeed JSON";
+            CatalogRecommender.FeedPayload p3 = rec.recommendWithJson("{}", "[]", "[]", "Telugu", false);
+            assert !p3.cacheHit : "Changing preferredLanguage must invalidate HomeFeed memoization";
+        } catch (Exception e) {
+            throw new AssertionError("CatalogRecommender memoization check failed", e);
+        }
+
+        // 9. Seekable 4K ranking, badge labeling, HTTP 206 vs 200 probe, and BackendResolver waiting for seekable 4K
+        {
+            var seekable4K = new StreamSniffer.StreamInfo(
+                "https://cdn.r2.cloudflarestorage.com/movie_4k.mkv", null, 3840, 2160, 0L, false,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "HdHub", "", false, false, "hdhub-stremio", "4K", 18_000_000_000L, true, true);
+            var unseekable4K = new StreamSniffer.StreamInfo(
+                "https://video-downloads.googleusercontent.com/abc", null, 3840, 2160, 0L, false,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "PlavioHD", "", false, false, "plavio-stremio", "4K", 18_000_000_000L, true, false);
+            var seekable1080 = new StreamSniffer.StreamInfo(
+                "https://gothamnet.vip/master.m3u8", null, 1920, 1080, 4_000_000L, true,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "VegaPlay", "", true, false, "vegaplay-direct", "1080p", 0L, true, true);
+            var unseekable1080 = new StreamSniffer.StreamInfo(
+                "https://video-downloads.googleusercontent.com/90s_s1e1_1080p.mkv", null, 1920, 1080, 0L, false,
+                java.util.List.of("Hindi", "Telugu"), java.util.List.of("English"),
+                "PlavioHD", "", false, false, "plavio-stremio", "1080p", 926_000_000L, true, false);
+            var seekable720 = new StreamSniffer.StreamInfo(
+                "https://img1.hscow.com/hls_mps/720/index.m3u8", null, 0, 720, 2_500_000L, true,
+                java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                "PlavioHD", "", true, false, "plavio-stremio", "720p", 0L, false, true);
+            assert seekable4K.score("Telugu", "Telugu") > unseekable4K.score("Telugu", "Telugu")
+                : "Seekable 4K must strictly beat unseekable 4K";
+            assert unseekable4K.score("Telugu", "Telugu") < seekable1080.score("Telugu", "Telugu")
+                : "Seekable 1080p must outrank non-seekable UHD";
+            assert seekable1080.score("Telugu", "Telugu") > unseekable1080.score("Telugu", "Telugu")
+                : "Seekable 1080p must strictly beat unseekable 1080p";
+            assert unseekable1080.score("Telugu", "Telugu") < seekable720.score("Telugu", "Telugu")
+                : "Seekable HD must outrank non-seekable 1080p";
+            assert seekable4K.displayBadge("Telugu").endsWith(" · Seekable");
+            assert seekable720.score("Original", "Telugu") > unseekable4K.score("Original", "Telugu");
+            assert "Portuguese".equals(StreamSniffer.canonicalLanguage("por"));
+            assert unseekable4K.displayBadge("Telugu").contains("No seek") : unseekable4K.displayBadge("Telugu");
+
+            // BackendResolver must NOT settle early on a fast unseekable 4K when a second 4K provider returns seekable 4K
+            StreamBackend.Spec specFastUnseek = new StreamBackend.Spec(
+                "plavio-stremio", "PlavioHD", "stremio", "https://plavio.invalid", "",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 1, 1, true, true);
+            StreamBackend.Spec specSlowSeek = new StreamBackend.Spec(
+                "hdhub-stremio", "HdHub", "stremio", "https://hdhub.invalid", "",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 2, 1, true, true);
+            StreamBackend.Provider fastUnseekProv = new StreamBackend.Provider() {
+                @Override public StreamBackend.Spec spec() { return specFastUnseek; }
+                @Override public StreamBackend.FetchResult resolve(MediaIdentity mid, ProviderHealth ph, java.util.concurrent.ExecutorService pool) {
+                    return new StreamBackend.FetchResult("plavio-stremio", "PlavioHD",
+                        java.util.List.of(unseekable4K), java.util.Collections.emptyList(), false, 10L);
+                }
+            };
+            StreamBackend.Provider slowSeekProv = new StreamBackend.Provider() {
+                @Override public StreamBackend.Spec spec() { return specSlowSeek; }
+                @Override public StreamBackend.FetchResult resolve(MediaIdentity mid, ProviderHealth ph, java.util.concurrent.ExecutorService pool) {
+                    try { Thread.sleep(160L); } catch (InterruptedException ignored) {}
+                    return new StreamBackend.FetchResult("hdhub-stremio", "HdHub",
+                        java.util.List.of(seekable4K), java.util.Collections.emptyList(), false, 160L);
+                }
+            };
+            BackendResolver br = new BackendResolver(
+                java.util.List.of(fastUnseekProv, slowSeekProv), new ProviderHealth(), null, 500L, 60L, 1200L, 2500L);
+            java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+            BackendResolver.Outcome[] outBox = new BackendResolver.Outcome[1];
+            MediaIdentity mid = new MediaIdentity("movie", "tt12735488", "801688", "Kalki 2898 AD", "2024", "", 0, 0, "Telugu", "Telugu");
+            br.start(mid, new BackendResolver.Listener() {
+                @Override public void onProgress(BackendResolver.Progress p) {}
+                @Override public void onComplete(BackendResolver.Outcome o) { outBox[0] = o; latch.countDown(); }
+            });
+            try {
+                assert latch.await(3, java.util.concurrent.TimeUnit.SECONDS) : "BackendResolver timed out";
+            } catch (InterruptedException ie) {
+                throw new AssertionError(ie);
+            }
+            assert outBox[0] != null && !outBox[0].streams.isEmpty();
+            assert outBox[0].streams.get(0).seekable && "hdhub-stremio".equals(outBox[0].streams.get(0).providerId)
+                : "BackendResolver must wait for seekable 4K mirror instead of settling early on unseekable 4K";
+
+            assert !StreamSniffer.isNoiseUrl("https://pixeldrain.dev/api/file/abc");
+            assert !StreamSniffer.isNoiseUrl("https://pixeldrain.com/api/file/abc");
+            assert StreamSniffer.isNoiseUrl("https://pixeldrain.dev/pixel.gif");
+            assert StreamSniffer.isNoiseUrl("https://pixel.example.com/track");
+            assert StreamSniffer.isNoiseUrl("https://pixeldrain.dev.example.com/api/file/abc");
+            var refreshed = new java.util.concurrent.CountDownLatch(1);
+            br.refresh(mid, java.util.List.of(seekable720, unseekable4K), java.util.List.of(), new BackendResolver.Listener() {
+                public void onProgress(BackendResolver.Progress p) {}
+                public void onComplete(BackendResolver.Outcome o) { outBox[0] = o; refreshed.countDown(); }
+            });
+            try {
+                assert refreshed.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                throw new AssertionError(ie);
+            }
+            assert outBox[0].streams.size() == 3 : "Refresh must merge and deduplicate existing mirrors";
+            assert outBox[0].streams.get(0).url.equals(seekable4K.url);
+            assert outBox[0].streams.get(1).url.equals(seekable720.url);
+
+            // Live loopback HTTP 206 vs HTTP 200 probe inside StreamSniffer.inspect()
+            try {
+                com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                byte[] mkvStub = new byte[128];
+                mkvStub[0] = 0x1A; mkvStub[1] = 0x45; mkvStub[2] = (byte) 0xDF; mkvStub[3] = (byte) 0xA3;
+                srv.createContext("/seek206.mkv", ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    boolean middle = "bytes=10000000000-10000000127".equals(ex.getRequestHeaders().getFirst("Range"));
+                    ex.getResponseHeaders().set("Content-Range", middle
+                        ? "bytes 10000000000-10000000127/20000000000" : "bytes 0-127/20000000000");
+                    ex.sendResponseHeaders(206, mkvStub.length);
+                    try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                });
+                srv.createContext("/headonly.mkv", ex -> {
+                    if ("bytes=0-65535".equals(ex.getRequestHeaders().getFirst("Range"))) {
+                        ex.getResponseHeaders().set("Content-Range", "bytes 0-127/20000000000");
+                        ex.sendResponseHeaders(206, mkvStub.length);
+                        try (var os = ex.getResponseBody()) { os.write(mkvStub); }
+                    } else {
+                        ex.sendResponseHeaders(403, -1);
+                        ex.close();
+                    }
+                });
+                srv.createContext("/noseek200.mkv", ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.sendResponseHeaders(200, mkvStub.length);
+                    try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                });
+                srv.start();
+                try {
+                    int p = srv.getAddress().getPort();
+                    var s206 = StreamSniffer.inspect("http://127.0.0.1:" + p + "/seek206.mkv", null, false, 2000);
+                    var s200 = StreamSniffer.inspect("http://127.0.0.1:" + p + "/noseek200.mkv", null, false, 2000);
+                    var headOnly = StreamSniffer.inspect("http://127.0.0.1:" + p + "/headonly.mkv", null, false, 2000);
+                    assert headOnly != null && !headOnly.seekable : "A successful header cannot prove seeking works";
+                    assert s206 != null && s206.seekable : "HTTP 206 direct MKV must be marked seekable=true";
+                    assert s200 != null && !s200.seekable : "HTTP 200 direct MKV must be marked seekable=false";
+                } finally {
+                    srv.stop(0);
+                }
+            } catch (Exception e) {
+                throw new AssertionError("HTTP 206/200 seekability inspect check failed", e);
+            }
+
+            // Series episode cache isolation: S1E1 cached outcome must NEVER be returned for S1E2
+            StreamBackend.Provider epProv = new StreamBackend.Provider() {
+                final StreamBackend.Spec sp = new StreamBackend.Spec(
+                    "plavio-stremio", "PlavioHD", "stremio", "https://hd.plavio.site", "",
+                    java.util.Set.of("series"), java.util.Set.of("imdb"), 1, 1, false, true);
+                @Override public StreamBackend.Spec spec() { return sp; }
+                @Override public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                    var info = new StreamSniffer.StreamInfo(
+                        "https://img1.hscow.com/s" + id.season + "e" + id.episode + "/index.m3u8", null,
+                        1280, 720, 0L, false, java.util.List.of("Telugu"), java.util.Collections.emptyList(),
+                        "PlavioHD", "", true, false, "plavio-stremio", "S01E0" + id.episode, 0L, true, true);
+                    return new StreamBackend.FetchResult("plavio-stremio", "PlavioHD",
+                        java.util.List.of(info), java.util.Collections.emptyList(), false, 15L);
+                }
+            };
+            BackendResolver epBr = new BackendResolver(
+                java.util.List.of(epProv), new ProviderHealth(), null, 500L, 40L, 400L, 2000L);
+            MediaIdentity ep1 = new MediaIdentity("series", "tt29764006", "242983", "90's - A Middle Class Biopic", "2024", "", 1, 1, "Telugu", "Telugu");
+            MediaIdentity ep2 = new MediaIdentity("series", "tt29764006", "242983", "90's - A Middle Class Biopic", "2024", "", 1, 2, "Telugu", "Telugu");
+            BackendResolver.Outcome[] epOut = new BackendResolver.Outcome[2];
+            for (int i = 0; i < 2; i++) {
+                final int idx = i;
+                java.util.concurrent.CountDownLatch l = new java.util.concurrent.CountDownLatch(1);
+                epBr.start(i == 0 ? ep1 : ep2, new BackendResolver.Listener() {
+                    @Override public void onProgress(BackendResolver.Progress p) {}
+                    @Override public void onComplete(BackendResolver.Outcome o) { epOut[idx] = o; l.countDown(); }
+                });
+                try {
+                    assert l.await(3, java.util.concurrent.TimeUnit.SECONDS) : "Series resolve timed out";
+                } catch (InterruptedException ie) {
+                    throw new AssertionError(ie);
+                }
+            }
+            assert epOut[0] != null && epOut[1] != null;
+            assert epOut[0].streams.get(0).url.contains("s1e1") : "Expected S1E1 stream";
+            assert epOut[1].streams.get(0).url.contains("s1e2") : "S1E2 must not reuse S1E1 cached stream";
+
+            // Content-Disposition filename parsing & episode match filtering
+            assert "(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv".equals(
+                StreamSniffer.extractDispositionFilename("attachment; filename=\"(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv\""));
+            assert StreamBackend.StremioProvider.episodeMatchStatus("(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv", 1, 1) == 1;
+            assert StreamBackend.StremioProvider.episodeMatchStatus("(Movies4u.Foo).90's.S01E03.Episode 3.1080p.mkv", 1, 1) == -1;
+            assert StreamBackend.StremioProvider.episodeMatchStatus("90s.S01E01-E06.1080p.zip", 1, 1) == 0;
+            assert StreamBackend.StremioProvider.episodeMatchStatus("480p · Hindi", 1, 1) == 0;
+
+            // Live loopback Content-Disposition capture in inspect() and probeHead()
+            try {
+                com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                byte[] mkvStub = new byte[128];
+                mkvStub[0] = 0x1A; mkvStub[1] = 0x45; mkvStub[2] = (byte) 0xDF; mkvStub[3] = (byte) 0xA3;
+                srv.createContext("/ep1", ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.getResponseHeaders().set("Content-Disposition",
+                        "attachment; filename=\"(Movies4u.Foo).90's.S01E01.Episode 1.1080p.mkv\"");
+                    if ("HEAD".equalsIgnoreCase(ex.getRequestMethod())) {
+                        ex.getResponseHeaders().set("Content-Length", "926676748");
+                        ex.sendResponseHeaders(200, -1);
+                    } else {
+                        ex.sendResponseHeaders(200, mkvStub.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                    }
+                });
+                srv.start();
+                try {
+                    int p = srv.getAddress().getPort();
+                    var hi = StreamSniffer.probeHead("http://127.0.0.1:" + p + "/ep1", null, 2000);
+                    assert hi != null && hi.status == 200 && hi.contentLength == 926676748L
+                        && hi.fileName.contains("S01E01") && hi.fileName.contains("1080p")
+                        : "probeHead must parse Content-Disposition and Content-Length";
+                    var si = StreamSniffer.inspect("http://127.0.0.1:" + p + "/ep1", null, false, 2000);
+                    assert si != null && si.releaseLabel.contains("S01E01")
+                        : "inspect must capture Content-Disposition filename";
+                } finally {
+                    srv.stop(0);
+                }
+            } catch (Exception e) {
+                throw new AssertionError("Content-Disposition loopback check failed", e);
+            }
+        }
+    }
+}

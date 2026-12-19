@@ -53,6 +53,9 @@ final class StreamSniffer {
         LANG_CODES.put("Korean", new String[]{"ko", "kor", "korean", "한국어"});
         LANG_CODES.put("Japanese", new String[]{"ja", "jpn", "japanese", "日本語"});
         LANG_CODES.put("Spanish", new String[]{"es", "spa", "spanish", "español"});
+        LANG_CODES.put("Portuguese", new String[]{"pt", "por", "portuguese", "português"});
+        LANG_CODES.put("German", new String[]{"de", "deu", "ger", "german", "deutsch"});
+        LANG_CODES.put("Italian", new String[]{"it", "ita", "italian", "italiano"});
         LANG_CODES.put("French", new String[]{"fr", "fra", "fre", "french", "français"});
     }
 
@@ -314,10 +317,14 @@ final class StreamSniffer {
 
         int score(String preferredLanguage, String originalLanguage) {
             int effH = effectiveHeight();
-            int s = (effH > 0 ? effH : 480) * 12;
+            // Bound resolution points so unusual dimensions cannot defeat the audio and seek tiers.
+            int s = Math.min(2160, effH > 0 ? effH : 480) * 12;
+            if (containerVerifiedDims) s += 900;
             // Strongly prefer true container/manifest-verified 4K over unverified filename "4K" guesses
             if (isVerified4K()) s += 4000;
-            if (seekable) s += 1800;
+            // A playable HD copy with seeking beats even verified non-seekable UHD.
+            // Keep the language bonus larger than the entire quality/seek spread.
+            if (seekable) s += effH >= 720 ? 25000 : 1800;
             if (masterPlaylist) s += 450;
             if (hls || dash) s += 150;
             if (maxBandwidth > 0) s += (int) Math.min(200, maxBandwidth / 100000L);
@@ -332,7 +339,7 @@ final class StreamSniffer {
             } else {
                 String orig = canonicalLanguage(originalLanguage);
                 if (orig != null) {
-                    if (hasAudioLanguage(orig)) s += 50000;
+                    if (hasAudioLanguage(orig)) s += 65000;
                     else if (isWrongDub(orig)) s -= 50000;
                 }
             }
@@ -361,7 +368,7 @@ final class StreamSniffer {
             } else if (audioLanguages.size() > 1) {
                 sb.append(" · ").append(audioLanguages.size()).append(" audio");
             }
-            if (!seekable) sb.append(" · No seek");
+            sb.append(seekable ? " · Seekable" : " · No seek");
             return sb.toString();
         }
     }
@@ -593,7 +600,7 @@ final class StreamSniffer {
     static boolean isStreamCandidate(String url) {
         if (url == null || url.length() < 12) return false;
         if (!url.startsWith("https://") && !url.startsWith("http://")) return false;
-        if (NOISE_URL.matcher(url).find()) return false;
+        if (isNoiseUrl(url)) return false;
         return STREAM_EXT.matcher(url).find() || PROXY_STREAM_URL.matcher(url).find();
     }
 
@@ -631,7 +638,11 @@ final class StreamSniffer {
     }
 
     static boolean isNoiseUrl(String url) {
-        return url == null || url.length() < 12 || NOISE_URL.matcher(url).find();
+        if (url == null || url.length() < 12) return true;
+        // PixelDrain is a file host. Continue checking its path for tracking pixels and ads.
+        int start = url.startsWith("https://pixeldrain.dev/") || url.startsWith("https://pixeldrain.com/")
+            ? url.indexOf('/', 8) : 0;
+        return NOISE_URL.matcher(url).region(start, url.length()).find();
     }
 
     static boolean isHls(String url) {
@@ -797,6 +808,44 @@ final class StreamSniffer {
         return "";
     }
 
+    // A CDN can serve the header with 206 and reject every later byte range.
+    // Verify one independent read well beyond the header before advertising seeking.
+    static boolean canReadOffset(String url, Map<String, String> headers, long length, int timeoutMs) {
+        if (length <= 65536L || Thread.currentThread().isInterrupted()) return false;
+        long offset = length / 2;
+        long end = offset + 127;
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            for (Map.Entry<String, String> header : headers.entrySet()) {
+                if (header.getKey() != null && header.getValue() != null)
+                    conn.setRequestProperty(header.getKey(), header.getValue());
+            }
+            conn.setRequestProperty("Accept-Encoding", "identity");
+            conn.setRequestProperty("Range", "bytes=" + offset + "-" + end);
+            if (conn.getResponseCode() != 206) return false;
+            String expected = "bytes " + offset + "-" + end + "/" + length;
+            if (!expected.equalsIgnoreCase(conn.getHeaderField("Content-Range"))) return false;
+            try (InputStream in = conn.getInputStream()) {
+                byte[] bytes = new byte[128];
+                int read = 0;
+                while (read < bytes.length) {
+                    int n = in.read(bytes, read, bytes.length - read);
+                    if (n <= 0) return false;
+                    read += n;
+                }
+                return true;
+            }
+        } catch (IOException ignored) {
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
     static long parseHeaderContentLength(HttpURLConnection conn) {
         if (conn == null) return 0L;
         String cr = conn.getHeaderField("Content-Range");
@@ -945,6 +994,9 @@ final class StreamSniffer {
                     boolean isSeekable = (code == 206) && !isKnownUnseekableUrl(currentUrl);
                     String dispName = extractDispositionFilename(conn.getHeaderField("Content-Disposition"));
                     long contentLen = parseHeaderContentLength(conn);
+                    if (isSeekable) {
+                        isSeekable = canReadOffset(currentUrl, safeHeaders, contentLen, Math.min(timeoutMs, 4000));
+                    }
                     boolean isMkv = total >= 4 && head[0] == 0x1A && head[1] == 0x45
                         && head[2] == (byte) 0xDF && head[3] == (byte) 0xA3;
                     boolean isMp4 = total >= 8 && ((head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p')

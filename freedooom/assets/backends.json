@@ -72,5 +72,65 @@
     "stage": 2,
     "maxQuality": "1080p",
     "enabled": true
+  },
+  {
+    "id": "auto-stremio",
+    "name": "Auto Scraper",
+    "type": "stremio",
+    "baseUrl": "https://vm-oracle.duckdns.org",
+    "mediaTypes": ["movie"],
+    "idSchemes": ["imdb"],
+    "priority": 6,
+    "stage": 2,
+    "maxQuality": "4K",
+    "enabled": true
+  },
+  {
+    "id": "hungrysturdy-stremio",
+    "name": "HungrySturdy",
+    "type": "stremio",
+    "baseUrl": "https://hungrysturdy-vegamovies.vercel.app",
+    "mediaTypes": ["movie"],
+    "idSchemes": ["imdb"],
+    "priority": 7,
+    "stage": 2,
+    "maxQuality": "4K",
+    "enabled": true
+  },
+  {
+    "id": "nuvibox-stremio",
+    "name": "NuviBox",
+    "type": "stremio",
+    "baseUrl": "https://m.nuvibox.workers.dev",
+    "mediaTypes": ["movie"],
+    "idSchemes": ["imdb"],
+    "priority": 8,
+    "stage": 2,
+    "maxQuality": "1080p",
+    "enabled": true
+  },
+  {
+    "id": "kydra-stremio",
+    "name": "Kydra Web",
+    "type": "stremio",
+    "baseUrl": "https://kydra-web-addon-ljv0.onrender.com",
+    "mediaTypes": ["movie"],
+    "idSchemes": ["imdb"],
+    "priority": 9,
+    "stage": 2,
+    "maxQuality": "1080p",
+    "enabled": true
+  },
+  {
+    "id": "archive-index",
+    "name": "Archive Index",
+    "type": "stremio",
+    "baseUrl": "https://archive-addon.onrender.com",
+    "mediaTypes": ["movie"],
+    "idSchemes": ["imdb"],
+    "priority": 10,
+    "stage": 2,
+    "maxQuality": "1080p",
+    "enabled": true
   }
 ]

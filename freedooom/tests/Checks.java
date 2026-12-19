@@ -102,7 +102,7 @@ public class Checks {
         var variant4k = StreamSniffer.parsePlaylist("https://totallyacdn.fun/aws/hls/257752/video_2160p.m3u8?sign=x", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
         assert variant4k != null && variant4k.is4K() && "4K".equals(variant4k.qualityLabel());
         var tagged = infoTa.withSite("Catflix", "https://catflix.mov/media/tmdb-movie-603-the-matrix");
-        assert "Catflix · 4K · Tamil (ta)".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
+        assert "Catflix · 4K · Tamil (ta) · Seekable".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
         var hindiUrlInfo = StreamSniffer.parsePlaylist("https://img1.fcxmb.com/myhls/6yue/The_Matrix_Hindi/index_266.m3u8", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
         assert hindiUrlInfo != null && hindiUrlInfo.hasAudioLanguage("Hindi");
         assert StreamSniffer.isStreamCandidate("https://sinya.st/api/c?t=Qsef8RQIcmPSWNxM9U_whxRB2BSsF_bPs&one=1");
@@ -283,7 +283,15 @@ public class Checks {
         // Packaged assets/backends.json validation + Stremio/VegaPlay/ArchiveDirect/OpenSubtitles/Wikidata/TVMaze parsers
         String backendsJson = java.nio.file.Files.readString(java.nio.file.Path.of("assets/backends.json"));
         var specs = StreamBackend.loadSpecs(backendsJson);
-        assert specs.size() >= 6;
+        assert specs.stream().filter(sp -> sp.supports(sitaId)).map(sp -> sp.baseUrl).distinct().count() >= 11;
+        var partTwo = new MediaIdentity("movie", "tt1954470", "", "Gangs of Wasseypur: Part 2", "2012", "part2", 0, 0, "Hindi", "Original");
+        assert specs.stream().filter(sp -> sp.supports(partTwo)).count() == 1;
+        String archivePath = "https://archive.org/download/part-2/Gangs.of.Wasseypur.2012.Part";
+        assert StreamBackend.StremioProvider.matchesArchiveFile(archivePath + "2.mkv", partTwo);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath + "1.mkv", partTwo);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath.replace("2012", "2021") + "2.mkv", partTwo);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath.replace("archive.org", "example.org") + "2.mkv", partTwo);
+        assert StreamBackend.buildProviders(specs).size() == specs.size();
         assert specs.stream().allMatch(sp -> sp.baseUrl.startsWith("https://"));
         assert specs.stream().anyMatch(sp -> "vegaplay".equals(sp.type) && sp.supports(sitaId));
         assert specs.stream().anyMatch(sp -> "archive-direct".equals(sp.type) && sp.supports(sitaId));
@@ -601,7 +609,8 @@ public class Checks {
 
         com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(
             new java.net.InetSocketAddress("127.0.0.1", 0), 0);
-        server.setExecutor(java.util.concurrent.Executors.newCachedThreadPool());
+        var rangeWorkers = java.util.concurrent.Executors.newCachedThreadPool();
+        server.setExecutor(rangeWorkers);
         server.createContext("/range.mkv", ex -> {
             String rh = ex.getRequestHeaders().getFirst("Range");
             long s = 0, e = totalLen - 1;
@@ -765,6 +774,7 @@ public class Checks {
             ParallelRangeFetcher.clearCaches();
         } finally {
             server.stop(0);
+            rangeWorkers.shutdownNow();
         }
     }
 
@@ -1042,13 +1052,15 @@ public class Checks {
                 "PlavioHD", "", true, false, "plavio-stremio", "720p", 0L, false, true);
             assert seekable4K.score("Telugu", "Telugu") > unseekable4K.score("Telugu", "Telugu")
                 : "Seekable 4K must strictly beat unseekable 4K";
-            assert unseekable4K.score("Telugu", "Telugu") > seekable1080.score("Telugu", "Telugu")
-                : "Unseekable 4K should still beat 1080p when no seekable 4K exists";
+            assert unseekable4K.score("Telugu", "Telugu") < seekable1080.score("Telugu", "Telugu")
+                : "Seekable 1080p must outrank non-seekable UHD";
             assert seekable1080.score("Telugu", "Telugu") > unseekable1080.score("Telugu", "Telugu")
                 : "Seekable 1080p must strictly beat unseekable 1080p";
-            assert unseekable1080.score("Telugu", "Telugu") > seekable720.score("Telugu", "Telugu")
-                : "1080p with desired language must outrank lower-res 720p even when 720p is seekable";
-            assert !seekable4K.displayBadge("Telugu").contains("No seek");
+            assert unseekable1080.score("Telugu", "Telugu") < seekable720.score("Telugu", "Telugu")
+                : "Seekable HD must outrank non-seekable 1080p";
+            assert seekable4K.displayBadge("Telugu").endsWith(" · Seekable");
+            assert seekable720.score("Original", "Telugu") > unseekable4K.score("Original", "Telugu");
+            assert "Portuguese".equals(StreamSniffer.canonicalLanguage("por"));
             assert unseekable4K.displayBadge("Telugu").contains("No seek") : unseekable4K.displayBadge("Telugu");
 
             // BackendResolver must NOT settle early on a fast unseekable 4K when a second 4K provider returns seekable 4K
@@ -1091,6 +1103,25 @@ public class Checks {
             assert outBox[0].streams.get(0).seekable && "hdhub-stremio".equals(outBox[0].streams.get(0).providerId)
                 : "BackendResolver must wait for seekable 4K mirror instead of settling early on unseekable 4K";
 
+            assert !StreamSniffer.isNoiseUrl("https://pixeldrain.dev/api/file/abc");
+            assert !StreamSniffer.isNoiseUrl("https://pixeldrain.com/api/file/abc");
+            assert StreamSniffer.isNoiseUrl("https://pixeldrain.dev/pixel.gif");
+            assert StreamSniffer.isNoiseUrl("https://pixel.example.com/track");
+            assert StreamSniffer.isNoiseUrl("https://pixeldrain.dev.example.com/api/file/abc");
+            var refreshed = new java.util.concurrent.CountDownLatch(1);
+            br.refresh(mid, java.util.List.of(seekable720, unseekable4K), java.util.List.of(), new BackendResolver.Listener() {
+                public void onProgress(BackendResolver.Progress p) {}
+                public void onComplete(BackendResolver.Outcome o) { outBox[0] = o; refreshed.countDown(); }
+            });
+            try {
+                assert refreshed.await(3, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (InterruptedException ie) {
+                throw new AssertionError(ie);
+            }
+            assert outBox[0].streams.size() == 3 : "Refresh must merge and deduplicate existing mirrors";
+            assert outBox[0].streams.get(0).url.equals(seekable4K.url);
+            assert outBox[0].streams.get(1).url.equals(seekable720.url);
+
             // Live loopback HTTP 206 vs HTTP 200 probe inside StreamSniffer.inspect()
             try {
                 com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
@@ -1099,9 +1130,21 @@ public class Checks {
                 mkvStub[0] = 0x1A; mkvStub[1] = 0x45; mkvStub[2] = (byte) 0xDF; mkvStub[3] = (byte) 0xA3;
                 srv.createContext("/seek206.mkv", ex -> {
                     ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
-                    ex.getResponseHeaders().set("Content-Range", "bytes 0-127/20000000000");
+                    boolean middle = "bytes=10000000000-10000000127".equals(ex.getRequestHeaders().getFirst("Range"));
+                    ex.getResponseHeaders().set("Content-Range", middle
+                        ? "bytes 10000000000-10000000127/20000000000" : "bytes 0-127/20000000000");
                     ex.sendResponseHeaders(206, mkvStub.length);
                     try (java.io.OutputStream os = ex.getResponseBody()) { os.write(mkvStub); }
+                });
+                srv.createContext("/headonly.mkv", ex -> {
+                    if ("bytes=0-65535".equals(ex.getRequestHeaders().getFirst("Range"))) {
+                        ex.getResponseHeaders().set("Content-Range", "bytes 0-127/20000000000");
+                        ex.sendResponseHeaders(206, mkvStub.length);
+                        try (var os = ex.getResponseBody()) { os.write(mkvStub); }
+                    } else {
+                        ex.sendResponseHeaders(403, -1);
+                        ex.close();
+                    }
                 });
                 srv.createContext("/noseek200.mkv", ex -> {
                     ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
@@ -1113,6 +1156,8 @@ public class Checks {
                     int p = srv.getAddress().getPort();
                     var s206 = StreamSniffer.inspect("http://127.0.0.1:" + p + "/seek206.mkv", null, false, 2000);
                     var s200 = StreamSniffer.inspect("http://127.0.0.1:" + p + "/noseek200.mkv", null, false, 2000);
+                    var headOnly = StreamSniffer.inspect("http://127.0.0.1:" + p + "/headonly.mkv", null, false, 2000);
+                    assert headOnly != null && !headOnly.seekable : "A successful header cannot prove seeking works";
                     assert s206 != null && s206.seekable : "HTTP 206 direct MKV must be marked seekable=true";
                     assert s200 != null && !s200.seekable : "HTTP 200 direct MKV must be marked seekable=false";
                 } finally {

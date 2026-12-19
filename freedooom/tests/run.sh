@@ -13,7 +13,7 @@ javac --release 11 -d build/checks \
   src/MovieSources.java \
   src/RecommendationEngine.java \
   src/CatalogRecommender.java \
-  tests/{PlaybackWatch,Checks,Providers}.java
+  tests/{PlaybackWatch,Checks,LiveSources,Providers}.java
 java -ea -cp build/checks com.freedooom.tv.Checks
 "${PYTHON:-python3}" tests/providers.py
 if [ -n "${PYTHON:-}" ] || python3 -c "import playwright" 2>/dev/null; then

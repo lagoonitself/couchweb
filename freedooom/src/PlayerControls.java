@@ -269,10 +269,16 @@ final class PlayerControls extends FrameLayout {
         int count=list==null?0:list.length();
         String[] labels=new String[count];
         for(int i=0;i<count;i++)labels[i]=list.optString(i);
+        int active=state.optInt(key+"Index",-1);
+        if("sources".equals(key) && active>=0 && active<count && state.optBoolean("rendered")){
+            // Once playback starts the actual timeline supersedes the network probe.
+            labels[active]=labels[active].replaceFirst(" · (Seekable|No seek)(?= [(]#|$)",
+                state.optBoolean("seekable")?" · Seekable":" · No seek");
+        }
         String title="audio".equals(key)?"Audio track":names[tab];
         String note=count==0?"No options are available for this title.":null;
         panel.setAlpha(0.32f);
-        dialog=TvUi.choices(activity,title,note,labels,state.optInt(key+"Index",-1),i->{
+        dialog=TvUi.choices(activity,title,note,labels,active,i->{
             send.accept(key+":"+i);
             tab=-1;
             showPanel();

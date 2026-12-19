@@ -73,6 +73,10 @@ final class StreamBackend {
 
         boolean supports(MediaIdentity identity) {
             if (!enabled || identity == null) return false;
+            // Cinemeta groups both films under one IMDb ID. Only the index checks
+            // individual filenames for the second film before accepting results.
+            if ("tt1954470".equals(identity.imdbId) && "part2".equals(identity.edition)
+                    && !"archive-index".equals(id)) return false;
             if (!mediaTypes.contains(identity.mediaType)) return false;
             if (identity.isSeries() && !identity.hasEpisode()) return false;
             boolean hasImdb = idSchemes.contains("imdb") && !identity.imdbId.isEmpty();
@@ -455,6 +459,26 @@ final class StreamBackend {
 
         @Override public Spec spec() { return spec; }
 
+        static boolean matchesArchiveFile(String url, MediaIdentity movie) {
+            try {
+                java.net.URI uri = java.net.URI.create(url);
+                if (!"https".equals(uri.getScheme()) || !"archive.org".equals(uri.getHost())
+                        || !uri.getPath().startsWith("/download/")) return false;
+                String path = uri.getPath();
+                String file = " " + ArchiveDirectProvider.normalizeTitle(path.substring(path.lastIndexOf('/') + 1)) + " ";
+                String title = ArchiveDirectProvider.normalizeTitle(movie.title);
+                if ("tt1954470".equals(movie.imdbId)) {
+                    title = "gangs of wasseypur";
+                    String part = "part2".equals(movie.edition) ? "2" : "1";
+                    if (!file.matches(".* part ?" + part + " .*")) return false;
+                }
+                return !title.isEmpty() && movie.year.matches("[0-9]{4}")
+                    && file.contains(" " + title + " ") && file.contains(" " + movie.year + " ");
+            } catch (IllegalArgumentException malformed) {
+                return false;
+            }
+        }
+
         static boolean isMovieJunkCandidate(RawStremioCandidate c) {
             return c != null && c.releaseLabel != null && MOVIE_JUNK_RE.matcher(c.releaseLabel).find();
         }
@@ -588,6 +612,7 @@ final class StreamBackend {
                 List<RawStremioCandidate> filtered = new ArrayList<>();
                 for (RawStremioCandidate c : raw) {
                     if (!id.isSeries() && isMovieJunkCandidate(c)) continue;
+                    if ("archive-index".equals(spec.id) && !matchesArchiveFile(c.url, id)) continue;
                     if (id.isSeries() && id.hasEpisode() && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == -1) {
                         continue;
                     }
@@ -608,6 +633,13 @@ final class StreamBackend {
                         toVerify.add(c);
                         fourKReserved++;
                     }
+                }
+                // Multi-audio labels often list only the default dub. Probe the container
+                // before rejecting an HD mirror for missing the requested track.
+                for (RawStremioCandidate c : filtered) {
+                    if (toVerify.size() >= 8) break;
+                    if (c.heightHint >= 1080 && c.releaseLabel.toLowerCase(Locale.ROOT).contains("multi")
+                            && !toVerify.contains(c)) toVerify.add(c);
                 }
                 if (id.isSeries() && id.hasEpisode()) {
                     int hdEpReserved = 0;
@@ -633,7 +665,7 @@ final class StreamBackend {
                     for (RawStremioCandidate c : toVerify) {
                         futures.add(ecs.submit(() -> new VerifiedCandidate(verifyCandidate(c, id, spec, health), c.subtitles)));
                     }
-                    long deadline = System.currentTimeMillis() + 3800L;
+                    long deadline = System.currentTimeMillis() + 8000L;
                     long earlyCutDeadline = 0L;
                     int done = 0;
                     try {
@@ -738,9 +770,9 @@ final class StreamBackend {
         }
 
         private static StreamSniffer.StreamInfo verifyCandidate(RawStremioCandidate c, MediaIdentity id, Spec spec, ProviderHealth health) {
-            StreamSniffer.StreamInfo probed = StreamSniffer.inspect(c.url, c.headers, StreamSniffer.isHls(c.url), 3500);
+            StreamSniffer.StreamInfo probed = StreamSniffer.inspect(c.url, c.headers, StreamSniffer.isHls(c.url), 6500);
             if (probed == null) {
-                if (health != null) health.markUrlDead(c.url);
+                // A failed probe may just be a timeout. Only playback failures blacklist a URL.
                 return null;
             }
             if (id != null && id.isSeries() && id.hasEpisode()
@@ -793,7 +825,7 @@ final class StreamBackend {
                     }
                     StreamSniffer.StreamInfo probed = StreamSniffer.inspect(c.url, headers, true, 4000);
                     if (probed == null) {
-                        if (health != null) health.markUrlDead(c.url);
+                        // A failed probe may just be a timeout. Only playback failures blacklist a URL.
                         continue;
                     }
                     StreamSniffer.StreamInfo merged = probed;

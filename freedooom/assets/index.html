@@ -116,6 +116,8 @@ main.has-spot>section:not(.spot-row) h2,main.has-spot>section:not(.spot-row) .ra
 main.has-spot>section:not(.spot-row) .poster img,main.has-spot>section:not(.spot-row) .poster .fallback{opacity:.42}
 main.has-spot{padding-bottom:19vh;background:#000}
 .page{padding:2.2vh var(--gutter) 6vh}
+.page>section .strip{margin-inline:calc(-1 * var(--gutter))}
+.grid .poster:focus .badge{visibility:hidden}
 .page h1{font-size:3.15vw;margin-bottom:2.4vh;letter-spacing:-.03em}
 .page>p,.page small,small{color:var(--muted);font-size:1.34vw;line-height:1.45}
 .page>p+.row{margin-top:2.4vh}
@@ -235,7 +237,7 @@ const detailStack=[]
 let recFeed=null,recDirty=false
 const seriesMetaCache=new Map()
 const origLangCache=JSON.parse(localStorage.origLangCache||'{}')
-const audioLangs=['Original','Telugu','Tamil','Hindi','Malayalam','Kannada','English','Korean','Japanese','Spanish','French']
+const audioLangs=['Original','Telugu','Tamil','Hindi','Malayalam','Kannada','English','Korean','Japanese','Spanish','French','Marathi','Bengali','Punjabi','Portuguese','German','Italian']
 const regions={English:'US',Korean:'South Korea',Spanish:'Spain',French:'France',Japanese:'Japan'}
 const languages='Telugu Hindi Tamil Malayalam Kannada English Marathi Bengali Punjabi Korean Japanese Spanish French'.split(' ')
 const genres='Action Adventure Animation Comedy Crime Documentary Drama Family Fantasy Horror Mystery Romance Sci-Fi Thriller War Western'.split(' ')
@@ -288,7 +290,7 @@ function canonicalId(m){
 }
 function sameMovie(a,b){
  if(!a||!b)return false
- if(mediaType(a)!==mediaType(b))return false
+ if(mediaType(a)!==mediaType(b)||(a.edition||'')!==(b.edition||''))return false
  const ia=getImdb(a),ib=getImdb(b)
  if(ia&&ib)return ia===ib
  const ta=getTmdb(a),tb=getTmdb(b)
@@ -298,11 +300,12 @@ function sameMovie(a,b){
 function progressKey(m,season=0,episode=0){
  const type=mediaType(m),cid=canonicalId(m)
  if(type==='series'&&episode>0)return `series:${cid}:s${season}e${episode}`
- return `movie:${cid}`
+ return `movie:${cid}${m.edition?":"+m.edition:""}`
 }
 function findMovieProgress(m){
  const k=progressKey(m)
  if(progress[k])return {key:k,rec:progress[k]}
+ if(m.edition)return null
  const t=getTmdb(m)
  if(t&&progress['tmdb:'+t])return {key:'tmdb:'+t,rec:progress['tmdb:'+t]}
  if(m.id&&progress[m.id])return {key:m.id,rec:progress[m.id]}
@@ -589,6 +592,157 @@ async function feed(url,timeout=16000,defaultType='movie',antiSlop=false){
  const clean=mapped.filter(isCleanCatalogItem)
  return clean.length>=4?clean:mapped
 }
+// Each catalog has its own expiry. A slow or empty source cannot clear the others.
+const releaseSources=['nfxprm','hstzee','jhs','nfx','amp']
+// These catalogs list titles newly added to the service first. The others are ranked by popularity.
+const addedFirst=new Set(['nfxprm','hstzee','jhs'])
+const dayMs=86400000
+let releaseRequest
+function recentMovies(batches,now=Date.now(),ordered=batches.map(()=>true)){
+ const from=now-180*dayMs,minYear=new Date(from).getUTCFullYear(),maxYear=new Date(now).getUTCFullYear()
+ const dateOf=m=>Date.parse(m.released),known=new Map(),byId=new Map()
+ // A dated record anywhere takes precedence over a year-only listing, even for future titles.
+ for(const batch of batches)for(const m of batch){
+  const id=getImdb(m),t=dateOf(m)
+  if(id&&Number.isFinite(t))known.set(id,t)
+ }
+ batches.forEach((batch,b)=>{
+  const items=batch.filter(m=>getImdb(m)&&m.name&&m.type==='movie')
+  const dates=items.map(m=>known.get(getImdb(m)))
+  const anchor=i=>Number.isFinite(dates[i])&&dates[i]<=now&&dates[i]>=from
+  // Indian catalogs often give only the year. In a catalog ordered by date added, an undated
+  // title takes its place beside the nearest dated recent title. Otherwise it follows them.
+  let above=-1
+  items.forEach((m,i)=>{
+   let t=dates[i]
+   if(Number.isFinite(t)){
+    if(anchor(i))above=i
+    if(t>now||t<from)return
+   }else{
+    const y=Number(m.releaseInfo||m.year)
+    if(!(y>=minYear&&y<=maxYear))return
+    if(!ordered[b])t=from-i
+    else if(above>=0)t=dates[above]-(i-above)
+    else{
+     const below=items.findIndex((_,j)=>j>i&&anchor(j))
+     t=below>=0?dates[below]+(below-i):from-i
+    }
+   }
+   const id=getImdb(m),old=byId.get(id)
+   if(!old)byId.set(id,{m,t})
+   else{
+    if(Number.isFinite(dateOf(m))&&!Number.isFinite(dateOf(old.m)))old.m=m
+    old.t=Math.max(old.t,t)
+   }
+  })
+ })
+ return [...byId.values()].sort((a,b)=>b.t-a.t).map(({m})=>m)
+}
+function rankReleases(batches){
+ return recentMovies(batches,Date.now(),releaseSources.map(s=>addedFirst.has(s)))
+}
+function releaseBadge(m){
+ const t=Date.parse(m.released)
+ return Number.isFinite(t)?new Date(t).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}):String(m.releaseInfo)
+}
+function savedReleases(source){
+ try{
+  const entry=JSON.parse(localStorage.getItem('releases.v1.'+source))
+  if(!entry)return null
+  const age=Date.now()-entry.at
+  if(age>=0&&age<7*dayMs&&Array.isArray(entry.movies))return entry
+ }catch{}
+}
+// India catalogs often provide only the year. Resolve the leading titles in
+// small batches and keep the dates even when the catalog list expires.
+async function fillReleaseDates(movies){
+ let dates={}
+ try{dates=JSON.parse(localStorage.releaseDates||'{}')||{}}catch{}
+ const missing=[],minYear=new Date(Date.now()-180*dayMs).getUTCFullYear()
+ for(const m of movies){
+  const id=getImdb(m)
+  if(!id||m.released||!(Number(m.releaseInfo)>=minYear))continue
+  const entry=dates[id]
+  // Release dates rarely change. Unknown dates are retried daily.
+  if(entry&&Date.now()-entry.at<(entry.date?30:1)*dayMs)m.released=entry.date
+  else if(missing.length<16)missing.push(m)
+ }
+ for(let i=0;i<missing.length;i+=8){
+  await Promise.all(missing.slice(i,i+8).map(async m=>{
+   const id=getImdb(m)
+   try{
+    const {meta}=await get(cine+'meta/movie/'+id+'.json',2000)
+    if(!meta||(meta.imdb_id||meta.id)!==id)return
+    m.released=meta.released||''
+    dates[id]={date:m.released,at:Date.now()}
+   }catch{}
+  }))
+ }
+ if(missing.length){
+  try{
+   const current=JSON.parse(localStorage.releaseDates||'{}')
+   const entries=Object.entries({...current,...dates}).sort((a,b)=>b[1].at-a[1].at)
+   localStorage.releaseDates=JSON.stringify(Object.fromEntries(entries.slice(0,300)))
+  }catch{}
+ }
+}
+function latestMovies(){
+ if(releaseRequest)return releaseRequest
+ releaseRequest=Promise.all(releaseSources.map(async source=>{
+  const cached=savedReleases(source)
+  if(cached&&Date.now()-cached.at<3600000)return cached.movies
+  try{
+   const movies=await feed('/streaming/'+source,6500)
+   if(!movies.length)throw Error()
+   if(source==='nfxprm'||source==='hstzee')await fillReleaseDates(movies)
+   try{localStorage.setItem('releases.v1.'+source,JSON.stringify({at:Date.now(),movies}))}catch{}
+   return movies
+  }catch{return cached?.movies||[]}
+ })).then(rankReleases).finally(()=>{releaseRequest=null})
+ return releaseRequest
+}
+function recentSection(host){
+ const section=el(host,'section')
+ section.hidden=true
+ el(section,'h2','Latest releases')
+ const strip=el(section,'div','','strip')
+ function show(items){
+  if(!section.isConnected||!items.length||strip.contains(document.activeElement)||strip.contains(focusBefore))return
+  section.hidden=false
+  strip.replaceChildren()
+  items.slice(0,18).forEach(m=>poster(strip,m,releaseBadge(m)))
+ }
+ show(rankReleases(releaseSources.map(s=>savedReleases(s)?.movies||[])))
+ latestMovies().then(show)
+}
+function latestCollection(){
+ const p=page('Latest releases'),status=el(p,'small','Checking streaming catalogs…')
+ const grid=el(p,'div','','grid'),row=el(p,'div','','row')
+ status.setAttribute('role','status')
+ const more=button(row,'Loading…',load)
+ let movies=[],count=0,busy=false
+ function draw(){
+  const start=count
+  for(const m of movies.slice(start,start+30)){poster(grid,m,releaseBadge(m));count++}
+  if(document.activeElement===more)focusControl(grid.children[start])
+  more.hidden=count===movies.length
+  more.textContent='Load more'
+  status.textContent=count+' of '+movies.length+' movies · Streaming catalogs'
+ }
+ async function load(){
+  if(busy)return
+  if(count<movies.length){draw();return}
+  busy=true
+  more.textContent='Loading…'
+  movies=await latestMovies()
+  busy=false
+  if(!p.isConnected)return
+  if(movies.length)draw()
+  else{status.textContent='No recent listings available';more.textContent='Retry'}
+ }
+ more.focus()
+ load()
+}
 function rail(title,list,url,defaultType='movie',subtitle=''){
  const s=el(main,'section'),h=el(s,'h2',title)
  if(subtitle)el(s,'small',subtitle,'rail-sub')
@@ -598,8 +752,7 @@ function rail(title,list,url,defaultType='movie',subtitle=''){
  if(url)feed(url,16000,defaultType,true).then(items=>{
   if(items.length&&s.isConnected&&!r.contains(document.activeElement)){
    paint(items)
-   if(url.includes('latest'))h.textContent='Latest releases'
-   else if(url.includes('trending'))h.textContent='Watch free now'
+   if(url.includes('trending'))h.textContent='Watch free now'
   }
  }).catch(()=>{})
  return s
@@ -638,6 +791,7 @@ function buildContinueItems(){
    item={
     id:rec.meta.id||key,
     imdb_id:rec.meta.imdb_id||'',
+    edition:rec.meta.edition||'',
     moviedb_id:rec.meta.moviedb_id||'',
     type:rec.meta.type==='series'?'series':'movie',
     name:rec.meta.name,
@@ -656,7 +810,7 @@ function buildContinueItems(){
   )
   const merged=match?{...match,...(item?{_resumeSeason:item._resumeSeason,_resumeEpisode:item._resumeEpisode,_progressKey:key}:{})}:item
   if(!merged||!merged.name)continue
-  const dedupKey=mediaType(merged)+':'+canonicalId(merged)
+  const dedupKey=progressKey(merged)
   if(seen.has(dedupKey))continue
   seen.add(dedupKey)
   const badge=merged._resumeEpisode>0?`S${merged._resumeSeason} E${merged._resumeEpisode} · ${formatTime(rec.seconds)}`:formatTime(rec.seconds)
@@ -775,6 +929,7 @@ function paintMlHome(feedData,key,force=false){
  collapsePreview()
  main.replaceChildren();main.scrollTop=0
  const playBtn=showHero(feedData.hero||films[0])
+ recentSection(main)
  const coveredLangs=new Set()
  for(const r of feedData.rails){
   if(!r||!Array.isArray(r.items)||!r.items.length)continue
@@ -814,7 +969,7 @@ function home(){
  showHero(films[0]).focus()
  const freeNow=[...[33,17,45,23,31,14].map(i=>films[i]).filter(Boolean),...direct,...[26,39,11,6,9,41].map(i=>films[i]).filter(Boolean)]
  rail('Watch free now',freeNow,tm+'trending.json')
- rail('Indian cinema',films.slice(1,20),tm+'latest.json')
+ recentSection(main)
  rail('Shows',starterShows,cine+'catalog/series/top.json','series')
  rail('Anime',starterAnime,cine+'catalog/series/top/genre=Animation.json','series')
  rail('Top rated',[...films].sort((a,b)=>b.imdbRating-a.imdbRating))
@@ -918,6 +1073,11 @@ function select(name){
    grid.replaceChildren();status.textContent=v?'Searching…':''
    if(!v){suggestions();return}
    const local=[...direct,...films,...starterShows,...starterAnime].filter(m=>m.name.toLowerCase().includes(v.toLowerCase()))
+   // Both films share the same Cinemeta record. Keep Part 2 independently selectable.
+   if(/^gangs of wasseypur(?:\s*[:–-]?\s*(?:part\s*)?2)?$/i.test(v)){
+    local.push({id:'tt1954470',imdb_id:'tt1954470',edition:'part2',type:'movie',
+     name:'Gangs of Wasseypur: Part 2',releaseInfo:'2012',lang:'Hindi',runtime:'159 min'})
+   }
    local.forEach(m=>poster(grid,m,mediaType(m)==='series'?('Series · '+(m.releaseInfo||'')):''))
    timer=setTimeout(async()=>{
     const encoded=encodeURIComponent(v)
@@ -951,25 +1111,46 @@ function select(name){
    return
   }
  }else{
-  const options=name==='Languages'?languages:name==='Genres'?genres:['Trending','Latest releases','Shows','Anime','Popular','Top rated']
+  const options=name==='Languages'?languages:name==='Genres'?genres:['Latest releases','Trending','Shows','Anime','Popular','Top rated']
   const used=new Set()
   grid.classList.add('categories');options.forEach(x=>category(grid,x,used))
+  if(name==='Discover')recentSection(p)
  }
  ;(grid.firstChild||$('.current')).focus()
 }
-async function releaseIndex(language,year){
+// Days from a theatrical release until it usually reaches streaming services.
+const ottDelay={Hindi:56,English:45}
+async function releaseIndex(language,year,now=Date.now()){
  const response=await fetch('/releases?'+new URLSearchParams({language,year}))
  const html=await response.text()
- const titles=new Set()
+ const cutoff=now-(ottDelay[language]||28)*dayMs
+ const titles=new Set(),dated=new Map()
+ const months='january february march april may june july august september october november december'.split(' ')
+ let month=-1,day=0
  for(const row of html.split('</tr>')){
   if(!row.includes('<tr'))continue
   const cell=row.match(/<t[dh][^>]*>\s*<i[^>]*>([\s\S]*?)<\/i>/i)
   if(!cell)continue
+  const prefix=row.slice(0,cell.index)
+  for(const c of prefix.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)){
+   const token=c[1].replace(/<[^>]+>|\s/g,'').toLowerCase()
+   const next=months.indexOf(token)
+   if(next>=0){month=next;day=0}
+   else if(/^\d{1,2}$/.test(token))day=Number(token)
+  }
   const name=cell[1].replace(/<[^>]+>/g,'').replaceAll('&amp;','&').replaceAll('&#39;',"'").replace(/\s*\[[a-z-]+\]$/i,'').trim()
-  if(name.length&&name.length<120)titles.add(name)
+  if(!name.length||name.length>=120)continue
+  titles.add(name)
+  if(month>=0&&day>0&&day<=31){
+   const when=new Date(year,month,day).getTime()
+   // Skip films that are probably still only in theaters.
+   if(when<=cutoff)dated.set(name,when)
+  }
  }
  if(!titles.size)throw Error()
- return [...titles]
+ if(dated.size)return [...dated.keys()].sort((a,b)=>dated.get(b)-dated.get(a))
+ if(month>=0)throw Error()
+ return [...titles].reverse()
 }
 function normalizeTitle(s){return s.toLowerCase().replace(/[^\p{L}\p{N}]/gu,'')}
 async function resolveTitles(language,year,titles,key){
@@ -979,7 +1160,7 @@ async function resolveTitles(language,year,titles,key){
   const part=await Promise.all(titles.slice(i,i+4).map(async name=>{
    try{
     const matches=await feed(cine+'catalog/movie/top/search='+encodeURIComponent(name)+'.json',5500,'movie')
-    const movie=matches.find(m=>String(m.releaseInfo)===String(year)&&normalizeTitle(m.name)===normalizeTitle(name))
+    const movie=matches.find(m=>String(m.releaseInfo)===String(year)&&(!m.released||Date.parse(m.released)<=Date.now())&&normalizeTitle(m.name)===normalizeTitle(name))
     if(movie)return {...movie,lang:regions[language]?undefined:language}
    }catch{failed=true}
   }))
@@ -990,11 +1171,12 @@ async function resolveTitles(language,year,titles,key){
 }
 function collection(x){
  prior=x
+ if(x==='Latest releases'){epoch++;latestCollection();return}
  const p=page(x),status=el(p,'small','Refreshing…'),grid=el(p,'div','','grid'),row=el(p,'div','','row')
  const key=++epoch,lang=languages.includes(x),genre=genres.includes(x)
  const isSeriesCat=x==='Shows'||x==='Anime'
- const base=lang?'releases/'+x:genre?cine+'catalog/movie/top/genre='+encodeURIComponent(x):
- ({Trending:tm+'trending','Latest releases':tm+'latest',Shows:cine+'catalog/series/top',Anime:cine+'catalog/series/top/genre=Animation',Popular:cine+'catalog/movie/top','Top rated':cine+'catalog/movie/imdbRating'})[x]
+ const base=lang?'releases/v2/'+new Date().getFullYear()+'/'+x:genre?cine+'catalog/movie/top/genre='+encodeURIComponent(x):
+ ({Trending:tm+'trending',Shows:cine+'catalog/series/top',Anime:cine+'catalog/series/top/genre=Animation',Popular:cine+'catalog/movie/top','Top rated':cine+'catalog/movie/imdbRating'})[x]
  let skip=0,index,offset=0
  const regional=lang
  let year=new Date().getFullYear()
@@ -1033,17 +1215,16 @@ function collection(x){
    const active=detail.hidden?document.activeElement:focusBefore
    const i=[...grid.children].indexOf(active)
    if(!skip){
-    if(regional)items=[...items,...fallback]
-    if(active?.movie && i>=0 && !items.some(m=>sameMovie(active.movie,m)))items.push(active.movie)
+    if(!regional&&active?.movie && i>=0 && !items.some(m=>sameMovie(active.movie,m)))items.push(active.movie)
     grid.replaceChildren()
     try{localStorage.setItem(base,JSON.stringify(items))}catch{}
    }
    const start=grid.childElementCount
    for(const m of items)if(![...grid.children].some(b=>sameMovie(b.movie,m)))poster(grid,m,isSeriesCat?'Series':'')
-   const previous=i<0?null:[...grid.children].find(b=>sameMovie(b.movie,active.movie))
+   const previous=i<0?null:([...grid.children].find(b=>sameMovie(b.movie,active.movie))||grid.firstChild)
    if(!detail.hidden&&previous)focusBefore=previous
    if(detail.hidden&&(document.activeElement===more||i>=0||!document.activeElement.closest('button')))(previous||grid.children[skip?start:0]||grid.lastChild)?.focus()
-   skip+=items.length
+   skip=regional?offset:skip+items.length
    more.hidden=regional?offset>=index.length:start===grid.childElementCount
    more.textContent='Load more';status.textContent=grid.childElementCount+(isSeriesCat?' series':' movies')+(regional?' · '+year+' '+(regions[x]||x)+' picks and favorites · Wikipedia / Cinemeta':'')
   }catch{status.textContent=skip?'Couldn’t load more':cached?'Last saved results':fallback.length?'Offline selection':'Feed unavailable';more.textContent='Retry'}
@@ -1067,6 +1248,7 @@ function openSite(site,id,title,extra){
   lang:prefLang
  }
  if(ex.origLang)params.origLang=ex.origLang
+ if(ex.edition)params.edition=ex.edition
  if(ex.type==='series'){
   params.season=String(ex.season||1)
   params.episode=String(ex.episode||1)
@@ -1184,6 +1366,7 @@ function openMovie(m,play=false,returning=false){
   if(pk===lastPrefetchKey)return
   lastPrefetchKey=pk
   const q=new URLSearchParams({type,title:m.name||'',year:String(m.releaseInfo||m.year||'').slice(0,4),lang:prefLang})
+  if(m.edition)q.set("edition",m.edition)
   if(imdb)q.set('imdb',imdb)
   if(id)q.set('id',id)
   if(origLang)q.set('origLang',origLang)
@@ -1428,6 +1611,7 @@ function openMovie(m,play=false,returning=false){
   action.focus({preventScroll:true})
   const nextEp=type==='series'?nextRegularEpisode(allVideos,curSeason,curEpisode):null
   const extra={
+   edition:m.edition,
    type,
    imdb,
    year:String(m.releaseInfo||m.year||''),

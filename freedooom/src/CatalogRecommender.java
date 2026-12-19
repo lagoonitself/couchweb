@@ -31,6 +31,20 @@ import java.util.concurrent.TimeUnit;
 final class CatalogRecommender {
     private static final String CINE = "https://v3-cinemeta.strem.io/";
     private static final String STREAMING_CAT = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/";
+    static String streamingCatalog(String source) throws IOException {
+        String url;
+        switch (source) {
+            case "nfxprm": case "hstzee":
+                url = "https://indiastreams.rdata.in/catalog/movie/" + source + ".json";
+                break;
+            case "jhs": case "nfx": case "amp":
+                url = STREAMING_CAT + source + "/catalog/movie/" + source + ".json";
+                break;
+            default: throw new IOException("Unknown catalog");
+        }
+        return StreamBackend.httpGet(url, null, 2000, 4000, 1500000);
+    }
+
     private static final long LIVE_CACHE_TTL_MS = 6L * 3600L * 1000L; // 6 hours
     private static final long META_CACHE_TTL_MS = 7L * 24L * 3600L * 1000L; // 7 days
 
@@ -410,7 +424,7 @@ final class CatalogRecommender {
         tasks.add(() -> fetchCinemetaCatalog(STREAMING_CAT + "amp/catalog/movie/amp.json", "movie", "amp"));
         tasks.add(() -> fetchCinemetaCatalog(STREAMING_CAT + "cru/catalog/series/cru.json", "series", "cru"));
 
-        // 4. Wikidata + Cinemeta fresh regional new releases (2024–currentYear, date <= NOW(), sitelinks >= 4)
+        // 4. Wikidata + Cinemeta fresh regional new releases (previous and current year, date <= NOW(), sitelinks >= 4)
         for (int i = 0; i < targetLangs.size() && i < 2; i++) {
             String lang = targetLangs.get(i);
             if (WIKIDATA_LANG_QID.containsKey(lang)) {
@@ -496,12 +510,12 @@ final class CatalogRecommender {
         int curYear = RecommendationEngine.extractYear(
             java.time.Instant.ofEpochMilli(nowMs).toString(), "");
         if (curYear < 2024) curYear = 2026;
-        int minYear = curYear - 2;
+        int minYear = curYear - 1;
 
         String sparql = "SELECT ?imdb ?sitelinks WHERE { "
             + "?item wdt:P31 wd:Q11424; wdt:P364 wd:" + qid + "; wdt:P345 ?imdb; wdt:P577 ?date; wikibase:sitelinks ?sitelinks. "
             + "FILTER(?date <= NOW() && YEAR(?date) >= " + minYear + " && ?sitelinks >= 4) "
-            + "} ORDER BY DESC(?sitelinks) DESC(YEAR(?date)) LIMIT 18";
+            + "} ORDER BY DESC(?date) DESC(?sitelinks) LIMIT 18";
 
         try {
             String url = "https://query.wikidata.org/sparql?format=json&query=" + encodeUrl(sparql);

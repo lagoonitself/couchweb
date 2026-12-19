@@ -210,6 +210,7 @@ public class MainActivity extends Activity {
                     if (path.matches("fonts/[a-z0-9-]+\\.woff2")) return asset(path, "font/woff2");
                     if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json"))
                         return text(filterTmdbCatalogAntiSlop(MovieSources.catalog(path), path.contains("latest")));
+                    if (path.startsWith("streaming/")) return text(CatalogRecommender.streamingCatalog(path.substring(10)));
                     if (path.equals("recommendations")) return text(handleRecommendationsRequest(uri));
                     if (path.equals("similar")) return text(handleSimilarRequest(uri));
                     if (path.equals("rec/event")) {
@@ -268,7 +269,7 @@ public class MainActivity extends Activity {
         if (imdb.isEmpty() && (title == null || title.trim().isEmpty())) return;
         MediaIdentity prefetchId = new MediaIdentity(
             mediaType, imdb, id, title != null ? title : "", year != null ? year : "",
-            "", season, episode, canonOrig != null ? canonOrig : "", reqLang);
+            uri.getQueryParameter("edition"), season, episode, canonOrig != null ? canonOrig : "", reqLang);
         backendResolver.prefetch(prefetchId);
         Log.i(TAG, "Predictive 4K prefetch started for " + prefetchId.displayTitle() + " (" + reqLang + ")");
     }
@@ -612,7 +613,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Primary Play path: pure direct HTTP backends via BackendResolver (NO WebViews, 1-3s warm / 3-6s cold / <=9s alternatives). */
+    /** Primary Play path: pure direct HTTP backends via BackendResolver (NO WebViews, 1-3s warm / 3-6s cold / <=15s alternatives). */
     private void startDirectBackendResolve(MediaIdentity identity) {
         stopPlayer();
         fromDirectory = false;
@@ -678,6 +679,9 @@ public class MainActivity extends Activity {
             : null;
         if (!top.siteName.isEmpty()) currentSiteName = top.siteName;
         startNativeFromSniffed(top);
+        if (!top.isVerified4K() || !top.seekable || outcome.topEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
+            refreshDirectSources(false);
+        }
     }
 
     private void showAudioMismatchDialog(BackendResolver.Outcome outcome, StreamSniffer.StreamInfo top) {
@@ -859,12 +863,53 @@ public class MainActivity extends Activity {
             if (base.isEmpty()) base = (currentSiteName.isEmpty() ? "Stream" : currentSiteName) + " · " + s.qualityLabel();
             arr.put(base + (sniffedStreams.size() > 1 ? (" (#" + (i + 1) + ")") : ""));
         }
+        arr.put("Refresh sources");
         arr.put("Flag wrong audio label (try next)");
         if (currentIdentity == null || !currentIdentity.isSeries()) {
             arr.put("Try deeper web search");
             arr.put("Website player (manual)");
         }
         return arr;
+    }
+
+    private void refreshDirectSources(boolean manual) {
+        if (backendResolver == null || currentIdentity == null || nativePlayer == null) return;
+        MediaIdentity identity = currentIdentity;
+        long attempt = activeAttemptId;
+        if (manual) nativePlayer.showNotice("Checking sources…", 2500L);
+        backendResolver.refresh(identity, sniffedStreams, sniffedSubs, new BackendResolver.Listener() {
+            @Override public void onProgress(BackendResolver.Progress progress) {}
+            @Override public void onComplete(BackendResolver.Outcome result) {
+                main.post(() -> {
+                    if (identity != currentIdentity || attempt != activeAttemptId
+                            || nativePlayer == null || !sniffedNativeActive) return;
+                    // Keep existing source indices stable while the player is running.
+                    java.util.Set<String> urls = new java.util.HashSet<>();
+                    for (StreamSniffer.StreamInfo stream : sniffedStreams) urls.add(stream.url);
+                    int added = 0;
+                    int upgrade = -1;
+                    for (StreamSniffer.StreamInfo stream : result.streams) {
+                        if (urls.add(stream.url)) {
+                            if (upgrade < 0 && stream.seekable && stream.effectiveHeight() >= 720
+                                    && stream.audioEvidence(preferredLanguage, currentOriginalLanguage)
+                                        == StreamSniffer.AudioEvidence.CONFIRMED
+                                    && activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size()
+                                    && !sniffedStreams.get(activeStreamIndex).seekable) {
+                                upgrade = sniffedStreams.size();
+                            }
+                            sniffedStreams.add(stream);
+                            added++;
+                        }
+                    }
+                    if (added > 0) refreshSourcesInNative();
+                    if (upgrade >= 0) {
+                        nativePlayer.showNotice("Seeking available · Choose Sources #" + (upgrade + 1)
+                            + " · " + sniffedStreams.get(upgrade).displayBadge(preferredLanguage), 8000L);
+                    } else if (manual || added > 0) nativePlayer.showNotice(added == 0
+                        ? "No new sources found" : "New sources available (" + added + ")", 3500L);
+                });
+            }
+        });
     }
 
     private void refreshSourcesInNative() {
@@ -892,6 +937,11 @@ public class MainActivity extends Activity {
             startNativeFromSniffed(chosen);
             return;
         }
+        if (index == streamCount) {
+            refreshDirectSources(true);
+            return;
+        }
+        index--; // Remaining actions follow Refresh sources.
         if (index == streamCount) {
             // Flag wrong audio label: demote this stream URL, forget remembered winner, try next compatible stream
             long pos = nativePlayer != null ? nativePlayer.currentPositionMs() : currentResumeMs;
@@ -1160,6 +1210,7 @@ public class MainActivity extends Activity {
                     JSONObject meta = new JSONObject()
                         .put("id", currentIdentity.canonicalTitleId())
                         .put("imdb_id", currentIdentity.imdbId)
+                        .put("edition", currentIdentity.edition)
                         .put("moviedb_id", currentIdentity.tmdbId)
                         .put("type", currentIdentity.mediaType)
                         .put("name", currentIdentity.title)
@@ -1205,6 +1256,8 @@ public class MainActivity extends Activity {
 
     private boolean isAudioCompatibleForFailover(StreamSniffer.StreamInfo candidate) {
         if (candidate == null || providerHealth.isUrlDead(candidate.url)) return false;
+        // A recovery that cannot resume would silently restart the movie.
+        if (currentResumeMs > 5000L && !candidate.seekable) return false;
         String titleId = currentIdentity != null ? currentIdentity.canonicalTitleId() : currentMovieId;
         if (providerHealth.isMislabeledAudio(titleId, candidate.url)) return false;
         StreamSniffer.AudioEvidence ev = candidate.audioEvidence(preferredLanguage, currentOriginalLanguage);
@@ -1235,12 +1288,6 @@ public class MainActivity extends Activity {
             for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
                 StreamSniffer.StreamInfo s = sniffedStreams.get(i);
                 if (!s.is4K() && isAudioCompatibleForFailover(s)) return i;
-            }
-        }
-        if (currentResumeMs >= 30_000L) {
-            for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {
-                StreamSniffer.StreamInfo s = sniffedStreams.get(i);
-                if (s.seekable && isAudioCompatibleForFailover(s)) return i;
             }
         }
         for (int i = Math.max(0, fromIdx); i < sniffedStreams.size(); i++) {

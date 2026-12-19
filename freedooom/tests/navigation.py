@@ -2,6 +2,7 @@
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 import json, shutil
+from datetime import date, timedelta
 
 assets = Path(__file__).resolve().parents[1] / 'assets'
 movies = json.loads((assets / 'catalog.json').read_text())
@@ -87,7 +88,7 @@ with sync_playwright() as pw:
         keys('ArrowDown', 'Enter')
         choices = page.get_by_role('dialog', name='Preferred audio')
         assert choices.is_visible()
-        assert choices.get_by_role('radio').count() == 11
+        assert choices.get_by_role('radio').count() == 17
         assert focus() == 'Original (Telugu)'
         keys('ArrowDown', 'ArrowDown', 'ArrowDown')
         assert focus() == 'Hindi'
@@ -97,15 +98,15 @@ with sync_playwright() as pw:
         assert page.locator('aside .lang:focus').count() == 1
         assert page.evaluate("prefLang === 'Original' && audioChanges.length === 0")
         keys('Enter', 'End')
-        assert focus() == 'French' and choices.locator('footer div').inner_text() == '11 of 11'
+        assert focus() == 'Italian' and choices.locator('footer div').inner_text() == '17 of 17'
         keys('Enter')
         assert not choices.is_visible()
-        assert page.evaluate("prefLang === 'French' && localStorage.prefLang === 'French'")
+        assert page.evaluate("prefLang === 'Italian' && localStorage.prefLang === 'Italian'")
         keys('Enter')
-        assert focus() == 'French'
+        assert focus() == 'Italian'
         keys('Home', 'Enter', 'Escape')
         assert page.evaluate("prefLang === 'Original'")
-        assert page.evaluate("audioChanges") == ['French', 'Original']
+        assert page.evaluate("audioChanges") == ['Italian', 'Original']
         assert page.locator('.hero .info:focus').count() == 1
 
         # The focused cover gets a full-width preview and survives a visit to detail.
@@ -151,6 +152,8 @@ with sync_playwright() as pw:
 
         # 4. Combined Search (Movies + Shows + Anime)
         page.locator('header button', has_text='Search').click()
+        page.locator('input').fill('Gangs of Wasseypur: Part 2')
+        assert page.locator('.grid .poster').first.evaluate("b => progressKey(b.movie)") == 'movie:tt1954470:part2'
         page.locator('input').fill('One Piece')
         page.wait_for_selector('text=Search offline')
         # Must show BOTH One Piece (1999 anime) AND One Piece (Live Action, 2023) without colliding!
@@ -195,24 +198,29 @@ with sync_playwright() as pw:
             assert last_visit[3]['nextSeason'] == 1 and last_visit[3]['nextEpisode'] == 3, last_visit[3]
             page.evaluate('goBack()')
 
-            # Regional Wikipedia release batch test
-            year = page.evaluate('new Date().getFullYear()')
-            rows = ''.join(f'<tr><td><i>Film{i}</i></td></tr>' for i in range(13))
+            # Regional Wikipedia release batch test. Use a month that is already on OTT;
+            # early in the year the page falls back to the previous year's list.
+            released = date.today() - timedelta(days=70)
+            year = released.year
+            month = released.strftime('%B')
+            rows = ''.join(f'<tr><td>{month[0]}<br/>{month[1:]}</td><td>{i+1}</td><td><i>Film{i}</i></td></tr>' for i in range(13))
             page.route('**/releases?*', lambda r: r.fulfill(body=rows))
 
             def results(r):
                 name = r.request.url.split('search=')[-1].split('.')[0]
-                r.fulfill(json={'metas': [dict(name=name, id='tt1234567',
-                    releaseInfo=year if name == 'Film12' else year - 1)]})
+                r.fulfill(json={'metas': [dict(name=name, id='tt12345'+name[4:].zfill(2),
+                    releaseInfo=year if name in ('Film12','Film0') else year - 1)]})
 
             page.route('**/search=Film*.json', results)
             page.locator('header button', has_text='Languages').click()
             page.get_by_role('button', name='Telugu', exact=True).click()
             more = page.get_by_role('button', name='Load more')
             more.wait_for(timeout=3000)
+            assert page.locator('.grid button').count() == 1
+            assert page.locator('.grid button').first.get_attribute('aria-label') == f'Film12 {year}'
             more.click()
-            page.get_by_role('button', name=f'Film12 {year}').wait_for(timeout=3000)
-            assert page.locator('.grid button').count() == 8
+            page.get_by_role('button', name=f'Film0 {year}').wait_for(timeout=3000)
+            assert page.locator('.grid button').count() == 2
             assert not more.is_visible()
             page.evaluate('goBack();goBack()')
         else:
@@ -323,6 +331,55 @@ with sync_playwright() as pw:
             page.locator('aside button', has_text='Not for me').click()
             page.wait_for_timeout(400)
             assert any('action=dismiss' in u for u in rec_events), rec_events
+
+        if w == 1920:
+            # Streaming catalogs arrive out of order and may overlap or be unavailable.
+            releases = page.evaluate("""() => Array.from({length:35},(_,i)=>({
+                id:'tt70000'+String(i).padStart(2,'0'),name:'Recent '+i,type:'movie',
+                releaseInfo:String(new Date().getFullYear()),
+                released:new Date(Date.now()-(i+1)*86400000).toISOString()
+            }))""")
+            feeds = {'nfx': releases[1:][::-1], 'jhs': [releases[0],releases[1],
+                dict(releases[0],id='tt9999998',released='2099-01-01'),
+                dict(releases[0],id='tt9999999',released='2001-01-01')]}
+            page.route('**/streaming/*',lambda r: r.fulfill(json={'metas':feeds[r.request.url.split('/')[-1]]})
+                       if r.request.url.split('/')[-1] in feeds else r.abort())
+            page.locator('header button', has_text='Discover').click()
+            page.wait_for_selector('.page section .poster')
+            assert focus() == 'Latest releases'
+            keys('Enter')
+            page.wait_for_selector('.grid .poster')
+            assert page.locator('.grid .poster').count() == 30, (page.locator('.grid .poster').count(),page.locator('main').inner_text()[:200],errors)
+            assert page.locator('.grid .poster').first.get_attribute('aria-label').startswith('Recent 0 ')
+            page.get_by_text('Load more', exact=True).click()
+            assert page.locator('.grid .poster').count() == 35
+            assert page.evaluate("document.activeElement.movie.name") == 'Recent 30'
+            assert page.evaluate("recentMovies([[{id:'tt1234567',name:'A',type:'movie',releaseInfo:2026},{id:'tt1234567',name:'A',type:'movie',released:'2026-12-31'}]],Date.parse('2026-10-01')).length") == 0
+            # Year-only Indian listings stay beside their dated neighbours instead of sinking.
+            order = page.evaluate("""() => recentMovies([
+                [{id:'tt0000001',name:'Lead',type:'movie',releaseInfo:'2026'},
+                 {id:'tt0000002',name:'Dated',type:'movie',released:'2026-11-08'},
+                 {id:'tt0000003',name:'Library',type:'movie',releaseInfo:'2020'},
+                 {id:'tt0000004',name:'Undated',type:'movie',releaseInfo:'2026'},
+                 {id:'tt0000007',name:'Upcoming',type:'movie',releaseInfo:'2027'}],
+                [{id:'tt0000005',name:'Newest',type:'movie',released:'2026-12-11'},
+                 {id:'tt0000009',name:'Popular',type:'movie',releaseInfo:'2026'},
+                 {id:'tt0000006',name:'Older',type:'movie',released:'2026-10-01'},
+                 {id:'tt0000008',name:'Stale',type:'movie',released:'2026-01-02'},
+                 {id:'tt0000004',name:'Undated',type:'movie',releaseInfo:'2026'}]
+            ],Date.parse('2026-12-19'),[true,false]).map(m=>m.name)""")
+            # The second catalog is ranked by popularity, so its undated title cannot borrow a date.
+            assert order == ['Newest', 'Lead', 'Dated', 'Undated', 'Older', 'Popular'], order
+            # Language pages leave out films that are probably still only in theaters.
+            page.route('**/releases?*', lambda r: r.fulfill(body=
+                '<tr><td>October</td><td>1</td><td><i>Old</i></td></tr>'
+                '<tr><td>December</td><td>1</td><td><i>Mid</i></td></tr>'
+                '<tr><td>December</td><td>18</td><td><i>Fresh</i></td></tr>'))
+            window = page.evaluate("""async () => [
+                await releaseIndex('Telugu',2026,Date.parse('2026-12-19T12:00:00Z')),
+                await releaseIndex('Telugu',2026,Date.parse('2027-01-05T12:00:00Z')),
+                await releaseIndex('Hindi',2026,Date.parse('2027-01-05T12:00:00Z'))]""")
+            assert window == [['Old'], ['Mid', 'Old'], ['Old']], window
 
         assert not errors, errors
         print(w, 'passed')

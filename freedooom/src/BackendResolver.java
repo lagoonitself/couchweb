@@ -28,14 +28,14 @@ import java.util.concurrent.atomic.AtomicLong;
  *   - Never settles early on 1080p while any 4K-capable backend is still running (strict 4K-first).
  *   - Container/manifest-verified 4K + confirmed audio settles in ~120ms (with brief backup grace).
  *   - Predictive prefetch resolves 4K while the user views details -> 0ms resolve when pressing Play.
- *   - Hard deadline (9.0s) guarantees honest alternatives without ever hanging.
+ *   - Hard deadline (15s) guarantees honest alternatives without ever hanging.
  */
 final class BackendResolver {
     static final long WIDEN_DELAY_MS = 1400L;
     static final long FAST_SETTLE_MS = 120L;
-    static final long UPGRADE_4K_WAIT_MS = 6400L;
-    static final long MAX_UPGRADE_WALL_MS = 7200L;
-    static final long HARD_DEADLINE_MS = 9000L;
+    static final long UPGRADE_4K_WAIT_MS = 11500L;
+    static final long MAX_UPGRADE_WALL_MS = 12500L;
+    static final long HARD_DEADLINE_MS = 15000L;
     static final long PREFETCH_CACHE_TTL_MS = 3 * 60 * 1000L;
     private static final int MAX_CACHED_OUTCOMES = 8;
 
@@ -128,6 +128,31 @@ final class BackendResolver {
     private final Map<String, CachedOutcome> resolvedCache = new LinkedHashMap<>(16, 0.75f, true);
     private volatile Attempt activeAttempt;
     private volatile Attempt prefetchAttempt;
+    private volatile Attempt refreshAttempt;
+
+    // A separate, bounded pass keeps playback and next-episode prefetch independent.
+    void refresh(MediaIdentity id, List<StreamSniffer.StreamInfo> existing,
+                 List<StreamSniffer.SubtitleTrack> subtitles, Listener listener) {
+        cancelRefresh();
+        Attempt pass = new Attempt(attemptSeq.incrementAndGet(), id, listener, cacheKey(id), false);
+        pass.refresh = true;
+        for (StreamSniffer.SubtitleTrack track : subtitles) {
+            if (pass.seenSubUrls.add(track.url)) pass.collectedSubs.add(track);
+        }
+        for (StreamSniffer.StreamInfo stream : filterLiveStreams(existing)) {
+            if (!health.isMislabeledAudio(id.canonicalTitleId(), stream.url)) {
+                pass.mergedByUrl.put(stream.url, stream);
+            }
+        }
+        refreshAttempt = pass;
+        pass.run();
+    }
+
+    private void cancelRefresh() {
+        Attempt pass = refreshAttempt;
+        refreshAttempt = null;
+        if (pass != null) pass.cancel();
+    }
 
     BackendResolver(List<StreamBackend.Provider> providers, ProviderHealth health) {
         this(providers, health, StreamBackend::fetchOpenSubtitles,
@@ -184,12 +209,16 @@ final class BackendResolver {
         synchronized (resolvedCache) {
             CachedOutcome entry = resolvedCache.get(key);
             if (entry == null) return null;
-            if (now - entry.savedAtMs > PREFETCH_CACHE_TTL_MS) {
+            StreamSniffer.StreamInfo best = entry.outcome.streams.get(0);
+            boolean completeMatch = best.isVerified4K() && best.seekable
+                && entry.outcome.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED;
+            if (now - entry.savedAtMs > (completeMatch ? PREFETCH_CACHE_TTL_MS : 15000L)) {
                 resolvedCache.remove(key);
                 return null;
             }
             // Drop stale cache if its top stream was marked dead
-            if (!entry.outcome.streams.isEmpty() && health.isUrlDead(entry.outcome.streams.get(0).url)) {
+            if (!entry.outcome.streams.isEmpty() && (health.isUrlDead(best.url)
+                    || health.isMislabeledAudio(entry.outcome.identity.canonicalTitleId(), best.url))) {
                 resolvedCache.remove(key);
                 return null;
             }
@@ -273,6 +302,7 @@ final class BackendResolver {
     }
 
     void cancelActive() {
+        cancelRefresh();
         Attempt a = activeAttempt;
         activeAttempt = null;
         if (a != null) a.cancel();
@@ -311,6 +341,7 @@ final class BackendResolver {
         final String cacheKey;
         volatile Listener listener;
         volatile boolean silentPrefetch;
+        boolean refresh;
         final long startedAtMs = System.currentTimeMillis();
         final AtomicBoolean done = new AtomicBoolean(false);
         final AtomicBoolean widened = new AtomicBoolean(false);
@@ -345,11 +376,11 @@ final class BackendResolver {
             return true;
         }
 
-        void run() {
+        synchronized void run() {
             List<StreamBackend.Provider> eligible = new ArrayList<>();
             for (StreamBackend.Provider p : providers) {
                 if (!p.spec().supports(identity)) continue;
-                if (health.isInCooldown(p.spec().id)) continue;
+                if (!refresh && health.isInCooldown(p.spec().id)) continue;
                 eligible.add(p);
             }
             if (eligible.isEmpty()) {
@@ -359,6 +390,12 @@ final class BackendResolver {
             }
             if (eligible.isEmpty()) {
                 complete();
+                return;
+            }
+            if (refresh) {
+                widened.set(true);
+                deadlineTask = SHARED_TIMER.schedule(this::complete, 20000L, TimeUnit.MILLISECONDS);
+                for (StreamBackend.Provider provider : eligible) launchProvider(provider);
                 return;
             }
             rememberedId = health.rememberedProvider(identity.rememberedKey());
@@ -446,7 +483,7 @@ final class BackendResolver {
             }));
         }
 
-        private void widenToStage2() {
+        private synchronized void widenToStage2() {
             if (done.get() || !widened.compareAndSet(false, true)) return;
             if (stage2.isEmpty()) return;
             for (StreamBackend.Provider p : stage2) {
@@ -455,7 +492,7 @@ final class BackendResolver {
             emitProgress(null);
         }
 
-        private void onProviderDone(StreamBackend.Provider p, StreamBackend.FetchResult res) {
+        private synchronized void onProviderDone(StreamBackend.Provider p, StreamBackend.FetchResult res) {
             if (done.get()) return;
             if (res != null) {
                 if (res.failed) {
@@ -480,6 +517,10 @@ final class BackendResolver {
                 }
             }
             int remaining = inFlight.decrementAndGet();
+            if (refresh) {
+                if (remaining == 0) complete();
+                return;
+            }
 
             StreamSniffer.RankedResult ranked = snapshotRanked();
             emitProgress(null);
@@ -547,7 +588,8 @@ final class BackendResolver {
         private StreamSniffer.RankedResult snapshotRanked() {
             List<StreamSniffer.StreamInfo> copy;
             synchronized (mergedByUrl) {
-                copy = new ArrayList<>(mergedByUrl.values());
+                copy = filterLiveStreams(new ArrayList<>(mergedByUrl.values()));
+                copy.removeIf(stream -> health.isMislabeledAudio(identity.canonicalTitleId(), stream.url));
             }
             return StreamSniffer.rankStreams(copy, identity.requestedLanguage, identity.originalLanguage);
         }
@@ -611,6 +653,7 @@ final class BackendResolver {
                     }
                 }
             }
+            if (refreshAttempt == this) refreshAttempt = null;
             if (activeAttempt == this) activeAttempt = null;
             if (prefetchAttempt == this) prefetchAttempt = null;
             Listener l = listener;

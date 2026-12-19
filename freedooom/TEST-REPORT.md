@@ -1,3 +1,64 @@
+# TV movie sources · 19 December 2026
+
+The TV app has ten enabled movie providers. Auto Scraper, HungrySturdy,
+NuviBox and Kydra Web use the existing Stremio adapter in the second search
+stage. Their movie requests require an IMDb ID. The resolver may finish
+before every server responds. A provider's maximum quality describes its
+capability and does not guarantee that resolution for any particular title.
+
+Run `bash tests/run.sh` from the TV project, then run
+`java -cp build/checks com.freedooom.tv.LiveSources` with FFmpeg on PATH.
+The optional live test uses fixed movie identities, the app's staged resolver
+and up to three ranked streams per title. It requires a decoded video frame.
+It reports audio metadata and seek estimates separately. It does not verify
+the spoken language, full playback, catalog search UI or TV remote seeking.
+
+The offline suite passed at 960, 1280, 1920 and 3840 pixels, including the
+17 preferred audio options. One earlier run failed at the Next Episodes
+assertion at 3840 pixels. The signed APK passed v2 and v3 verification.
+The TV emulator exited with SIGSEGV twice during startup. No physical TV
+was modified.
+
+## Final live run
+
+~~~
+The Matrix requested English [English] streams=3 elapsed=3059
+Auto Scraper · 4K · English · Seekable decoded=true
+RRR requested Telugu [Hindi, Telugu] streams=26 elapsed=7858
+Auto Scraper · 1080p · Telugu · Seekable decoded=true
+Interstellar requested Hindi [Hindi, English] streams=6 elapsed=3125
+HungrySturdy · 4K · Hindi · Seekable decoded=true
+Sita Ramam requested Telugu [Hindi, Telugu] streams=7 elapsed=4341
+HungrySturdy · 4K · Telugu · Seekable decoded=true
+Parasite requested Korean [Hindi, Korean, Telugu, Tamil, Malayalam] streams=15 elapsed=6646
+PlavioHD · 4K · Korean · Seekable decoded=true
+~~~
+
+## Discover and latest releases
+
+Home and Discover replace the TMDB latest feed with five streaming catalogs:
+Netflix and Prime India, Hotstar and Zee5, JioHotstar, Netflix and Prime
+Video. Each catalog is cached separately for an hour, so a slow source
+keeps its last list. Movies released within 180 days are ordered by
+release date, and titles dated in the future are skipped. Cinemeta supplies
+up to 16 missing dates for each India catalog on each refresh. The app
+keeps known dates for 30 days and retries unknown dates daily.
+In the three catalogs ordered by date added, a title without a release date
+takes the position of the nearest dated title. The Netflix and Prime Video
+catalogs are ranked by popularity, so their undated titles follow every
+dated title.
+
+Language pages list the current year's Wikipedia releases from newest to
+oldest. They skip films released within 28 days, or 56 days for Hindi and
+45 days for English, because those films are probably still only in
+theaters.
+
+On 19 December the live catalogs produced 80 recent movies. In the top 30,
+A Deadly Affair (16 Dec) and Bad Day (11 Dec) came first, followed by John
+Doe, Ramayana, Itllu Arjuna, Jailer 2 and Drishyam: The Conclusion.
+The live Telugu page began with releases from 19 November. Hindi began
+with releases from late October. These checks used Chromium, not the TV.
+
 # Freedooom 2.0-alpha5: provider D-pad navigation
 
 Version code 8. Signed local APK installed on Android TV emulator `emulator-5556`

@@ -949,6 +949,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             String qTag = qualityTagFor(vs.width, vs.height);
             state.put("duration", Math.max(0, engine.getDuration() / 1000))
                 .put("time", engine.getCurrentPosition() / 1000)
+                .put("rendered", rendered)
                 .put("seekable", engine.isCurrentMediaItemSeekable())
                 .put("width", vs.width)
                 .put("height", vs.height)

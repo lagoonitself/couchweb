@@ -1,10 +1,10 @@
-# Freedooom for Windows and Linux
+# Lagoon for Windows and Linux
 
-Desktop build **2.0.9** packages TV version code **9**, **2.0-4k-turbo**, from commit `3eab89b`. That commit adds the 11 movie servers, seek-aware source ranking and the streaming-catalog Discover feed to `dd888b0`. The extra digit in the Windows package version identifies the TV version code. No 2.1 or 2.2 code is included.
+Desktop build **2.4.0** by Anil (`lagoonitself`).
 
 ## Install
 
-On Windows 10 or 11 x64, open `Freedooom-Setup.exe`. The installer adds Freedooom to Start and the desktop for your user account. It includes Java and mpv. A separate `Freedooom-Portable.exe` can be opened without installing. Either edition saves progress and preferences in your Windows profile. A network connection is required for online content.
+On Windows 10 or 11 x64, open `Lagoon-Setup.exe`. The installer adds Lagoon to Start and the desktop for your user account. It includes Java and mpv. A separate `Lagoon-Portable.exe` can be opened without installing. Either edition saves progress and preferences in your Windows profile. A network connection is required for online content.
 
 These builds are unsigned. If Microsoft Defender SmartScreen displays “Windows protected your PC”, verify that you trust the file and its source before choosing **More info** and **Run anyway**. A managed PC may block unsigned software.
 

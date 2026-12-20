@@ -1,11 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.freedooom.tv" android:versionCode="10" android:versionName="2.3.0">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.freedooom.tv" android:versionCode="11" android:versionName="2.4.0">
  <uses-permission android:name="android.permission.INTERNET"/>
  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
  <uses-permission android:name="android.permission.WAKE_LOCK"/>
  <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
  <uses-feature android:name="android.software.leanback" android:required="false"/>
- <application android:label="freedooom" android:banner="@drawable/banner" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:usesCleartextTraffic="false" android:largeHeap="true" android:hardwareAccelerated="true">
+ <application android:label="Lagoon" android:banner="@drawable/banner" android:icon="@drawable/icon" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen" android:usesCleartextTraffic="false" android:largeHeap="true" android:hardwareAccelerated="true">
   <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:screenOrientation="landscape" android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize">
    <intent-filter>
     <action android:name="android.intent.action.MAIN"/>

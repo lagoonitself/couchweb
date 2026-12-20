@@ -16,8 +16,8 @@ const uiDir = packaged ? path.join(resources, 'ui') : path.join(devRoot, 'ui')
 const mpvDir = packaged ? path.join(resources, 'mpv') : path.join(devRoot, 'mpv')
 const iconPath = packaged ? path.join(resources, 'icon.png') : path.join(devRoot, 'build-res', 'icon.png')
 
-app.setName('Freedooom')
-if (isWin) app.setAppUserModelId('tv.freedooom.desktop')
+app.setName('Lagoon')
+if (isWin) app.setAppUserModelId('app.lagoon.desktop')
 if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
@@ -36,7 +36,7 @@ app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','))
 const userData = app.getPath('userData')
 const logDir = path.join(userData, 'logs')
 fs.mkdirSync(logDir, { recursive: true })
-const logFile = path.join(logDir, 'freedooom.log')
+const logFile = path.join(logDir, 'lagoon.log')
 try { if (fs.statSync(logFile).size > 4 * 1024 * 1024) fs.renameSync(logFile, logFile + '.1') } catch {}
 const logStream = fs.createWriteStream(logFile, { flags: 'a' })
 function log(line) {
@@ -77,7 +77,7 @@ async function flushPrefs() {
 
 function mpvBinary() {
   if (process.env.FREEDOOOM_MPV) return process.env.FREEDOOOM_MPV
-  if (packaged) return path.join(mpvDir, isWin ? 'Freedooom Player.exe' : 'mpv')
+  if (packaged) return path.join(mpvDir, isWin ? 'Lagoon Player.exe' : 'mpv')
   if (isWin) return path.join(devRoot, 'vendor', 'mpv-win', 'mpv.exe')
   return 'mpv'
 }
@@ -357,7 +357,7 @@ function createLibrary() {
     minWidth: 900, minHeight: 560,
     show: false,
     backgroundColor: '#000000',
-    title: 'Freedooom',
+    title: 'Lagoon',
     icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
@@ -429,7 +429,7 @@ function fatal(message) {
   if (quitting) return
   quitting = true
   log('fatal: ' + message)
-  dialog.showErrorBox('Freedooom could not start', `${message}\n\nLog file: ${logFile}`)
+  dialog.showErrorBox('Lagoon could not start', `${message}\n\nLog file: ${logFile}`)
   app.quit()
 }
 
@@ -445,7 +445,7 @@ app.on('before-quit', () => {
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null)
   nativeTheme.themeSource = 'dark'
-  log(`Freedooom ${app.getVersion()} starting (${process.platform}, packaged=${packaged})`)
+  log(`Lagoon ${app.getVersion()} starting (${process.platform}, packaged=${packaged})`)
   const dataDir = path.join(userData, 'data')
   fs.mkdirSync(dataDir, { recursive: true })
   engine = new Engine({ resources, devRoot, dataDir, uiDir, log })

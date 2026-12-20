@@ -1,8 +1,8 @@
 {
-  "name": "lagoon",
-  "productName": "Lagoon",
+  "name": "lagoon-movies",
+  "productName": "Lagoon Movies",
   "version": "2.4.0",
-  "description": "Lagoon Desktop · v2.4.0 by Anil (lagoonitself)",
+  "description": "Lagoon Movies Desktop · v2.4.0 by Anil (lagoonitself)",
   "author": "Anil (lagoonitself) <https://github.com/lagoonitself>",
   "private": true,
   "main": "electron/main.js",
@@ -30,11 +30,11 @@
     ],
     "win": { "icon": "build-res/icon.ico", "signExecutable": false },
     "nsis": {
-      "artifactName": "Lagoon-Setup.exe",
+      "artifactName": "Lagoon-Movies-Setup.exe",
       "oneClick": true, "perMachine": false, "createStartMenuShortcut": true,
-      "createDesktopShortcut": true, "shortcutName": "Lagoon",
+      "createDesktopShortcut": true, "shortcutName": "Lagoon Movies",
       "differentialPackage": false
     },
-    "portable": { "artifactName": "Lagoon-Portable.exe" }
+    "portable": { "artifactName": "Lagoon-Movies-Portable.exe" }
   }
 }

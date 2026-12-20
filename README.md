@@ -3,34 +3,37 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lagoonitself/lagoon/releases/latest">
-    <img src="https://img.shields.io/github/v/release/lagoonitself/lagoon?color=E50914&label=Latest%20Release&style=for-the-badge" alt="Latest Release" />
+  <a href="https://github.com/lagoonitself/lagoon-movies/releases/latest">
+    <img src="https://img.shields.io/github/v/release/lagoonitself/lagoon-movies?color=E50914&label=Latest%20Release&style=for-the-badge" alt="Latest Release" />
   </a>
   <img src="https://img.shields.io/badge/Android%20TV-4K%20HDR-18181B?style=for-the-badge&logo=android&logoColor=E50914" alt="Android TV" />
   <img src="https://img.shields.io/badge/Android%20Mobile-Touch%20UI-18181B?style=for-the-badge&logo=android&logoColor=E50914" alt="Android Mobile" />
   <img src="https://img.shields.io/badge/Desktop-Windows%20%26%20Linux-18181B?style=for-the-badge&logo=electron&logoColor=E50914" alt="Desktop" />
+  <a href="https://github.com/lagoonitself/lagoon-music">
+    <img src="https://img.shields.io/badge/Sister%20App-Lagoon%20Music-FA2D48?style=for-the-badge&logo=applemusic&logoColor=white" alt="Lagoon Music" />
+  </a>
   <a href="https://github.com/lagoonitself">
     <img src="https://img.shields.io/badge/Made%20by-Anil%20(@lagoonitself)-E50914?style=for-the-badge&logo=github&logoColor=white" alt="Made by Anil" />
   </a>
 </p>
 
 <p align="center">
-  <b>Lagoon</b> is a fast, native-feeling 4K cinema suite built for <b>Android TV</b>, <b>Android Mobile</b>, <b>Windows</b>, and <b>Linux</b>.<br/>
+  <b>Lagoon Movies</b> is a fast, native-feeling 4K cinema suite built for <b>Android TV</b>, <b>Android Mobile</b>, <b>Windows</b>, and <b>Linux</b>.<br/>
   No bloated frameworks, no repetitive recommendation loops — just instant browsing, parallel range streaming, on-device ML discovery, and hardware-accelerated playback.
 </p>
 
 ---
 
-## Downloads — [Latest Release (`v2.4.0`)](https://github.com/lagoonitself/lagoon/releases/latest)
+## Downloads — [Latest Release (`v2.4.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon/releases/download/v2.4.0/lagoon-tv.apk) | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner |
-| **Android Phone & Tablet** | [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon/releases/download/v2.4.0/lagoon-mobile.apk) | Portrait, landscape & tablet responsive touch UI, PiP |
-| **Windows 10 / 11 (x64)** | [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon/releases/download/v2.4.0/Lagoon-Setup.exe) | One-click installer — bundles Java 21 runtime + `mpv` |
-| **Windows 10 / 11 Portable** | [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon/releases/download/v2.4.0/Lagoon-Portable.exe) | Run directly from anywhere without installing |
-| **Linux Desktop (x64)** | [**`lagoon-desktop-linux.tar.gz`**](https://github.com/lagoonitself/lagoon/releases/download/v2.4.0/lagoon-desktop-linux.tar.gz) | Includes one-command `./install.sh` + desktop entry |
-| **Checksums** | [**`SHA256SUMS.txt`**](https://github.com/lagoonitself/lagoon/releases/download/v2.4.0/SHA256SUMS.txt) | SHA-256 verification hashes for all binaries |
+| **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/lagoon-tv.apk) | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner |
+| **Android Phone & Tablet** | [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/lagoon-mobile.apk) | Portrait, landscape & tablet responsive touch UI, PiP |
+| **Windows 10 / 11 (x64)** | [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/Lagoon-Setup.exe) | One-click installer — bundles Java 21 runtime + `mpv` |
+| **Windows 10 / 11 Portable** | [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/Lagoon-Portable.exe) | Run directly from anywhere without installing |
+| **Linux Desktop (x64)** | [**`lagoon-desktop-linux.tar.gz`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/lagoon-desktop-linux.tar.gz) | Includes one-command `./install.sh` + desktop entry |
+| **Checksums** | [**`SHA256SUMS.txt`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/SHA256SUMS.txt) | SHA-256 verification hashes for all binaries |
 
 ---
 

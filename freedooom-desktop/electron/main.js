@@ -16,7 +16,7 @@ const uiDir = packaged ? path.join(resources, 'ui') : path.join(devRoot, 'ui')
 const mpvDir = packaged ? path.join(resources, 'mpv') : path.join(devRoot, 'mpv')
 const iconPath = packaged ? path.join(resources, 'icon.png') : path.join(devRoot, 'build-res', 'icon.png')
 
-app.setName('Lagoon')
+app.setName('Lagoon Movies')
 if (isWin) app.setAppUserModelId('app.lagoon.desktop')
 if (!app.requestSingleInstanceLock()) {
   app.quit()
@@ -357,7 +357,7 @@ function createLibrary() {
     minWidth: 900, minHeight: 560,
     show: false,
     backgroundColor: '#000000',
-    title: 'Lagoon',
+    title: 'Lagoon Movies',
     icon: iconPath,
     autoHideMenuBar: true,
     webPreferences: {
@@ -429,7 +429,7 @@ function fatal(message) {
   if (quitting) return
   quitting = true
   log('fatal: ' + message)
-  dialog.showErrorBox('Lagoon could not start', `${message}\n\nLog file: ${logFile}`)
+  dialog.showErrorBox('Lagoon Movies could not start', `${message}\n\nLog file: ${logFile}`)
   app.quit()
 }
 

@@ -91,7 +91,7 @@ class Web {
   _create({ ctx, kind, id, url, host, directory, title, bounds, offscreen, autoplay }) {
     const win = new BrowserWindow({
       width: bounds?.width || 1280, height: bounds?.height || 760, x: bounds?.x, y: bounds?.y,
-      show: false, backgroundColor: '#000000', autoHideMenuBar: true, title: title || 'Lagoon', icon: this.icon,
+      show: false, backgroundColor: '#000000', autoHideMenuBar: true, title: title || 'Lagoon Movies', icon: this.icon,
       webPreferences: {
         partition: 'persist:freedooom-sites', preload: this.preload, contextIsolation: true, sandbox: true,
         nodeIntegrationInSubFrames: true, backgroundThrottling: false, offscreen: !!offscreen,

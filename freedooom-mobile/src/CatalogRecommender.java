@@ -30,7 +30,16 @@ import java.util.concurrent.TimeUnit;
  */
 final class CatalogRecommender {
     private static final String CINE = "https://v3-cinemeta.strem.io/";
+    private static final String CINE_CAT = "https://cinemeta-catalogs.strem.io/";
     private static final String STREAMING_CAT = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/";
+    private static final Set<String> CINEMETA_GENRES = new HashSet<>(Arrays.asList(
+        "Action", "Adventure", "Animation", "Biography", "Comedy", "Crime", "Documentary",
+        "Drama", "Family", "Fantasy", "History", "Horror", "Mystery", "Romance",
+        "Sci-Fi", "Sport", "Thriller", "War", "Western"
+    ));
+    private static final List<String> EXPLORE_GENRE_ROTATION = Arrays.asList(
+        "Thriller", "Sci-Fi", "Mystery", "Crime", "Drama", "Horror", "Comedy", "Romance", "Adventure", "Biography"
+    );
     static String streamingCatalog(String source) throws IOException {
         String url;
         switch (source) {
@@ -78,6 +87,26 @@ final class CatalogRecommender {
     private final File cacheDir;
     private final List<RecommendationEngine.MediaItem> localCatalog;
     private final Map<String, RecommendationEngine.MediaItem> enrichedMetaCache = new ConcurrentHashMap<>();
+    private final Map<String, Long> missedMetaCache = new ConcurrentHashMap<>();
+    private static final long MISSED_META_TTL_MS = 10L * 60L * 1000L;
+    private static final long DISCOVERY_URL_TTL_MS = 30L * 60L * 1000L;
+    private static final long IMPRESSION_DECAY_MS = 2L * 3600L * 1000L;
+    private static final int MAX_DISCOVERY_POOL = 1400;
+    private final Map<String, RecommendationEngine.MediaItem> discoveryPool = new ConcurrentHashMap<>();
+    private final Map<String, Long> discoveryUrlFetchedAt = new ConcurrentHashMap<>();
+    private volatile int discoveryPoolVersion;
+    private static final class Impression {
+        int count;
+        long lastShownMs;
+        Impression(int count, long lastShownMs) { this.count = count; this.lastShownMs = lastShownMs; }
+    }
+    private final Map<String, Impression> recentSimilarImpressions = Collections.synchronizedMap(
+        new LinkedHashMap<String, Impression>(320, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Impression> eldest) {
+                return size() > 300;
+            }
+        });
+    private final Map<String, Integer> seedVisitCounts = new ConcurrentHashMap<>();
     private final Object poolLock = new Object();
     private volatile List<RecommendationEngine.MediaItem> livePool = Collections.emptyList();
     private volatile long livePoolFetchedAtMs;
@@ -87,6 +116,15 @@ final class CatalogRecommender {
     private volatile String cachedFeedKey = "";
     private volatile RecommendationEngine.HomeFeed cachedFeed;
     private volatile String cachedFeedJson = "";
+    private volatile String cachedLiveFeedKey = "";
+    private volatile RecommendationEngine.PoolIndex cachedPoolIndex;
+    private volatile String cachedPoolIndexKey = "";
+    private final Map<String, List<Map<String, Object>>> similarCache = Collections.synchronizedMap(
+        new LinkedHashMap<String, List<Map<String, Object>>>(64, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, List<Map<String, Object>>> eldest) {
+                return size() > 64;
+            }
+        });
     private final Future<?> diskLoadFuture;
 
     CatalogRecommender(File cacheDir, String catalogJson, List<RecommendationEngine.MediaItem> extraStarters) {
@@ -240,22 +278,28 @@ final class CatalogRecommender {
                                   String preferredLanguage, boolean allowNetwork) {
         awaitDiskCache();
         long nowMs = System.currentTimeMillis();
+        String key = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
         if (!allowNetwork) {
-            String key = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
             if (key.equals(cachedFeedKey) && cachedFeed != null && !cachedFeedJson.isEmpty()) {
                 return new FeedPayload(cachedFeed, cachedFeedJson, true);
             }
+        } else if (!livePool.isEmpty() && (nowMs - livePoolFetchedAtMs) < LIVE_CACHE_TTL_MS
+                && key.equals(cachedLiveFeedKey) && key.equals(cachedFeedKey)
+                && cachedFeed != null && !cachedFeedJson.isEmpty()) {
+            return new FeedPayload(cachedFeed, cachedFeedJson, true);
         }
         RecommendationEngine.HomeFeed feed = recommendInternal(
             progressJson, savedJson, eventsJson, preferredLanguage, allowNetwork, nowMs);
-        String key = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
-        if (key.equals(cachedFeedKey) && cachedFeed != null && !cachedFeedJson.isEmpty()) {
+        String afterKey = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
+        if (afterKey.equals(cachedFeedKey) && cachedFeed != null && !cachedFeedJson.isEmpty()) {
+            if (allowNetwork && !livePool.isEmpty()) cachedLiveFeedKey = afterKey;
             return new FeedPayload(cachedFeed, cachedFeedJson, true);
         }
         String json = MiniJson.stringify(feed.toJsonMap());
         cachedFeed = feed;
         cachedFeedJson = json;
-        cachedFeedKey = key;
+        cachedFeedKey = afterKey;
+        if (allowNetwork && !livePool.isEmpty()) cachedLiveFeedKey = afterKey;
         return new FeedPayload(feed, json, false);
     }
 
@@ -264,6 +308,26 @@ final class CatalogRecommender {
         awaitDiskCache();
         return recommendInternal(progressJson, savedJson, eventsJson, preferredLanguage,
             allowNetwork, System.currentTimeMillis());
+    }
+
+    private RecommendationEngine.PoolIndex getOrBuildPoolIndex(long nowMs) {
+        String pkey = livePoolVersion + ":" + discoveryPoolVersion + ":" + enrichedMetaCache.size() + ":" + RecommendationEngine.yearOf(nowMs);
+        RecommendationEngine.PoolIndex idx = cachedPoolIndex;
+        if (idx != null && pkey.equals(cachedPoolIndexKey)) return idx;
+        synchronized (poolLock) {
+            idx = cachedPoolIndex;
+            if (idx != null && pkey.equals(cachedPoolIndexKey)) return idx;
+            List<RecommendationEngine.MediaItem> base = new ArrayList<>(
+                localCatalog.size() + livePool.size() + discoveryPool.size() + enrichedMetaCache.size() + 8);
+            for (RecommendationEngine.MediaItem m : localCatalog) base.add(cloneLite(m));
+            for (RecommendationEngine.MediaItem m : livePool) base.add(cloneLite(m));
+            for (RecommendationEngine.MediaItem m : discoveryPool.values()) base.add(cloneLite(m));
+            for (RecommendationEngine.MediaItem m : enrichedMetaCache.values()) base.add(cloneLite(m));
+            idx = RecommendationEngine.indexPool(base, nowMs);
+            cachedPoolIndex = idx;
+            cachedPoolIndexKey = pkey;
+            return idx;
+        }
     }
 
     private RecommendationEngine.HomeFeed recommendInternal(
@@ -281,8 +345,15 @@ final class CatalogRecommender {
                 && (nowMs - livePoolFetchedAtMs) < LIVE_CACHE_TTL_MS
                 && langKey.equals(livePoolLangKey);
             if (!fresh) {
-                refreshLivePool(targetLangs, targetGenres, nowMs);
-                livePoolLangKey = langKey;
+                synchronized (poolLock) {
+                    boolean stillFresh = !livePool.isEmpty()
+                        && (System.currentTimeMillis() - livePoolFetchedAtMs) < LIVE_CACHE_TTL_MS
+                        && langKey.equals(livePoolLangKey);
+                    if (!stillFresh) {
+                        refreshLivePool(targetLangs, targetGenres, nowMs);
+                        livePoolLangKey = langKey;
+                    }
+                }
             }
         }
 
@@ -292,14 +363,14 @@ final class CatalogRecommender {
             return cachedFeed;
         }
 
-        List<RecommendationEngine.MediaItem> combined = buildCombinedPool(signals);
+        RecommendationEngine.PoolIndex idx = getOrBuildPoolIndex(nowMs);
         RecommendationEngine.HomeFeed feed = RecommendationEngine.buildHomeFeed(
-            combined, signals, preferredLanguage, ALL_LANGUAGES, nowMs);
+            idx, signals, preferredLanguage, ALL_LANGUAGES, nowMs);
         lastFeed = feed;
         return feed;
     }
 
-    /** Returns top item-item ML similar titles for a movie/series detail view. */
+    /** Returns top item-item ML similar titles for a movie/series detail view (legacy array signature). */
     List<Map<String, Object>> similar(String type, String imdbId, String tmdbId, String title,
                                       String progressJson, String savedJson, String eventsJson,
                                       String preferredLanguage, int limit) {
@@ -308,32 +379,278 @@ final class CatalogRecommender {
         String cleanImdb = MediaIdentity.cleanImdb(imdbId);
         String cleanTmdb = MediaIdentity.cleanTmdb(tmdbId);
         String mediaType = "series".equalsIgnoreCase(type) ? "series" : "movie";
+        String stateKey = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
+        String simKey = stateKey + "|" + discoveryPoolVersion + "|" + mediaType + "|" + cleanImdb + "|" + cleanTmdb + "|"
+            + (title != null ? title.trim().toLowerCase(Locale.ROOT) : "") + "|" + limit;
+        List<Map<String, Object>> hit = similarCache.get(simKey);
+        if (hit != null) return hit;
 
-        List<RecommendationEngine.UserSignal> signals = RecommendationEngine.parseSignalsFromState(
-            progressJson, savedJson, eventsJson, nowMs);
-        List<RecommendationEngine.MediaItem> pool = buildCombinedPool(signals);
-
-        RecommendationEngine.MediaItem seed = findInPool(pool, mediaType, cleanImdb, cleanTmdb, title);
-        if ((seed == null || seed.genres.isEmpty() || seed.cast.isEmpty()) && !cleanImdb.isEmpty()) {
-            RecommendationEngine.MediaItem fetched = fetchCinemetaMeta(mediaType, cleanImdb, null);
-            if (fetched != null) {
-                if (seed != null) RecommendationEngine.mergeInto(seed, fetched);
-                else seed = fetched;
-                pool.add(seed);
-            }
-        }
+        RecommendationEngine.PoolIndex idx = getOrBuildPoolIndex(nowMs);
+        RecommendationEngine.MediaItem seed = resolveSeed(idx, mediaType, cleanImdb, cleanTmdb, title,
+            null, null, null, nowMs, true);
         if (seed == null) return Collections.emptyList();
 
-        RecommendationEngine.TrainedModel model = lastFeed != null
-            ? lastFeed.model
-            : RecommendationEngine.train(pool, signals, preferredLanguage, nowMs);
+        RecommendationEngine.TrainedModel model = getOrTrainModel(idx, progressJson, savedJson, eventsJson, preferredLanguage, nowMs);
         List<RecommendationEngine.ScoredItem> sims = RecommendationEngine.similarTo(
-            seed, pool, model, nowMs, limit);
+            seed, idx.cleanPool, model, nowMs, limit);
         List<Map<String, Object>> out = new ArrayList<>(sims.size());
         for (RecommendationEngine.ScoredItem si : sims) {
             out.add(si.item.toClientMap(si.matchPercent / 100.0, si.badge, si.reason));
         }
+        similarCache.put(simKey, out);
         return out;
+    }
+
+    /**
+     * Exploratory multi-section similar & discovery recommendations for Detail view.
+     * Expands candidates live (director/cast filmography, genre deep pages, same-era catalog),
+     * respects session trail exclusions + rolling impression decay, and rotates across refreshes.
+     */
+    RecommendationEngine.SimilarSections similarSections(
+            String type, String imdbId, String tmdbId, String title,
+            String genresHint, String yearHint, String langHint,
+            String progressJson, String savedJson, String eventsJson,
+            String preferredLanguage, int similarLimit, int exploreLimit,
+            Set<String> excludeKeys, int refreshEpoch, boolean allowNetwork) {
+        awaitDiskCache();
+        long nowMs = System.currentTimeMillis();
+        String cleanImdb = MediaIdentity.cleanImdb(imdbId);
+        String cleanTmdb = MediaIdentity.cleanTmdb(tmdbId);
+        String mediaType = "series".equalsIgnoreCase(type) ? "series" : "movie";
+
+        RecommendationEngine.PoolIndex idx = getOrBuildPoolIndex(nowMs);
+        RecommendationEngine.MediaItem seed = resolveSeed(idx, mediaType, cleanImdb, cleanTmdb, title,
+            genresHint, yearHint, langHint, nowMs, allowNetwork);
+        if (seed == null) {
+            return new RecommendationEngine.SimilarSections(Collections.emptyList(), Collections.emptyList(), "");
+        }
+
+        if (allowNetwork) {
+            if (expandSimilarCandidates(seed, mediaType, refreshEpoch, nowMs)) {
+                idx = getOrBuildPoolIndex(nowMs);
+            }
+        }
+
+        String seedKey = seed.canonicalKey();
+        int visit = seedVisitCounts.merge(seedKey, 1, Integer::sum);
+        int exploreSeed = Math.max(1, visit + refreshEpoch * 7);
+
+        Map<String, Integer> activeImpressions = snapshotActiveImpressions(nowMs);
+        RecommendationEngine.TrainedModel model = getOrTrainModel(
+            idx, progressJson, savedJson, eventsJson, preferredLanguage, nowMs);
+
+        RecommendationEngine.SimilarSections sections = RecommendationEngine.buildSimilarSections(
+            seed, idx.cleanPool, model, nowMs, similarLimit, exploreLimit,
+            excludeKeys, activeImpressions, exploreSeed);
+
+        recordImpressions(sections.similar, nowMs);
+        recordImpressions(sections.explore, nowMs);
+        return sections;
+    }
+
+    static Set<String> parseExcludeKeys(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return Collections.emptySet();
+        Set<String> out = new HashSet<>();
+        int count = 0;
+        for (String tok : raw.split(",")) {
+            String t = tok.trim();
+            if (t.isEmpty()) continue;
+            out.add(t);
+            String imdb = MediaIdentity.cleanImdb(t);
+            if (!imdb.isEmpty()) out.add(imdb);
+            String tmdb = MediaIdentity.cleanTmdb(t);
+            if (!tmdb.isEmpty()) out.add(tmdb);
+            if (++count >= 80) break;
+        }
+        return out;
+    }
+
+    private RecommendationEngine.TrainedModel getOrTrainModel(
+            RecommendationEngine.PoolIndex idx, String progressJson, String savedJson,
+            String eventsJson, String preferredLanguage, long nowMs) {
+        String stateKey = stateFingerprint(progressJson, savedJson, eventsJson, preferredLanguage);
+        RecommendationEngine.HomeFeed lf = lastFeed;
+        if (lf != null && lf.model != null && stateKey.equals(cachedFeedKey)) {
+            return lf.model;
+        }
+        return RecommendationEngine.train(idx,
+            RecommendationEngine.parseSignalsFromState(progressJson, savedJson, eventsJson, nowMs),
+            preferredLanguage, nowMs);
+    }
+
+    private RecommendationEngine.MediaItem resolveSeed(
+            RecommendationEngine.PoolIndex idx, String mediaType, String cleanImdb, String cleanTmdb,
+            String title, String genresHint, String yearHint, String langHint, long nowMs, boolean allowNetwork) {
+        RecommendationEngine.MediaItem seed = idx.find(mediaType, cleanImdb, cleanTmdb, title);
+        if (allowNetwork && (seed == null || seed.genres.isEmpty() || seed.cast.isEmpty()) && !cleanImdb.isEmpty()) {
+            String missKey = mediaType + ":" + cleanImdb;
+            Long missedAt = missedMetaCache.get(missKey);
+            if (missedAt == null || (nowMs - missedAt) >= MISSED_META_TTL_MS) {
+                RecommendationEngine.MediaItem fetched = fetchCinemetaMeta(mediaType, cleanImdb, langHint);
+                if (fetched != null) {
+                    enrichedMetaCache.put(cleanImdb, fetched);
+                    if (seed != null) {
+                        seed = cloneLite(seed);
+                        RecommendationEngine.mergeInto(seed, fetched);
+                    } else {
+                        seed = fetched;
+                    }
+                } else {
+                    missedMetaCache.put(missKey, nowMs);
+                }
+            }
+        }
+        if (seed == null && ((title != null && !title.trim().isEmpty()) || !cleanImdb.isEmpty() || !cleanTmdb.isEmpty())) {
+            RecommendationEngine.MediaItem synth = new RecommendationEngine.MediaItem();
+            synth.type = mediaType;
+            synth.imdbId = cleanImdb;
+            synth.tmdbId = cleanTmdb;
+            synth.id = !cleanImdb.isEmpty() ? cleanImdb : (!cleanTmdb.isEmpty() ? cleanTmdb : (title != null ? title.trim() : ""));
+            synth.name = title != null ? title.trim() : "";
+            seed = synth;
+        }
+        if (seed != null) {
+            seed = cloneLite(seed);
+            if (seed.genres.isEmpty() && genresHint != null && !genresHint.isEmpty()) {
+                for (String g : genresHint.split(",")) {
+                    String gt = g.trim();
+                    if (!gt.isEmpty()) seed.genres.add(gt);
+                }
+            }
+            if (seed.year <= 0 && yearHint != null && !yearHint.isEmpty()) {
+                seed.year = RecommendationEngine.extractYear(yearHint, "");
+            }
+            if (seed.lang.isEmpty() && langHint != null && !langHint.isEmpty()) {
+                String canon = StreamSniffer.canonicalLanguage(langHint);
+                if (canon != null) seed.lang = canon;
+            }
+        }
+        return seed;
+    }
+
+    private static String matchCinemetaGenre(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (CINEMETA_GENRES.contains(t)) return t;
+        for (String cg : CINEMETA_GENRES) {
+            if (cg.equalsIgnoreCase(t)) return cg;
+        }
+        if ("Science Fiction".equalsIgnoreCase(t)) return "Sci-Fi";
+        if ("Action & Adventure".equalsIgnoreCase(t)) return "Action";
+        return "";
+    }
+
+    /** Expands candidate pool on-demand with fresh genre deep cuts, same-era hits, and director/cast filmography. */
+    private boolean expandSimilarCandidates(RecommendationEngine.MediaItem seed, String mediaType,
+                                            int refreshEpoch, long nowMs) {
+        List<String> urls = new ArrayList<>(6);
+        List<String> validGenres = new ArrayList<>(2);
+        for (String g : seed.genres) {
+            String cg = matchCinemetaGenre(g);
+            if (!cg.isEmpty() && !validGenres.contains(cg)) {
+                validGenres.add(cg);
+                if (validGenres.size() >= 2) break;
+            }
+        }
+        if (!validGenres.isEmpty()) {
+            String g1 = encodeUrl(validGenres.get(0));
+            int skip1 = 40 + (Math.abs(refreshEpoch) % 5) * 40;
+            urls.add(CINE_CAT + "imdbRating/catalog/" + mediaType + "/imdbRating/genre=" + g1 + ".json");
+            urls.add(CINE_CAT + "top/catalog/" + mediaType + "/top/genre=" + g1 + "&skip=" + skip1 + ".json");
+            if (validGenres.size() >= 2) {
+                String g2 = encodeUrl(validGenres.get(1));
+                int skip2 = (Math.abs(refreshEpoch) % 4) * 40;
+                urls.add(CINE_CAT + "top/catalog/" + mediaType + "/top/genre=" + g2
+                    + (skip2 > 0 ? ("&skip=" + skip2) : "") + ".json");
+            }
+        }
+        int curYear = RecommendationEngine.yearOf(nowMs);
+        if (seed.year >= 1975 && seed.year <= curYear) {
+            int offset = refreshEpoch == 0 ? 0 : ((refreshEpoch % 2 == 1) ? -1 : 1);
+            int targetYear = Math.max(1975, Math.min(curYear, seed.year + offset));
+            urls.add(CINE_CAT + "year/catalog/" + mediaType + "/year/genre=" + targetYear + ".json");
+        }
+        if (!seed.directors.isEmpty() && seed.directors.get(0).trim().length() >= 3) {
+            urls.add(CINE + "catalog/" + mediaType + "/top/search=" + encodeUrl(seed.directors.get(0).trim()) + ".json");
+        }
+        if (!seed.cast.isEmpty() && seed.cast.get(0).trim().length() >= 3 && (seed.directors.isEmpty() || refreshEpoch > 0)) {
+            int castIdx = Math.abs(refreshEpoch) % Math.min(2, seed.cast.size());
+            urls.add(CINE + "catalog/" + mediaType + "/top/search=" + encodeUrl(seed.cast.get(castIdx).trim()) + ".json");
+        }
+
+        List<String> toFetch = new ArrayList<>();
+        for (String u : urls) {
+            Long last = discoveryUrlFetchedAt.get(u);
+            if (last == null || (nowMs - last) >= DISCOVERY_URL_TTL_MS) {
+                discoveryUrlFetchedAt.put(u, nowMs);
+                toFetch.add(u);
+            }
+        }
+        if (toFetch.isEmpty()) return false;
+
+        List<Future<List<RecommendationEngine.MediaItem>>> futures = new ArrayList<>(toFetch.size());
+        for (String u : toFetch) {
+            futures.add(FETCH_POOL.submit(() -> fetchCinemetaCatalog(u, mediaType, "discover")));
+        }
+
+        int added = 0;
+        long deadline = System.currentTimeMillis() + 1900L;
+        for (Future<List<RecommendationEngine.MediaItem>> f : futures) {
+            long rem = Math.max(80L, deadline - System.currentTimeMillis());
+            try {
+                List<RecommendationEngine.MediaItem> batch = f.get(rem, TimeUnit.MILLISECONDS);
+                if (batch == null) continue;
+                for (RecommendationEngine.MediaItem m : batch) {
+                    if (m == null || !RecommendationEngine.passesAntiSlop(m, nowMs, false)) continue;
+                    String ck = m.canonicalKey();
+                    RecommendationEngine.MediaItem ex = discoveryPool.get(ck);
+                    if (ex != null) {
+                        RecommendationEngine.mergeInto(ex, m);
+                    } else if (discoveryPool.size() < MAX_DISCOVERY_POOL) {
+                        discoveryPool.put(ck, m);
+                        added++;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        if (added > 0) {
+            discoveryPoolVersion++;
+            return true;
+        }
+        return false;
+    }
+
+    private Map<String, Integer> snapshotActiveImpressions(long nowMs) {
+        Map<String, Integer> out = new HashMap<>();
+        synchronized (recentSimilarImpressions) {
+            java.util.Iterator<Map.Entry<String, Impression>> it = recentSimilarImpressions.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Impression> e = it.next();
+                if ((nowMs - e.getValue().lastShownMs) > IMPRESSION_DECAY_MS) {
+                    it.remove();
+                } else {
+                    out.put(e.getKey(), e.getValue().count);
+                }
+            }
+        }
+        return out;
+    }
+
+    private void recordImpressions(List<RecommendationEngine.ScoredItem> items, long nowMs) {
+        if (items == null || items.isEmpty()) return;
+        synchronized (recentSimilarImpressions) {
+            for (RecommendationEngine.ScoredItem si : items) {
+                if (si == null || si.item == null) continue;
+                String ck = si.item.canonicalKey();
+                Impression imp = recentSimilarImpressions.get(ck);
+                if (imp == null || (nowMs - imp.lastShownMs) > IMPRESSION_DECAY_MS) {
+                    recentSimilarImpressions.put(ck, new Impression(1, nowMs));
+                } else {
+                    imp.count = Math.min(8, imp.count + 1);
+                    imp.lastShownMs = nowMs;
+                }
+            }
+        }
     }
 
     private List<RecommendationEngine.MediaItem> buildCombinedPool(List<RecommendationEngine.UserSignal> signals) {
@@ -403,22 +720,38 @@ final class CatalogRecommender {
     private void refreshLivePool(List<String> targetLangs, List<String> targetGenres, long nowMs) {
         List<Callable<List<RecommendationEngine.MediaItem>>> tasks = new ArrayList<>();
 
-        // 1. Fast Cinemeta core catalogs (~130ms each, rich cast/director/popularities!)
-        tasks.add(() -> fetchCinemetaCatalog(CINE + "catalog/movie/top.json", "movie", "cinemeta"));
-        tasks.add(() -> fetchCinemetaCatalog(CINE + "catalog/movie/imdbRating.json", "movie", "cinemeta"));
-        tasks.add(() -> fetchCinemetaCatalog(CINE + "catalog/series/top.json", "series", "cinemeta"));
-        tasks.add(() -> fetchCinemetaCatalog(CINE + "catalog/series/top/genre=Animation.json", "series", "cinemeta"));
+        // 1. Fast Cinemeta core catalogs (direct host avoids 307 redirect, plus skip=50 deep pages for real exploration!)
+        tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "top/catalog/movie/top.json", "movie", "cinemeta"));
+        tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "top/catalog/movie/top/skip=50.json", "movie", "cinemeta"));
+        tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "imdbRating/catalog/movie/imdbRating.json", "movie", "cinemeta"));
+        tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "imdbRating/catalog/movie/imdbRating/skip=50.json", "movie", "cinemeta"));
+        tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "top/catalog/series/top.json", "series", "cinemeta"));
+        tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "top/catalog/series/top/genre=Animation.json", "series", "cinemeta"));
 
-        // 2. Dynamic genre catalogs matching the user's learned top genres
+        // 2. Dynamic genre catalogs matching learned top genres + 1 rotating exploration genre!
         int gAdded = 0;
+        Set<String> fetchedGenres = new HashSet<>();
         for (String g : targetGenres) {
             if (gAdded >= 2) break;
-            String enc = encodeUrl(g);
-            tasks.add(() -> fetchCinemetaCatalog(CINE + "catalog/movie/top/genre=" + enc + ".json", "movie", "cinemeta"));
+            String cg = matchCinemetaGenre(g);
+            if (cg.isEmpty() || !fetchedGenres.add(cg)) continue;
+            String enc = encodeUrl(cg);
+            tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "top/catalog/movie/top/genre=" + enc + ".json", "movie", "cinemeta"));
             gAdded++;
         }
+        int rotIdx = (int) ((nowMs / LIVE_CACHE_TTL_MS) % EXPLORE_GENRE_ROTATION.size());
+        for (int tries = 0; tries < EXPLORE_GENRE_ROTATION.size(); tries++) {
+            String expGenre = EXPLORE_GENRE_ROTATION.get((rotIdx + tries) % EXPLORE_GENRE_ROTATION.size());
+            if (fetchedGenres.add(expGenre)) {
+                String enc = encodeUrl(expGenre);
+                tasks.add(() -> fetchCinemetaCatalog(CINE_CAT + "imdbRating/catalog/movie/imdbRating/genre=" + enc + ".json", "movie", "discover"));
+                break;
+            }
+        }
 
-        // 3. Real OTT Streaming Catalogs (JioHotstar Indian releases, Netflix, Prime Video, Crunchyroll)
+        // 3. Real OTT Streaming Catalogs (Indian OTT nfxprm/hstzee + JioHotstar, Netflix, Prime Video, Crunchyroll)
+        tasks.add(() -> fetchCinemetaCatalog("https://indiastreams.rdata.in/catalog/movie/nfxprm.json", "movie", "nfxprm"));
+        tasks.add(() -> fetchCinemetaCatalog("https://indiastreams.rdata.in/catalog/movie/hstzee.json", "movie", "hstzee"));
         tasks.add(() -> fetchCinemetaCatalog(STREAMING_CAT + "jhs/catalog/movie/jhs.json", "movie", "jhs"));
         tasks.add(() -> fetchCinemetaCatalog(STREAMING_CAT + "nfx/catalog/movie/nfx.json", "movie", "nfx"));
         tasks.add(() -> fetchCinemetaCatalog(STREAMING_CAT + "amp/catalog/movie/amp.json", "movie", "amp"));
@@ -745,6 +1078,8 @@ final class CatalogRecommender {
         c.sitelinks = src.sitelinks;
         c.sourceTag = src.sourceTag;
         c.curated = src.curated;
+        c.cachedTokens = src.cachedTokens;
+        c.cachedCanonKey = src.cachedCanonKey;
         return c;
     }
 

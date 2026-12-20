@@ -36,7 +36,7 @@ class Engine extends EventEmitter {
 
   start() {
     const { java, cp } = this.javaCommand()
-    const args = ['-Xss1m', '-XX:+UseSerialGC', '-Xmx384m', '-Dfile.encoding=UTF-8', '-Djava.net.preferIPv4Stack=true',
+    const args = ['-Xss1m', '-XX:+UseG1GC', '-XX:MaxGCPauseMillis=20', '-Xmx384m', '-Dfile.encoding=UTF-8', '-Djava.net.preferIPv4Stack=true',
       '-cp', cp, 'com.freedooom.tv.DesktopMain', '--data', this.dataDir, '--assets', this.uiDir]
     this.log(`engine: ${java} ${args.join(' ')}`)
     const child = this.child = spawn(java, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })

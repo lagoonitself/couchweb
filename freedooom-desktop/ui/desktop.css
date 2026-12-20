@@ -7,8 +7,8 @@
 .fd-desktop .grid button:hover:not(:focus),.fd-desktop .entries button:hover:not(:focus){box-shadow:0 0 0 .14vw #ffffffb0}
 .fd-desktop main,.fd-desktop aside{scroll-behavior:auto}
 
-.fd-rail-arrow{position:fixed;z-index:4;width:3.4vw;min-width:34px;display:none;align-items:center;justify-content:center;
- background:linear-gradient(90deg,#000000d0,#00000000);color:#fff;border:0;cursor:pointer;opacity:.85;transition:opacity 120ms}
+.fd-rail-arrow{position:fixed;top:0;left:0;z-index:4;width:3.4vw;min-width:34px;display:none;align-items:center;justify-content:center;
+ background:linear-gradient(90deg,#000000d0,#00000000);color:#fff;border:0;cursor:pointer;opacity:.85;transition:opacity 120ms;will-change:transform}
 .fd-rail-arrow.next{background:linear-gradient(270deg,#000000d0,#00000000)}
 .fd-rail-arrow:hover{opacity:1}
 .fd-rail-arrow svg{width:1.9vw;min-width:20px;height:auto;filter:drop-shadow(0 1px 3px #000)}

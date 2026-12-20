@@ -87,7 +87,10 @@ final class MiniJson {
     }
 
     static String stringify(Object value) {
-        StringBuilder sb = new StringBuilder(256);
+        int cap = 256;
+        if (value instanceof Map<?, ?>) cap = Math.max(256, ((Map<?, ?>) value).size() * 64);
+        else if (value instanceof List<?>) cap = Math.max(256, ((List<?>) value).size() * 96);
+        StringBuilder sb = new StringBuilder(Math.min(cap, 65536));
         writeJson(sb, value);
         return sb.toString();
     }
@@ -95,27 +98,39 @@ final class MiniJson {
     private static void writeJson(StringBuilder sb, Object value) {
         if (value == null) {
             sb.append("null");
-        } else if (value instanceof Boolean) {
-            sb.append((Boolean) value ? "true" : "false");
-        } else if (value instanceof Number) {
-            double d = ((Number) value).doubleValue();
-            if (Double.isNaN(d) || Double.isInfinite(d)) sb.append("0");
-            else if (value instanceof Integer || value instanceof Long) sb.append(value);
-            else sb.append(value);
         } else if (value instanceof String) {
             writeEscaped(sb, (String) value);
+        } else if (value instanceof Integer) {
+            sb.append(((Integer) value).intValue());
+        } else if (value instanceof Long) {
+            sb.append(((Long) value).longValue());
+        } else if (value instanceof Boolean) {
+            sb.append(((Boolean) value).booleanValue() ? "true" : "false");
+        } else if (value instanceof Number) {
+            double d = ((Number) value).doubleValue();
+            if (Double.isNaN(d) || Double.isInfinite(d)) sb.append('0');
+            else sb.append(d);
         } else if (value instanceof Map<?, ?>) {
             sb.append('{');
             boolean first = true;
             for (Map.Entry<?, ?> e : ((Map<?, ?>) value).entrySet()) {
-                if (e.getKey() == null) continue;
+                Object k = e.getKey();
+                if (k == null) continue;
                 if (!first) sb.append(',');
                 first = false;
-                writeEscaped(sb, String.valueOf(e.getKey()));
+                writeEscaped(sb, k instanceof String ? (String) k : String.valueOf(k));
                 sb.append(':');
                 writeJson(sb, e.getValue());
             }
             sb.append('}');
+        } else if (value instanceof List<?>) {
+            List<?> list = (List<?>) value;
+            sb.append('[');
+            for (int i = 0, n = list.size(); i < n; i++) {
+                if (i > 0) sb.append(',');
+                writeJson(sb, list.get(i));
+            }
+            sb.append(']');
         } else if (value instanceof Iterable<?>) {
             sb.append('[');
             boolean first = true;
@@ -130,10 +145,16 @@ final class MiniJson {
         }
     }
 
+    private static final char[] HEX = "0123456789abcdef".toCharArray();
+
     private static void writeEscaped(StringBuilder sb, String text) {
         sb.append('"');
-        for (int i = 0; i < text.length(); i++) {
+        int len = text.length();
+        int runStart = 0;
+        for (int i = 0; i < len; i++) {
             char c = text.charAt(i);
+            if (c >= 0x20 && c != '"' && c != '\\') continue;
+            if (i > runStart) sb.append(text, runStart, i);
             switch (c) {
                 case '"': sb.append("\\\""); break;
                 case '\\': sb.append("\\\\"); break;
@@ -143,10 +164,14 @@ final class MiniJson {
                 case '\r': sb.append("\\r"); break;
                 case '\t': sb.append("\\t"); break;
                 default:
-                    if (c < 0x20) sb.append(String.format("\\u%04x", (int) c));
-                    else sb.append(c);
+                    sb.append("\\u00");
+                    sb.append(HEX[(c >>> 4) & 0xF]);
+                    sb.append(HEX[c & 0xF]);
+                    break;
             }
+            runStart = i + 1;
         }
+        if (runStart < len) sb.append(text, runStart, len);
         sb.append('"');
     }
 
@@ -214,13 +239,34 @@ final class MiniJson {
 
     private String readString() {
         pos++; // '"'
-        StringBuilder sb = new StringBuilder();
-        while (pos < s.length()) {
-            char c = s.charAt(pos++);
-            if (c == '"') return sb.toString();
+        String src = s;
+        int len = src.length();
+        int start = pos;
+        // Fast path: 99%+ of JSON strings have no escape characters — avoid StringBuilder allocation completely.
+        while (pos < len) {
+            char c = src.charAt(pos);
+            if (c == '"') {
+                String out = src.substring(start, pos);
+                pos++;
+                return out;
+            }
+            if (c == '\\') break;
+            pos++;
+        }
+        if (pos >= len) throw new IllegalArgumentException("Unterminated string at EOF");
+        StringBuilder sb = new StringBuilder(Math.max(16, (pos - start) + 16));
+        if (pos > start) sb.append(src, start, pos);
+        int runStart = pos;
+        while (pos < len) {
+            char c = src.charAt(pos++);
+            if (c == '"') {
+                if (pos - 1 > runStart) sb.append(src, runStart, pos - 1);
+                return sb.toString();
+            }
             if (c == '\\') {
-                if (pos >= s.length()) throw new IllegalArgumentException("Unterminated escape at EOF");
-                char e = s.charAt(pos++);
+                if (pos - 1 > runStart) sb.append(src, runStart, pos - 1);
+                if (pos >= len) throw new IllegalArgumentException("Unterminated escape at EOF");
+                char e = src.charAt(pos++);
                 switch (e) {
                     case '"': sb.append('"'); break;
                     case '\\': sb.append('\\'); break;
@@ -231,9 +277,15 @@ final class MiniJson {
                     case 'r': sb.append('\r'); break;
                     case 't': sb.append('\t'); break;
                     case 'u':
-                        if (pos + 4 <= s.length()) {
-                            String hex = s.substring(pos, pos + 4);
-                            try { sb.append((char) Integer.parseInt(hex, 16)); } catch (NumberFormatException ignored) {}
+                        if (pos + 4 <= len) {
+                            int code = 0;
+                            boolean ok = true;
+                            for (int j = 0; j < 4; j++) {
+                                int d = Character.digit(src.charAt(pos + j), 16);
+                                if (d < 0) { ok = false; break; }
+                                code = (code << 4) | d;
+                            }
+                            if (ok) sb.append((char) code);
                             pos += 4;
                         } else {
                             throw new IllegalArgumentException("Truncated unicode escape at " + pos);
@@ -241,30 +293,43 @@ final class MiniJson {
                         break;
                     default: sb.append(e); break;
                 }
-            } else {
-                sb.append(c);
+                runStart = pos;
             }
         }
         throw new IllegalArgumentException("Unterminated string at EOF");
     }
 
     private Number readNumber() {
+        String src = s;
+        int len = src.length();
         int start = pos;
-        if (s.charAt(pos) == '-') pos++;
-        while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
+        boolean neg = false;
+        if (src.charAt(pos) == '-') { neg = true; pos++; }
+        int digStart = pos;
+        long acc = 0L;
+        while (pos < len) {
+            char c = src.charAt(pos);
+            if (c < '0' || c > '9') break;
+            acc = acc * 10L + (c - '0');
+            pos++;
+        }
+        int digits = pos - digStart;
         boolean flt = false;
-        if (pos < s.length() && s.charAt(pos) == '.') {
+        if (pos < len && src.charAt(pos) == '.') {
             flt = true;
             pos++;
-            while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
+            while (pos < len && src.charAt(pos) >= '0' && src.charAt(pos) <= '9') pos++;
         }
-        if (pos < s.length() && (s.charAt(pos) == 'e' || s.charAt(pos) == 'E')) {
+        if (pos < len && (src.charAt(pos) == 'e' || src.charAt(pos) == 'E')) {
             flt = true;
             pos++;
-            if (pos < s.length() && (s.charAt(pos) == '+' || s.charAt(pos) == '-')) pos++;
-            while (pos < s.length() && s.charAt(pos) >= '0' && s.charAt(pos) <= '9') pos++;
+            if (pos < len && (src.charAt(pos) == '+' || src.charAt(pos) == '-')) pos++;
+            while (pos < len && src.charAt(pos) >= '0' && src.charAt(pos) <= '9') pos++;
         }
-        String raw = s.substring(start, pos);
+        if (!flt && digits > 0 && digits <= 18) {
+            return Long.valueOf(neg ? -acc : acc);
+        }
+        String raw = src.substring(start, pos);
         try {
             if (flt) return Double.parseDouble(raw);
             return Long.parseLong(raw);

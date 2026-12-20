@@ -217,7 +217,8 @@ public class MainActivity extends Activity {
                     if (path.equals("backends.json")) return asset(path, "application/json");
                     if (path.equals("providers")) {
                         awaitStartupInit();
-                        return text(providers != null ? providers.toString() : "[]");
+                        if (providersJsonCache == null && providers != null) providersJsonCache = providers.toString();
+                        return text(providersJsonCache != null ? providersJsonCache : "[]");
                     }
                     if (path.equals("progress")) return text(progress.getString("positions", "{}"));
                     if (path.equals("pref")) return text(preferredLanguage);
@@ -240,7 +241,10 @@ public class MainActivity extends Activity {
                         handlePrefetchRequest(uri);
                         return text("ok");
                     }
-                    if (path.equals("sites")) return text(new JSONArray(MovieSources.directory()).toString());
+                    if (path.equals("sites")) {
+                        if (sitesJsonCache == null) sitesJsonCache = new JSONArray(MovieSources.directory()).toString();
+                        return text(sitesJsonCache);
+                    }
                 } catch (IOException ignored) {}
                 return text("");
             }
@@ -315,17 +319,27 @@ public class MainActivity extends Activity {
 
     private String handleSimilarRequest(android.net.Uri uri) {
         awaitStartupInit();
-        if (catalogRecommender == null) return "[]";
+        boolean wantSections = "1".equals(uri.getQueryParameter("sections"));
+        if (catalogRecommender == null) return wantSections ? "{\"similar\":[],\"explore\":[],\"exploreTitle\":\"\"}" : "[]";
         String type = uri.getQueryParameter("type");
         String imdb = uri.getQueryParameter("imdb");
         String id = uri.getQueryParameter("id");
         String title = uri.getQueryParameter("title");
+        String genresHint = uri.getQueryParameter("genres");
+        String yearHint = uri.getQueryParameter("year");
+        String langHint = uri.getQueryParameter("lang");
+        int refreshEpoch = Math.max(0, parseIntParam(uri.getQueryParameter("refresh"), 0));
+        int limit = Math.max(6, Math.min(18, parseIntParam(uri.getQueryParameter("limit"), wantSections ? 14 : 10)));
+        java.util.Set<String> exclude = CatalogRecommender.parseExcludeKeys(uri.getQueryParameter("exclude"));
         String posJson = progress.getString("positions", "{}");
         String savedJson = progress.getString("savedList", "[]");
         String eventsJson = progress.getString("recEvents", "[]");
-        List<Map<String, Object>> sims = catalogRecommender.similar(
-            type, imdb, id, title, posJson, savedJson, eventsJson, preferredLanguage, 10);
-        return MiniJson.stringify(sims);
+        RecommendationEngine.SimilarSections sections = catalogRecommender.similarSections(
+            type, imdb, id, title, genresHint, yearHint, langHint,
+            posJson, savedJson, eventsJson, preferredLanguage, limit, wantSections ? 14 : 0,
+            exclude, refreshEpoch, true);
+        if (wantSections) return MiniJson.stringify(sections.toJsonMap());
+        return MiniJson.stringify(sections.toJsonMap().get("similar"));
     }
 
     private void handleRecEventRequest(android.net.Uri uri) {
@@ -400,7 +414,36 @@ public class MainActivity extends Activity {
                 JSONArray trimmed = new JSONArray();
                 int start = Math.max(0, next.length() - 250);
                 for (int i = start; i < next.length(); i++) trimmed.put(next.get(i));
-                progress.edit().putString("recEvents", trimmed.toString()).apply();
+                SharedPreferences.Editor ed = progress.edit().putString("recEvents", trimmed.toString());
+                if ("save".equals(action) || "unsave".equals(action)) {
+                    JSONArray savedArr = new JSONArray(progress.getString("savedList", "[]"));
+                    JSONArray nextSaved = new JSONArray();
+                    for (int i = 0; i < savedArr.length(); i++) {
+                        JSONObject so = savedArr.optJSONObject(i);
+                        if (so == null) continue;
+                        String sId = so.optString("id", "");
+                        String sImdb = so.optString("imdb_id", "");
+                        boolean match = (!cleanImdb.isEmpty() && cleanImdb.equals(sImdb)) || key.equals(sId);
+                        if (!match) nextSaved.put(so);
+                    }
+                    if ("save".equals(action)) {
+                        JSONObject sm = new JSONObject();
+                        sm.put("id", key);
+                        if (!cleanImdb.isEmpty()) sm.put("imdb_id", cleanImdb);
+                        if (!cleanTmdb.isEmpty()) sm.put("moviedb_id", cleanTmdb);
+                        sm.put("type", "series".equalsIgnoreCase(type) ? "series" : "movie");
+                        if (title != null && !title.isEmpty()) sm.put("name", title);
+                        if (year != null && !year.isEmpty()) sm.put("releaseInfo", year);
+                        if (lang != null && !lang.isEmpty()) sm.put("lang", lang);
+                        if (genres != null && !genres.isEmpty()) sm.put("genre", genres);
+                        if (rating != null && !rating.isEmpty()) sm.put("imdbRating", rating);
+                        if (poster != null && !poster.isEmpty()) sm.put("poster", poster);
+                        if (background != null && !background.isEmpty()) sm.put("background", background);
+                        nextSaved.put(sm);
+                    }
+                    ed.putString("savedList", nextSaved.toString());
+                }
+                ed.apply();
                 Log.i(TAG, "ML signal recorded: action=" + action + " key=" + key + " title=" + title);
             } catch (org.json.JSONException ignored) {}
         }
@@ -548,8 +591,15 @@ public class MainActivity extends Activity {
         }
     }
 
+    private volatile String providersJsonCache;
+    private volatile String sitesJsonCache;
+
     WebResourceResponse asset(String path, String type) throws IOException {
-        return new WebResourceResponse(type, null, getAssets().open(path));
+        WebResourceResponse r = new WebResourceResponse(type, null, getAssets().open(path));
+        if (path.startsWith("art/") || path.startsWith("fonts/") || path.endsWith(".woff2")) {
+            r.setResponseHeaders(java.util.Collections.singletonMap("Cache-Control", "public, max-age=31536000, immutable"));
+        }
+        return r;
     }
 
     WebResourceResponse text(String value) {

@@ -149,9 +149,11 @@ class Player extends EventEmitter {
     if (!this.sock || this.sock.destroyed) return Promise.resolve({ error: 'no ipc' })
     const id = ++this.reqId
     return new Promise(resolve => {
-      this.pending.set(id, resolve)
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) resolve({ error: 'timeout' })
+      }, 5000)
+      this.pending.set(id, { resolve, timer })
       this.sock.write(JSON.stringify({ command, request_id: id }) + '\n')
-      setTimeout(() => { if (this.pending.delete(id)) resolve({ error: 'timeout' }) }, 5000)
     })
   }
 
@@ -161,9 +163,10 @@ class Player extends EventEmitter {
 
   _onMessage(msg) {
     if (msg.request_id && this.pending.has(msg.request_id)) {
-      const resolve = this.pending.get(msg.request_id)
+      const entry = this.pending.get(msg.request_id)
       this.pending.delete(msg.request_id)
-      resolve(msg)
+      clearTimeout(entry.timer)
+      entry.resolve(msg)
       return
     }
     switch (msg.event) {
@@ -222,22 +225,25 @@ class Player extends EventEmitter {
     this.subs = ev.subs || []
     this.lastTracksJson = ''
     const s = ev.session
+    // Pipeline all independent property updates in one socket burst instead of 12 sequential IPC round trips.
+    const setup = []
     if (!this.windowShown && geometry && !this.props.fullscreen) {
-      await this._send(['set_property', 'geometry', windowGeometry(geometry)])
+      setup.push(this._send(['set_property', 'geometry', windowGeometry(geometry)]))
     }
-    await this._send(['set_property', 'fullscreen', this.prefs.get('fullscreen', true)])
-    if (this.starting !== pending) return
-    await this._send(['set_property', 'force-window', 'yes'])
-    await this._send(['set_property', 'alang', (ev.alang || []).join(',')])
-    await this._send(['set_property', 'sid', 'no'])
-    await this._send(['set_property', 'aid', 'auto'])
-    await this._send(['set_property', 'vid', 'auto'])
-    await this._send(['set_property', 'speed', 1])
-    await this._send(['set_property', 'keepaspect', true])
-    await this._send(['set_property', 'panscan', 0])
-    await this._send(['set_property', 'force-media-title', ev.title || 'Freedooom'])
-    if (this.starting !== pending) return
-    await this._send(['script-message-to', 'freedooom', 'fd-session', String(s), ev.title || ''])
+    setup.push(
+      this._send(['set_property', 'fullscreen', this.prefs.get('fullscreen', true)]),
+      this._send(['set_property', 'force-window', 'yes']),
+      this._send(['set_property', 'alang', (ev.alang || []).join(',')]),
+      this._send(['set_property', 'sid', 'no']),
+      this._send(['set_property', 'aid', 'auto']),
+      this._send(['set_property', 'vid', 'auto']),
+      this._send(['set_property', 'speed', 1]),
+      this._send(['set_property', 'keepaspect', true]),
+      this._send(['set_property', 'panscan', 0]),
+      this._send(['set_property', 'force-media-title', ev.title || 'Freedooom']),
+      this._send(['script-message-to', 'freedooom', 'fd-session', String(s), ev.title || ''])
+    )
+    await Promise.all(setup)
     if (this.starting !== pending) return
     this.starting = null
     if (pending.state) this.osc(s, pending.state)
@@ -256,10 +262,13 @@ class Player extends EventEmitter {
 
   async _addSubs() {
     const s = this.session
-    for (const sub of this.subs || []) {
-      if (this.session !== s) return
-      await this._send(['sub-add', sub.url, 'auto', sub.title || sub.lang || 'Subtitles', sub.lang || ''])
-    }
+    const subs = this.subs || []
+    if (!subs.length) return
+    await Promise.all(subs.map(sub =>
+      this.session === s
+        ? this._send(['sub-add', sub.url, 'auto', sub.title || sub.lang || 'Subtitles', sub.lang || ''])
+        : Promise.resolve()
+    ))
   }
 
   _tick(withTracks) {

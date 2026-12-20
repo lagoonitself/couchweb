@@ -49,16 +49,30 @@ const prefsFile = path.join(userData, 'desktop.json')
 let prefsData = {}
 try { prefsData = JSON.parse(fs.readFileSync(prefsFile, 'utf8')) } catch {}
 let prefsTimer = null
+let prefsWriting = false
+let prefsDirty = false
 const prefs = {
   get(key, fallback) { return key in prefsData ? prefsData[key] : fallback },
   set(key, value) {
-    if (prefsData[key] === value) return
+    const prev = prefsData[key]
+    if (prev === value) return
+    if (prev && value && typeof prev === 'object' && typeof value === 'object' && JSON.stringify(prev) === JSON.stringify(value)) return
     prefsData[key] = value
     clearTimeout(prefsTimer)
-    prefsTimer = setTimeout(() => {
-      try { fs.writeFileSync(prefsFile + '.tmp', JSON.stringify(prefsData, null, 1)); fs.renameSync(prefsFile + '.tmp', prefsFile) } catch {}
-    }, 400)
+    prefsTimer = setTimeout(flushPrefs, 400)
   }
+}
+async function flushPrefs() {
+  if (prefsWriting) { prefsDirty = true; return }
+  prefsWriting = true
+  try {
+    do {
+      prefsDirty = false
+      const payload = JSON.stringify(prefsData, null, 1)
+      await fs.promises.writeFile(prefsFile + '.tmp', payload)
+      await fs.promises.rename(prefsFile + '.tmp', prefsFile)
+    } while (prefsDirty)
+  } catch {} finally { prefsWriting = false }
 }
 
 function mpvBinary() {
@@ -274,16 +288,39 @@ function mimeFor(file) {
   })[ext] || 'application/octet-stream'
 }
 
+function buildStaticFileIndex(rootDir) {
+  const index = new Map()
+  const walk = (dir, prefix) => {
+    let entries
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const ent of entries) {
+      const rel = prefix ? prefix + '/' + ent.name : ent.name
+      const full = path.join(dir, ent.name)
+      if (ent.isDirectory()) walk(full, rel)
+      else if (ent.isFile()) index.set(rel, full)
+    }
+  }
+  walk(rootDir, '')
+  return index
+}
+
 function registerLibraryProtocol() {
+  const staticIndex = buildStaticFileIndex(uiDir)
   protocol.handle('fdapp', async request => {
     const url = new URL(request.url)
     if (url.host !== 'library') return new Response(null, { status: 403 })
     let rel = decodeURIComponent(url.pathname).replace(/^\/+/, '')
     if (!rel) rel = 'index.html'
-    const file = path.normalize(path.join(uiDir, rel))
-    if (file.startsWith(uiDir + path.sep) && fs.existsSync(file) && fs.statSync(file).isFile()) {
+    const file = staticIndex.get(rel)
+    if (file) {
       const body = await fs.promises.readFile(file)
-      return new Response(body, { headers: { 'content-type': mimeFor(file), 'cache-control': 'no-cache' } })
+      const immutable = rel.startsWith('art/') || rel.startsWith('fonts/') || rel.endsWith('.woff2')
+      return new Response(body, {
+        headers: {
+          'content-type': mimeFor(file),
+          'cache-control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache'
+        }
+      })
     }
     const res = await engine.lib(url.pathname.replace(/^\/+/, '') + url.search)
     return new Response(res.status === 204 ? null : res.body, {

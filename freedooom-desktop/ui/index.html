@@ -187,6 +187,11 @@ aside>small:empty,.ep-host:empty,.similar-host:empty{display:none}
 .ep-card:focus .prog{background:#00000028}
 .ep-card[data-active]:not(:focus){background:#1e1e1e;box-shadow:inset .3vw 0 0 var(--red),inset 0 0 0 1px #ffffff1c}
 .similar-host{margin-inline:calc(-1*var(--gutter));background:linear-gradient(transparent,#000 45%)}
+.similar-head{display:flex;align-items:center;justify-content:space-between;gap:1vw;margin-inline:var(--gutter)}
+.similar-head h2{margin-inline:0}
+.similar-sub{margin-top:2.4vh}
+.sim-refresh{border-radius:999px;padding:0 1.35vw;height:clamp(32px,3vw,116px);font-size:1.2vw;font-weight:600;background:#1e1e1ee6;color:#e8e8e8;border:1px solid #ffffff22}
+.sim-refresh:focus{background:#fff;color:#090909;border-color:#fff}
 .scrim{position:fixed;inset:0;z-index:5;background:#00000099;display:flex;justify-content:flex-end}
 .drawer{height:100%;display:flex;flex-direction:column;width:39vw;min-width:360px;background:var(--surface);border-left:1px solid #ffffff1a;padding:6.5vh 3vw 4.5vh;box-shadow:-2vw 0 5vw #000b}
 .drawer h2{font-size:2.35vw;font-weight:700;margin-bottom:.85vw;letter-spacing:-.026em}
@@ -306,6 +311,27 @@ function sameMovie(a,b){
  if(ta&&tb)return ta===tb
  return a.id===b.id
 }
+function movieSetKeys(m){
+ if(!m)return []
+ const pfx=mediaType(m)+':'+(m.edition||'')+':'
+ const out=[]
+ const ia=getImdb(m),ta=getTmdb(m)
+ if(ia)out.push(pfx+'i:'+ia)
+ if(ta)out.push(pfx+'t:'+ta)
+ if(m.id!=null&&m.id!=='')out.push(pfx+'r:'+m.id)
+ return out
+}
+function addMovieKey(set,m){for(const k of movieSetKeys(m))set.add(k)}
+function hasMovieKey(set,m){for(const k of movieSetKeys(m))if(set.has(k))return true;return false}
+function appendUniquePosters(parent,items,badge='',seenSet=null){
+ const seen=seenSet||new Set()
+ if(!seenSet)for(let k=0;k<parent.children.length;k++)addMovieKey(seen,parent.children[k].movie)
+ const isFn=typeof badge==='function'
+ for(const m of items){
+  if(!hasMovieKey(seen,m)){addMovieKey(seen,m);poster(parent,m,isFn?badge(m):badge)}
+ }
+ return seen
+}
 function progressKey(m,season=0,episode=0){
  const type=mediaType(m),cid=canonicalId(m)
  if(type==='series'&&episode>0)return `series:${cid}:s${season}e${episode}`
@@ -404,10 +430,12 @@ function addArtwork(box,m,preview=false){
  })
 }
 function poster(parent,m,badgeText='',progFrac=0){
+ const idx=parent.childElementCount
  const b=button(parent,'',()=>{
   b.focus({preventScroll:true})
   openMovie(m)
  },'poster')
+ b._idx=idx
  // Expanding on pointer down moves the target before the click is delivered.
  if(parent.classList.contains('strip'))b.onmousedown=e=>e.preventDefault()
  b.movie=m
@@ -442,6 +470,7 @@ function timeline(parent,rec){
 }
 function showHero(m){
  const hero=el(main,'div','','hero')
+ hero.movie=m
  info(hero,m)
  const actions=el(hero,'div','','row')
  const play=button(actions,'',()=>openMovie(m,true),'play')
@@ -797,9 +826,23 @@ function nextRegularEpisode(videos,curSeason,curEpisode){
  return null
 }
 function catalogPool(){return [...direct,...films,...starterShows,...starterAnime,...saved]}
+function buildCatalogLookup(){
+ const byKey=new Map(),bySeries=new Map()
+ for(const m of catalogPool()){
+  const pk=progressKey(m);if(!byKey.has(pk))byKey.set(pk,m)
+  const tm=getTmdb(m);if(tm&&!byKey.has('tmdb:'+tm))byKey.set('tmdb:'+tm,m)
+  if(m.id&&!byKey.has(m.id))byKey.set(m.id,m)
+  for(const k of movieSetKeys(m))if(!byKey.has(k))byKey.set(k,m)
+  if(mediaType(m)==='series'){
+   const im=getImdb(m);if(im&&!bySeries.has(im))bySeries.set(im,m)
+   const cid=canonicalId(m);if(cid&&!bySeries.has(cid))bySeries.set(cid,m)
+  }
+ }
+ return {byKey,bySeries}
+}
 
 function buildContinueItems(){
- const pool=catalogPool()
+ const {byKey}=buildCatalogLookup()
  const out=[]
  const seen=new Set()
  const entries=Object.entries(progress).filter(([,rec])=>rec&&typeof rec==='object')
@@ -824,10 +867,8 @@ function buildContinueItems(){
     _progressKey:key
    }
   }
-  const match=pool.find(m=>
-   key===progressKey(m)||(getTmdb(m)&&key==='tmdb:'+getTmdb(m))||key===m.id||
-   (item&&sameMovie(m,item))
-  )
+  let match=byKey.get(key)||null
+  if(!match&&item){for(const k of movieSetKeys(item)){match=byKey.get(k);if(match)break}}
   const merged=match?{...match,...(item?{_resumeSeason:item._resumeSeason,_resumeEpisode:item._resumeEpisode,_progressKey:key}:{})}:item
   if(!merged||!merged.name)continue
   const dedupKey=progressKey(merged)
@@ -841,7 +882,7 @@ function buildContinueItems(){
 }
 
 function buildNextEpisodeItems(){
- const pool=catalogPool()
+ const {bySeries}=buildCatalogLookup()
  const out=[]
  const seen=new Set()
  const entries=Object.entries(progress).filter(([,rec])=>rec&&rec.meta&&rec.meta.type==='series'&&rec.meta.nextEpisode>0)
@@ -854,7 +895,7 @@ function buildNextEpisodeItems(){
   // Skip if user already has active mid-episode progress on the next episode (shown in Continue Watching)
   const nextKey=`series:${cid}:s${ns}e${ne}`
   if(progress[nextKey]&&progress[nextKey].seconds>0)continue
-  const base=pool.find(m=>mediaType(m)==='series'&&(getImdb(m)===rec.meta.imdb_id||canonicalId(m)===cid))
+  const base=(rec.meta.imdb_id&&bySeries.get(rec.meta.imdb_id))||bySeries.get(cid)||null
   const item={
    ...(base||{}),
    id:rec.meta.id||base?.id||cid,
@@ -922,25 +963,59 @@ function nativeProgress(id,seconds,rec){
 function playLabel(){
  return preferred==='Auto'?'Play':'Play ('+preferred+')'
 }
+let lastMlFeedSig=''
+function mlRailSig(r){
+ return (r.id||'')+'|'+(r.title||'')+'|'+(r.subtitle||'')+'|'+r.items.slice(0,20).map(canonicalId).join(',')
+}
+function mlFeedSig(feedData){
+ if(!feedData||!Array.isArray(feedData.rails))return ''
+ const parts=[canonicalId(feedData.hero||films[0])]
+ for(const r of feedData.rails){
+  if(r&&Array.isArray(r.items)&&r.items.length)parts.push(mlRailSig(r))
+ }
+ return parts.join('\n')
+}
 function paintMlHome(feedData,key,force=false){
  if(epoch!==key||tab!=='Home'||!detail.hidden||openedSheet)return
  if(!feedData||!Array.isArray(feedData.rails)||!feedData.rails.length)return
+ const sig=mlFeedSig(feedData)
  recFeed=feedData
  recDirty=false
  const active=document.activeElement
  const activeSection=active?.closest('section')
+ const hasMlDom=!!main.querySelector('section[data-rail-id]')
+ if(!force&&hasMlDom&&sig&&sig===lastMlFeedSig)return
+ const heroEl=main.querySelector('.hero')
+ const sameHero=hasMlDom&&heroEl&&canonicalId(heroEl.movie)===canonicalId(feedData.hero||films[0])
  const inStrip=active?.closest('.strip')&&!active?.closest('.watching,.next-eps')
- if(inStrip&&!force){
-  // Live feed arrived while user is browsing a strip: patch unfocused rails in-place without yanking focus!
+ if((inStrip||sameHero)&&hasMlDom&&!force){
+  // Live feed arrived after fast ML home: patch only changed unfocused rails in-place without rebuilding main!
+  const byId=new Map()
+  for(const s of main.querySelectorAll('section[data-rail-id]'))byId.set(s.dataset.railId,s)
+  let canPatchAll=true
   for(const r of feedData.rails){
    if(!r||!Array.isArray(r.items)||!r.items.length)continue
-   const sec=[...main.querySelectorAll('section')].find(s=>s.dataset.railId===r.id)
-   if(sec&&sec!==activeSection){
-    const strip=sec.querySelector('.strip')
-    if(strip){strip.replaceChildren();r.items.slice(0,20).forEach(m=>poster(strip,m,m._badge||''))}
-   }
+   const rid=r.id||('r_'+(r.title||''))
+   if(!byId.has(rid)){canPatchAll=false;break}
   }
-  return
+  if(inStrip||canPatchAll){
+   for(const r of feedData.rails){
+    if(!r||!Array.isArray(r.items)||!r.items.length)continue
+    const rid=r.id||('r_'+(r.title||''))
+    const sec=byId.get(rid)
+    const rsig=mlRailSig(r)
+    if(sec&&sec!==activeSection&&sec.dataset.railSig!==rsig){
+     const strip=sec.querySelector('.strip')
+     if(strip){
+      strip.replaceChildren()
+      r.items.slice(0,20).forEach(m=>poster(strip,m,m._badge||''))
+      sec.dataset.railSig=rsig
+     }
+    }
+   }
+   if(canPatchAll)lastMlFeedSig=sig
+   return
+  }
  }
  const focusedMovie=active?.movie||null
  const onHero=active?.closest('.hero')&&active.className
@@ -958,7 +1033,8 @@ function paintMlHome(feedData,key,force=false){
    if(languages.includes(firstWord))coveredLangs.add(firstWord)
   }
   const sec=rail(r.title,r.items,null,r.type||'movie',r.subtitle||'')
-  if(r.id)sec.dataset.railId=r.id
+  const rid=r.id||('r_'+(r.title||''))
+  sec.dataset.railId=rid;sec.dataset.railSig=mlRailSig(r)
  }
  const langOrder=Array.isArray(feedData.languageOrder)&&feedData.languageOrder.length?feedData.languageOrder:languages
  let langRails=0
@@ -968,6 +1044,7 @@ function paintMlHome(feedData,key,force=false){
   if(list.length){rail(lang,list);langRails++}
  }
  watching()
+ lastMlFeedSig=sig
  if(onContinue){
   const btn=[...main.querySelectorAll('.watching button,.next-eps button')].find(b=>sameMovie(b.movie,onContinue))
   ;(btn||playBtn).focus()
@@ -978,27 +1055,56 @@ function paintMlHome(feedData,key,force=false){
   ;(onHero&&main.querySelector('.hero .'+onHero)||playBtn).focus()
  }
 }
-function home(){
- const key=epoch
- if(recFeed&&!recDirty){
-  paintMlHome(recFeed,key)
-  get('/recommendations?mode=live',12000).then(d=>paintMlHome(d,key)).catch(()=>{})
-  return
- }
+function paintStaticHomeFallback(key,withNetwork){
+ if(epoch!==key||tab!=='Home'||!detail.hidden||openedSheet||main.querySelector('section[data-rail-id]'))return
+ lastMlFeedSig=''
  main.replaceChildren();main.scrollTop=0
  showHero(films[0]).focus()
  const freeNow=[...[33,17,45,23,31,14].map(i=>films[i]).filter(Boolean),...direct,...[26,39,11,6,9,41].map(i=>films[i]).filter(Boolean)]
- rail('Watch free now',freeNow,tm+'trending.json')
+ rail('Watch free now',freeNow,withNetwork?tm+'trending.json':null)
  recentSection(main)
- rail('Shows',starterShows,cine+'catalog/series/top.json','series')
- rail('Anime',starterAnime,cine+'catalog/series/top/genre=Animation.json','series')
+ rail('Shows',starterShows,withNetwork?cine+'catalog/series/top.json':null,'series')
+ rail('Anime',starterAnime,withNetwork?cine+'catalog/series/top/genre=Animation.json':null,'series')
  rail('Top rated',[...films].sort((a,b)=>b.imdbRating-a.imdbRating))
  languages.slice(0,6).forEach(lang=>rail(lang,films.filter(m=>m.lang===lang)))
  watching()
+}
+function home(){
+ const key=epoch
+ if(recFeed){
+  paintMlHome(recFeed,key,true)
+  const req=recDirty
+   ?get('/recommendations?mode=fast',4000).then(d=>{paintMlHome(d,key);return get('/recommendations?mode=live',12000)})
+   :get('/recommendations?mode=live',12000)
+  req.then(d=>paintMlHome(d,key)).catch(()=>{})
+  return
+ }
+ if(main.childElementCount>0){
+  paintStaticHomeFallback(key,false)
+  get('/recommendations?mode=fast',4000).then(d=>{
+   paintMlHome(d,key,true)
+   return get('/recommendations?mode=live',12000)
+  }).then(d=>paintMlHome(d,key)).catch(()=>{})
+  return
+ }
+ let painted=false
+ const fallbackTimer=setTimeout(()=>{
+  if(!painted){painted=true;paintStaticHomeFallback(key,false)}
+ },75)
  get('/recommendations?mode=fast',4000).then(d=>{
-  paintMlHome(d,key)
+  clearTimeout(fallbackTimer)
+  if(d&&Array.isArray(d.rails)&&d.rails.length){
+   painted=true
+   paintMlHome(d,key,true)
+  }else if(!painted){
+   painted=true
+   paintStaticHomeFallback(key,true)
+  }
   return get('/recommendations?mode=live',12000)
- }).then(d=>paintMlHome(d,key)).catch(()=>{})
+ }).then(d=>paintMlHome(d,key)).catch(()=>{
+  clearTimeout(fallbackTimer)
+  if(!painted){painted=true;paintStaticHomeFallback(key,true)}
+ })
 }
 function page(name){
  main.replaceChildren();main.scrollTop=0
@@ -1098,7 +1204,8 @@ function select(name){
     local.push({id:'tt1954470',imdb_id:'tt1954470',edition:'part2',type:'movie',
      name:'Gangs of Wasseypur: Part 2',releaseInfo:'2012',lang:'Hindi',runtime:'159 min'})
    }
-   local.forEach(m=>poster(grid,m,mediaType(m)==='series'?('Series · '+(m.releaseInfo||'')):''))
+   const seen=new Set()
+   for(const m of local){if(!hasMovieKey(seen,m)){addMovieKey(seen,m);poster(grid,m,mediaType(m)==='series'?('Series · '+(m.releaseInfo||'')):'')}}
    timer=setTimeout(async()=>{
     const encoded=encodeURIComponent(v)
     const [mRes,sRes]=await Promise.allSettled([
@@ -1112,7 +1219,8 @@ function select(name){
     }
     const found=[...(mRes.status==='fulfilled'?mRes.value:[]),...(sRes.status==='fulfilled'?sRes.value:[])]
     for(const m of found){
-     if(![...grid.children].some(b=>sameMovie(b.movie,m))){
+     if(!hasMovieKey(seen,m)){
+      addMovieKey(seen,m)
       poster(grid,m,mediaType(m)==='series'?('Series'+(m.releaseInfo?' · '+m.releaseInfo:'')):'')
      }
     }
@@ -1204,11 +1312,14 @@ function collection(x){
  const cached=JSON.parse(localStorage.getItem(base)||'null')
  function draw(items){items.forEach(m=>poster(grid,m,isSeriesCat?'Series':''))}
  draw(cached||fallback)
- const more=button(row,'Retry',load)
+ const more=button(row,'Retry',()=>load(false))
+ const shuffleBtn=regional?null:button(row,'Shuffle picks',()=>load(true))
+ if(shuffleBtn)shuffleBtn.hidden=true
+ let shuffleWave=0
  ;(grid.firstChild||more).focus()
- async function load(){
+ async function load(shuffleMode=false){
   if(more.getAttribute('aria-busy')==='true')return
-  more.setAttribute('aria-busy','true');more.textContent='Loading…';status.textContent='Refreshing…'
+  more.setAttribute('aria-busy','true');more.textContent='Loading…';status.textContent=shuffleMode?'Finding fresh picks…':'Refreshing…'
   try{
    let items
    if(regional){
@@ -1222,7 +1333,15 @@ function collection(x){
     }
     items=await resolveTitles(x,year,index.slice(offset,offset+12),key)
     offset+=12
-   }else items=await feed(base+(skip?(base.includes('genre=')?'&':'/')+'skip='+skip:'')+'.json',16000,isSeriesCat?'series':'movie',true)
+   }else{
+    const reqSkip=shuffleMode?(40*(1+(++shuffleWave%6))):skip
+    items=await feed(base+(reqSkip?(base.includes('genre=')?'&':'/')+'skip='+reqSkip:'')+'.json',16000,isSeriesCat?'series':'movie',true)
+    if(shuffleMode&&items.length>1){
+     items=[...items]
+     for(let j=items.length-1;j>0;j--){const k=Math.floor(Math.random()*(j+1));[items[j],items[k]]=[items[k],items[j]]}
+     skip=reqSkip
+    }
+   }
    if(epoch!==key)return
    if(regional&&!items.length){
     more.hidden=offset>=index.length
@@ -1234,19 +1353,22 @@ function collection(x){
    if(!skip&&!items.length)throw Error()
    const active=detail.hidden?document.activeElement:focusBefore
    const i=[...grid.children].indexOf(active)
-   if(!skip){
-    if(!regional&&active?.movie && i>=0 && !items.some(m=>sameMovie(active.movie,m)))items.push(active.movie)
+   if(!skip||shuffleMode){
+    if(!regional&&!shuffleMode&&active?.movie && i>=0 && !items.some(m=>sameMovie(active.movie,m)))items.push(active.movie)
     grid.replaceChildren()
-    try{localStorage.setItem(base,JSON.stringify(items))}catch{}
+    if(!shuffleMode){try{localStorage.setItem(base,JSON.stringify(items))}catch{}}
    }
    const start=grid.childElementCount
-   for(const m of items)if(![...grid.children].some(b=>sameMovie(b.movie,m)))poster(grid,m,isSeriesCat?'Series':'')
-   const previous=i<0?null:([...grid.children].find(b=>sameMovie(b.movie,active.movie))||grid.firstChild)
+   const seen=new Set()
+   for(let k=0;k<grid.children.length;k++)addMovieKey(seen,grid.children[k].movie)
+   for(const m of items)if(!hasMovieKey(seen,m)){addMovieKey(seen,m);poster(grid,m,isSeriesCat?'Series':'')}
+   const previous=(i<0||shuffleMode)?null:([...grid.children].find(b=>sameMovie(b.movie,active.movie))||grid.firstChild)
    if(!detail.hidden&&previous)focusBefore=previous
-   if(detail.hidden&&(document.activeElement===more||i>=0||!document.activeElement.closest('button')))(previous||grid.children[skip?start:0]||grid.lastChild)?.focus()
+   if(detail.hidden&&(document.activeElement===more||document.activeElement===shuffleBtn||i>=0||!document.activeElement.closest('button')))(previous||grid.children[(skip&&!shuffleMode)?start:0]||grid.lastChild)?.focus()
    skip=regional?offset:skip+items.length
    more.hidden=regional?offset>=index.length:start===grid.childElementCount
-   more.textContent='Load more';status.textContent=grid.childElementCount+(isSeriesCat?' series':' movies')+(regional?' · '+year+' '+(regions[x]||x)+' picks and favorites · Wikipedia / Cinemeta':'')
+   if(shuffleBtn)shuffleBtn.hidden=false
+   more.textContent='Load more';status.textContent=grid.childElementCount+(isSeriesCat?' series':' movies')+(shuffleMode?' · Fresh shuffled picks':regional?' · '+year+' '+(regions[x]||x)+' picks and favorites · Wikipedia / Cinemeta':'')
   }catch{status.textContent=skip?'Couldn’t load more':cached?'Last saved results':fallback.length?'Offline selection':'Feed unavailable';more.textContent='Retry'}
   finally{more.removeAttribute('aria-busy');if(!grid.childElementCount&&detail.hidden&&document.activeElement===document.body)more.focus()}
  }
@@ -1304,7 +1426,19 @@ function playNextEpisode(season,episode){
  activeDetailContext.playEpisode(season,episode,0)
 }
 
+const exploreTrail=[]
+const recentShownTrail=[]
+function trackExploreItem(m,bucket=exploreTrail,cap=48){
+ const k=getImdb(m)||getTmdb(m)||canonicalId(m)
+ if(!k)return
+ const idx=bucket.indexOf(k)
+ if(idx>=0)bucket.splice(idx,1)
+ bucket.push(k)
+ if(bucket.length>cap)bucket.splice(0,bucket.length-cap)
+}
+
 function openMovie(m,play=false,returning=false){
+ trackExploreItem(m)
  if(detail.hidden)focusBefore=document.activeElement
  else if(!returning&&activeDetailContext){
   detailStack.push({movie:activeDetailContext.movie,from:document.activeElement?.movie})
@@ -1435,20 +1569,65 @@ function openMovie(m,play=false,returning=false){
  const epHost=el(detail,'div','','ep-host')
  const simHost=el(detail,'div','','similar-host')
  if(!nativeMovie){
-  const sq=new URLSearchParams({type,title:m.name||''})
-  if(imdb)sq.set('imdb',imdb)
-  if(id)sq.set('id',id)
-  get('/similar?'+sq,5000).then(items=>{
-   if(request!==token||detail.hidden||!Array.isArray(items)||!items.length)return
-   simHost.replaceChildren()
-   el(simHost,'h2','More like this')
-   const strip=el(simHost,'div','','strip')
-   items.slice(0,10).forEach(item=>poster(strip,item,item._badge||''))
-   if(returning&&document.activeElement===action&&!openedSheet){
-    const previous=[...strip.children].find(b=>sameMovie(b.movie,returning))
-    previous?.focus({preventScroll:true})
-   }
-  }).catch(()=>{})
+  let simRefresh=0
+  const simLocalExcluded=[]
+  const fetchSimilar=(isManualRefresh=false)=>{
+   const sq=new URLSearchParams({type,title:m.name||'',sections:'1',limit:'14',refresh:String(simRefresh)})
+   if(imdb)sq.set('imdb',imdb)
+   if(id)sq.set('id',id)
+   const gList=Array.isArray(m.genres)?m.genres:(Array.isArray(m.genre)?m.genre:[])
+   if(gList.length)sq.set('genres',gList.slice(0,4).join(','))
+   const yr=String(m.releaseInfo||m.year||'').slice(0,4)
+   if(yr)sq.set('year',yr)
+   if(origLang)sq.set('lang',origLang)
+   const returningKey=returning?(getImdb(returning)||getTmdb(returning)||canonicalId(returning)):''
+   const excl=[...new Set([...exploreTrail,...recentShownTrail,...simLocalExcluded])].filter(k=>k&&k!==returningKey).slice(-56)
+   if(excl.length)sq.set('exclude',excl.join(','))
+   return get('/similar?'+sq,6500).then(res=>{
+    if(request!==token||detail.hidden||!res)return
+    const simItems=Array.isArray(res)?res:(Array.isArray(res.similar)?res.similar:[])
+    const expItems=Array.isArray(res)?[]:(Array.isArray(res.explore)?res.explore:[])
+    const expTitle=(!Array.isArray(res)&&res.exploreTitle)?res.exploreTitle:'Discover something new'
+    if(!simItems.length&&!expItems.length)return
+    simHost.replaceChildren()
+    const head=el(simHost,'div','','similar-head')
+    el(head,'h2','More like this')
+    const refreshBtn=button(head,'Fresh picks',()=>{
+     if(refreshBtn.getAttribute('aria-busy')==='true')return
+     refreshBtn.setAttribute('aria-busy','true')
+     refreshBtn.textContent='Finding…'
+     simRefresh++
+     fetchSimilar(true).finally(()=>{
+      if(refreshBtn.isConnected){refreshBtn.removeAttribute('aria-busy');refreshBtn.textContent='Fresh picks'}
+     })
+    },'sim-refresh')
+    const strip=el(simHost,'div','','strip')
+    simItems.slice(0,14).forEach((item,idx)=>{
+     poster(strip,item,item._badge||'')
+     const k=getImdb(item)||getTmdb(item)||canonicalId(item)
+     if(k&&!simLocalExcluded.includes(k))simLocalExcluded.push(k)
+     if(idx<8)trackExploreItem(item,recentShownTrail,24)
+    })
+    if(expItems.length){
+     const sub=el(simHost,'div','','similar-sub')
+     el(sub,'h2',expTitle)
+     const expStrip=el(sub,'div','','strip')
+     expItems.slice(0,14).forEach(item=>{
+      poster(expStrip,item,item._badge||'')
+      const k=getImdb(item)||getTmdb(item)||canonicalId(item)
+      if(k&&!simLocalExcluded.includes(k))simLocalExcluded.push(k)
+     })
+    }
+    if(simLocalExcluded.length>56)simLocalExcluded.splice(0,simLocalExcluded.length-56)
+    if(isManualRefresh){
+     ;(strip.firstChild||refreshBtn)?.focus({preventScroll:true})
+    }else if(returning&&document.activeElement===action&&!openedSheet){
+     const previous=[...simHost.querySelectorAll('.strip .poster')].find(b=>sameMovie(b.movie,returning))
+     previous?.focus({preventScroll:true})
+    }
+   }).catch(()=>{})
+  }
+  fetchSimilar(false)
  }
 
  status.setAttribute('role','status')
@@ -1749,6 +1928,7 @@ function previewTile(b){
  const strip=b.parentElement,host=strip.parentElement,m=b.movie
  const root=main.contains(b)?main:detail
  const sameRow=spotHost===host
+ const targetTop=!sameRow?Math.max(0,host.offsetTop-innerHeight*.175):-1
  clearTimeout(previewTimer)
  clearTimeout(stillTimer)
  if(spot){
@@ -1796,12 +1976,10 @@ function previewTile(b){
   },350)
  }
  if(root===main)scheduleHomePrefetch(m,1300)
- let idx=0
- for(let p=b.previousElementSibling;p;p=p.previousElementSibling)idx++
+ const idx=typeof b._idx==='number'?b._idx:0
  strip.scrollLeft=Math.round(idx*cachedStepPx)
- if(!sameRow){
-  const top=host.offsetTop-innerHeight*.175
-  root.scrollTop=Math.max(0,top)
+ if(!sameRow&&targetTop>=0){
+  root.scrollTop=targetTop
  }
 }
 let bodyScrolled=false

@@ -148,23 +148,43 @@
   prev.setAttribute('aria-label', 'Scroll left')
   next.setAttribute('aria-label', 'Scroll right')
   let railStrip = null
+  let arrowRaf = 0
+  let arrowPending = null
+  function scheduleArrows(strip) {
+    arrowPending = strip
+    if (arrowRaf) return
+    arrowRaf = requestAnimationFrame(() => {
+      arrowRaf = 0
+      placeArrows(arrowPending)
+    })
+  }
   function placeArrows(strip) {
     railStrip = strip
     if (!strip?.isConnected || strip.closest('[inert],[hidden]')) { prev.classList.remove('on'); next.classList.remove('on'); return }
+    // Batch all geometry reads before style writes so scrolling/hover never forces synchronous reflow.
     const r = strip.getBoundingClientRect()
     const page = strip.closest('main,aside')
     const pr = page ? page.getBoundingClientRect() : { top: 0, bottom: innerHeight }
+    const sl = strip.scrollLeft
+    const cw = strip.clientWidth
+    const sw = strip.scrollWidth
     const top = Math.max(r.top, pr.top)
     const height = Math.min(r.bottom, pr.bottom) - top
     if (height < 40) { prev.classList.remove('on'); next.classList.remove('on'); return }
-    for (const b of [prev, next]) { b.style.top = top + 'px'; b.style.height = height + 'px' }
-    prev.classList.toggle('on', strip.scrollLeft > 4)
-    next.classList.toggle('on', strip.scrollLeft + strip.clientWidth < strip.scrollWidth - innerWidth * 0.5)
-    prev.style.left = Math.max(0, r.left) + 'px'
-    next.style.left = (Math.min(r.right, innerWidth) - next.offsetWidth) + 'px'
+    const arrowW = Math.max(34, innerWidth * 0.034)
+    const showPrev = sl > 4
+    const showNext = sl + cw < sw - innerWidth * 0.5
+    const prevX = Math.max(0, r.left)
+    const nextX = Math.min(r.right, innerWidth) - arrowW
+    prev.style.height = height + 'px'
+    next.style.height = height + 'px'
+    prev.style.transform = `translate3d(${prevX}px,${top}px,0)`
+    next.style.transform = `translate3d(${nextX}px,${top}px,0)`
+    prev.classList.toggle('on', showPrev)
+    next.classList.toggle('on', showNext)
   }
-  new MutationObserver(() => placeArrows(null)).observe(document.querySelector('aside'), { attributes: true, attributeFilter: ['hidden'] })
-  window.addEventListener('resize', () => placeArrows(railStrip))
+  new MutationObserver(() => scheduleArrows(null)).observe(document.querySelector('aside'), { attributes: true, attributeFilter: ['hidden'] })
+  window.addEventListener('resize', () => scheduleArrows(railStrip), { passive: true })
   let lastMove = 0
   document.addEventListener('mousemove', e => {
     const now = performance.now()
@@ -172,25 +192,37 @@
     lastMove = now
     if (e.target === prev || e.target === next || prev.contains(e.target) || next.contains(e.target)) return
     const strip = e.target.closest?.('.strip')
-    if (strip !== railStrip || strip) placeArrows(strip)
+    if (strip !== railStrip || strip) scheduleArrows(strip)
   }, { passive: true })
-  document.addEventListener('mouseleave', () => placeArrows(null))
-  document.addEventListener('scroll', () => { if (railStrip) placeArrows(railStrip) }, { capture: true, passive: true })
+  document.addEventListener('mouseleave', () => scheduleArrows(null), { passive: true })
+  document.addEventListener('scroll', () => { if (railStrip) scheduleArrows(railStrip) }, { capture: true, passive: true })
   function page(dir) {
     if (!railStrip) return
     const step = Math.max(200, railStrip.clientWidth * 0.72) * dir
     railStrip.scrollBy({ left: step, behavior: 'smooth' })
-    setTimeout(() => placeArrows(railStrip), 420)
+    setTimeout(() => scheduleArrows(railStrip), 420)
   }
   prev.addEventListener('mousedown', e => e.preventDefault())
   next.addEventListener('mousedown', e => e.preventDefault())
   prev.onclick = () => page(-1)
   next.onclick = () => page(1)
 
-  // Vertical wheel over a rail scrolls the page, not the rail; horizontal wheel/trackpad scrolls the rail.
-  document.addEventListener('wheel', e => {
+  // Only attach a non-passive wheel listener while Shift is held so normal scrolling stays 100% on the compositor thread.
+  let shiftWheelActive = false
+  function onShiftWheel(e) {
+    if (!e.shiftKey) return
     const strip = e.target.closest?.('.strip')
     if (!strip || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return
-    if (e.shiftKey) { e.preventDefault(); strip.scrollLeft += e.deltaY }
-  }, { passive: false })
+    e.preventDefault()
+    strip.scrollLeft += e.deltaY
+  }
+  function setShiftWheel(on) {
+    if (on === shiftWheelActive) return
+    shiftWheelActive = on
+    if (on) document.addEventListener('wheel', onShiftWheel, { passive: false })
+    else document.removeEventListener('wheel', onShiftWheel, { passive: false })
+  }
+  window.addEventListener('keydown', e => { if (e.key === 'Shift') setShiftWheel(true) }, { passive: true })
+  window.addEventListener('keyup', e => { if (e.key === 'Shift') setShiftWheel(false) }, { passive: true })
+  window.addEventListener('blur', () => setShiftWheel(false), { passive: true })
 })()

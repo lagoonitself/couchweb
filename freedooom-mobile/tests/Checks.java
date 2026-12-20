@@ -1552,6 +1552,53 @@ public class Checks {
         assert !sims.isEmpty() && ("tt9000010".equals(sims.get(0).item.imdbId) || "tt25433734".equals(sims.get(0).item.imdbId))
             : "Top similar to Sita Ramam should be Fauji or Hi Nanna, got " + (sims.isEmpty() ? "empty" : sims.get(0).item.name);
 
+        // 5b. Exploratory Similar Sections + Session Anti-Repetition:
+        // Repeated visits / refresh waves with trail exclusion must surface fresh, non-overlapping discoveries!
+        {
+            java.util.List<RecommendationEngine.MediaItem> widePool = new java.util.ArrayList<>(pool);
+            for (int k = 0; k < 24; k++) {
+                String tid = String.format(java.util.Locale.US, "tt9100%03d", k);
+                String[] gs = (k % 3 == 0) ? new String[]{"Action", "Drama", "Romance"}
+                    : (k % 3 == 1) ? new String[]{"Action", "Thriller", "Crime"}
+                    : new String[]{"Drama", "Romance", "Mystery"};
+                widePool.add(mkItem(tid, "movie", "Discovery Film " + k, String.valueOf(2018 + (k % 8)),
+                    (2018 + (k % 8)) + "-06-15T00:00:00.000Z", 7.1 + (k % 12) * 0.1,
+                    (k % 2 == 0) ? "Telugu" : "Hindi", "India", gs,
+                    new String[]{"Indie Director " + k}, new String[]{"Actor " + k},
+                    "A fresh cinema discovery story " + k + " across borders and mystery.", 130, 40 + (k % 5) * 15, 5));
+            }
+            RecommendationEngine.HomeFeed wideFeed = RecommendationEngine.buildHomeFeed(
+                widePool, signals, "Original", CatalogRecommender.ALL_LANGUAGES, nowMs);
+            boolean hasHiddenGems = false;
+            for (RecommendationEngine.Rail r : wideFeed.rails) {
+                if ("hidden_gems".equals(r.id)) hasHiddenGems = true;
+            }
+            assert hasHiddenGems : "Rich pool must generate dedicated hidden_gems exploration rail";
+
+            java.util.Set<String> trail = new java.util.HashSet<>();
+            RecommendationEngine.SimilarSections w1 = RecommendationEngine.buildSimilarSections(
+                sitaRamam, widePool, wideFeed.model, nowMs, 6, 6, trail, null, 1);
+            assert w1.similar.size() == 6 && !w1.explore.isEmpty() && !w1.exploreTitle.isEmpty()
+                : "Expected populated similar + explore sections";
+            java.util.Set<String> w1SimIds = new java.util.HashSet<>();
+            for (RecommendationEngine.ScoredItem si : w1.similar) {
+                w1SimIds.add(si.item.imdbId);
+                trail.add(si.item.imdbId);
+            }
+            for (RecommendationEngine.ScoredItem ei : w1.explore) {
+                assert !w1SimIds.contains(ei.item.imdbId) : "Explore section must not overlap similar section";
+                trail.add(ei.item.imdbId);
+            }
+            RecommendationEngine.SimilarSections w2 = RecommendationEngine.buildSimilarSections(
+                sitaRamam, widePool, wideFeed.model, nowMs, 6, 6, trail, null, 8);
+            assert w2.similar.size() == 6 : "Second wave must still return 6 similar movies";
+            int overlap = 0;
+            for (RecommendationEngine.ScoredItem si : w2.similar) {
+                if (w1SimIds.contains(si.item.imdbId)) overlap++;
+            }
+            assert overlap == 0 : "Fresh picks wave with exclusion trail must not repeat Wave 1 movies, overlap=" + overlap;
+        }
+
         // 6. Real progress/event JSON round-trip parser + Wikidata release parser
         String progJson = "{\"movie:tt20850406\":{\"seconds\":8500,\"duration\":9600,\"completed\":true,\"updated\":" + nowMs
             + ",\"meta\":{\"id\":\"tt20850406\",\"imdb_id\":\"tt20850406\",\"type\":\"movie\",\"name\":\"Sita Ramam\",\"lang\":\"Telugu\"}}}";

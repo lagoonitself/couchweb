@@ -193,11 +193,15 @@ final class DesktopController {
 
     // ------------------------------------------------------------------------------------------------ library endpoints
 
+    private volatile String providersJsonCache;
+    private volatile String sitesJsonCache;
+
     /** Equivalent of the library WebView's shouldInterceptRequest() for dynamic paths. Runs on an HTTP thread. */
     String libraryRequest(String path, Map<String, String> q) throws IOException {
         if (path.equals("providers")) {
             awaitStartupInit();
-            return providers != null ? MiniJson.stringify(providers) : "[]";
+            if (providersJsonCache == null && providers != null) providersJsonCache = MiniJson.stringify(providers);
+            return providersJsonCache != null ? providersJsonCache : "[]";
         }
         if (path.equals("progress")) return progress.getString("positions", "{}");
         if (path.equals("pref")) return preferredLanguage;
@@ -217,7 +221,10 @@ final class DesktopController {
             handlePrefetchRequest(q);
             return "ok";
         }
-        if (path.equals("sites")) return MiniJson.stringify(MovieSources.directory());
+        if (path.equals("sites")) {
+            if (sitesJsonCache == null) sitesJsonCache = MiniJson.stringify(MovieSources.directory());
+            return sitesJsonCache;
+        }
         return "";
     }
 
@@ -270,12 +277,19 @@ final class DesktopController {
 
     private String handleSimilarRequest(Map<String, String> q) {
         awaitStartupInit();
-        if (catalogRecommender == null) return "[]";
-        List<Map<String, Object>> sims = catalogRecommender.similar(
+        boolean wantSections = "1".equals(q.get("sections"));
+        if (catalogRecommender == null) return wantSections ? "{\"similar\":[],\"explore\":[],\"exploreTitle\":\"\"}" : "[]";
+        int refreshEpoch = Math.max(0, parseIntParam(q.get("refresh"), 0));
+        int limit = Math.max(6, Math.min(18, parseIntParam(q.get("limit"), wantSections ? 14 : 10)));
+        java.util.Set<String> exclude = CatalogRecommender.parseExcludeKeys(q.get("exclude"));
+        RecommendationEngine.SimilarSections sections = catalogRecommender.similarSections(
             q.get("type"), q.get("imdb"), q.get("id"), q.get("title"),
+            q.get("genres"), q.get("year"), q.get("lang"),
             progress.getString("positions", "{}"), progress.getString("savedList", "[]"),
-            progress.getString("recEvents", "[]"), preferredLanguage, 10);
-        return MiniJson.stringify(sims);
+            progress.getString("recEvents", "[]"), preferredLanguage, limit, wantSections ? 14 : 0,
+            exclude, refreshEpoch, true);
+        if (wantSections) return MiniJson.stringify(sections.toJsonMap());
+        return MiniJson.stringify(sections.toJsonMap().get("similar"));
     }
 
     private void handleRecEventRequest(Map<String, String> q) {
@@ -340,7 +354,38 @@ final class DesktopController {
             }
             // Keep bounded ring buffer of latest 250 signals
             int start = Math.max(0, next.size() - 250);
-            progress.edit().putString("recEvents", MiniJson.stringify(new ArrayList<>(next.subList(start, next.size())))).apply();
+            Prefs.Editor ed = progress.edit().putString("recEvents", MiniJson.stringify(new ArrayList<>(next.subList(start, next.size()))));
+            if ("save".equals(action) || "unsave".equals(action)) {
+                List<Object> savedArr = MiniJson.asArray(safeParse(progress.getString("savedList", "[]")));
+                List<Object> nextSaved = new ArrayList<>();
+                if (savedArr != null) {
+                    for (Object o : savedArr) {
+                        Map<String, Object> so = MiniJson.asObject(o);
+                        if (so == null) continue;
+                        String sId = MiniJson.str(so, "id");
+                        String sImdb = MiniJson.str(so, "imdb_id");
+                        boolean match = (!cleanImdb.isEmpty() && cleanImdb.equals(sImdb)) || key.equals(sId);
+                        if (!match) nextSaved.add(so);
+                    }
+                }
+                if ("save".equals(action)) {
+                    Map<String, Object> sm = new LinkedHashMap<>();
+                    sm.put("id", key);
+                    if (!cleanImdb.isEmpty()) sm.put("imdb_id", cleanImdb);
+                    if (!cleanTmdb.isEmpty()) sm.put("moviedb_id", cleanTmdb);
+                    sm.put("type", "series".equalsIgnoreCase(type) ? "series" : "movie");
+                    if (title != null && !title.isEmpty()) sm.put("name", title);
+                    if (year != null && !year.isEmpty()) sm.put("releaseInfo", year);
+                    if (lang != null && !lang.isEmpty()) sm.put("lang", lang);
+                    if (genres != null && !genres.isEmpty()) sm.put("genre", genres);
+                    if (rating != null && !rating.isEmpty()) sm.put("imdbRating", rating);
+                    if (poster != null && !poster.isEmpty()) sm.put("poster", poster);
+                    if (background != null && !background.isEmpty()) sm.put("background", background);
+                    nextSaved.add(sm);
+                }
+                ed.putString("savedList", MiniJson.stringify(nextSaved));
+            }
+            ed.apply();
             DesktopMain.log("ML signal recorded: action=" + action + " key=" + key + " title=" + title);
         }
     }

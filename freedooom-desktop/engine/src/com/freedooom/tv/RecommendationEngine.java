@@ -81,12 +81,17 @@ final class RecommendationEngine {
         String sourceTag = "";
         boolean curated;
         transient Set<String> cachedTokens;
+        transient String cachedCanonKey;
 
         String canonicalKey() {
+            String k = cachedCanonKey;
+            if (k != null) return k;
             String t = "series".equalsIgnoreCase(type) ? "series" : "movie";
-            if (!imdbId.isEmpty()) return t + ":" + imdbId;
-            if (!tmdbId.isEmpty()) return t + ":tmdb:" + tmdbId;
-            return t + ":" + id;
+            if (!imdbId.isEmpty()) k = t + ":" + imdbId;
+            else if (!tmdbId.isEmpty()) k = t + ":tmdb:" + tmdbId;
+            else k = t + ":" + id;
+            cachedCanonKey = k;
+            return k;
         }
 
         Set<String> synopsisTokens() {
@@ -211,6 +216,34 @@ final class RecommendationEngine {
             this.subtitle = subtitle;
             this.mediaType = mediaType;
             this.items = items;
+        }
+    }
+
+    static final class SimilarSections {
+        final List<ScoredItem> similar;
+        final List<ScoredItem> explore;
+        final String exploreTitle;
+
+        SimilarSections(List<ScoredItem> similar, List<ScoredItem> explore, String exploreTitle) {
+            this.similar = similar != null ? similar : Collections.emptyList();
+            this.explore = explore != null ? explore : Collections.emptyList();
+            this.exploreTitle = exploreTitle != null ? exploreTitle : "";
+        }
+
+        Map<String, Object> toJsonMap() {
+            Map<String, Object> root = new LinkedHashMap<>();
+            List<Object> simList = new ArrayList<>(similar.size());
+            for (ScoredItem si : similar) {
+                simList.add(si.item.toClientMap(si.matchPercent / 100.0, si.badge, si.reason));
+            }
+            List<Object> expList = new ArrayList<>(explore.size());
+            for (ScoredItem si : explore) {
+                expList.add(si.item.toClientMap(si.matchPercent / 100.0, si.badge, si.reason));
+            }
+            root.put("similar", simList);
+            root.put("explore", expList);
+            root.put("exploreTitle", exploreTitle);
+            return root;
         }
     }
 
@@ -859,31 +892,133 @@ final class RecommendationEngine {
 
     // ==================== Stage 3: On-Device Hybrid ML Model Training ====================
 
-    static TrainedModel train(List<MediaItem> pool, List<UserSignal> signals,
-                              String preferredLanguage, long nowMs) {
-        int currentYear = yearOf(nowMs);
-        Map<String, Set<String>> tokenCache = new HashMap<>(pool.size() * 2);
-        Map<String, Double> idf = computeIdfWithTokens(pool, tokenCache);
+    /** Signal-independent precomputed index of a candidate pool (reused across signal updates & detail views). */
+    static final class PoolIndex {
+        final int currentYear;
+        final int slopRejected;
+        final List<MediaItem> allDedup;
+        final List<MediaItem> cleanPool;
+        final Map<String, Double> idf;
+        final Map<String, Map<String, Double>> featureCache;
+        final Map<String, Integer> vocab;
+        final Map<String, SparseVec> sparseCache;
+        final Map<String, MediaItem> byCanon;
+        final Map<String, MediaItem> byImdb;
+        final Map<String, MediaItem> byTmdb;
+        final Map<String, MediaItem> byRawId;
+        final Map<String, MediaItem> byTypeAndTitle;
 
-        // Precompute sparse L2-normalized feature vectors + compact integer-indexed SparseVec ONCE for the pool
-        Map<String, Map<String, Double>> featureCache = new HashMap<>(pool.size() * 2);
-        Map<String, Integer> vocab = new HashMap<>(pool.size() * 4);
-        Map<String, SparseVec> sparseCache = new HashMap<>(pool.size() * 2);
-        // Index candidate pool for instant signal lookup
-        Map<String, MediaItem> byCanon = new HashMap<>(pool.size() * 2);
-        Map<String, MediaItem> byImdb = new HashMap<>(pool.size() * 2);
-        Map<String, MediaItem> byTmdb = new HashMap<>(pool.size() * 2);
-        Map<String, MediaItem> byRawId = new HashMap<>(pool.size() * 2);
-        for (MediaItem m : pool) {
+        PoolIndex(int currentYear, int slopRejected, List<MediaItem> allDedup, List<MediaItem> cleanPool,
+                  Map<String, Double> idf, Map<String, Map<String, Double>> featureCache,
+                  Map<String, Integer> vocab, Map<String, SparseVec> sparseCache,
+                  Map<String, MediaItem> byCanon, Map<String, MediaItem> byImdb,
+                  Map<String, MediaItem> byTmdb, Map<String, MediaItem> byRawId,
+                  Map<String, MediaItem> byTypeAndTitle) {
+            this.currentYear = currentYear;
+            this.slopRejected = slopRejected;
+            this.allDedup = allDedup;
+            this.cleanPool = cleanPool;
+            this.idf = idf;
+            this.featureCache = featureCache;
+            this.vocab = vocab;
+            this.sparseCache = sparseCache;
+            this.byCanon = byCanon;
+            this.byImdb = byImdb;
+            this.byTmdb = byTmdb;
+            this.byRawId = byRawId;
+            this.byTypeAndTitle = byTypeAndTitle;
+        }
+
+        MediaItem find(String type, String imdb, String tmdb, String title) {
+            if (imdb != null && !imdb.isEmpty()) {
+                MediaItem m = byCanon.get(type + ":" + imdb);
+                if (m != null) return m;
+                m = byImdb.get(imdb);
+                if (m != null && type.equals(m.type)) return m;
+            }
+            if (tmdb != null && !tmdb.isEmpty()) {
+                MediaItem m = byCanon.get(type + ":tmdb:" + tmdb);
+                if (m != null) return m;
+                m = byTmdb.get(tmdb);
+                if (m != null && type.equals(m.type)) return m;
+            }
+            if (title != null && !title.trim().isEmpty()) {
+                return byTypeAndTitle.get(type + ":" + title.trim().toLowerCase(Locale.ROOT));
+            }
+            return null;
+        }
+    }
+
+    static PoolIndex indexPool(List<MediaItem> rawPool, long nowMs) {
+        int currentYear = yearOf(nowMs);
+        Map<String, MediaItem> dedup = new LinkedHashMap<>(rawPool.size() * 2);
+        for (MediaItem m : rawPool) {
+            if (m == null) continue;
+            String k = m.canonicalKey();
+            MediaItem existing = dedup.get(k);
+            if (existing == null) dedup.put(k, m);
+            else mergeInto(existing, m);
+        }
+        List<MediaItem> allDedup = new ArrayList<>(dedup.values());
+        List<MediaItem> cleanPool = new ArrayList<>(allDedup.size());
+        int slopRejected = 0;
+        for (MediaItem m : allDedup) {
+            if (passesAntiSlop(m, nowMs, false)) cleanPool.add(m);
+            else slopRejected++;
+        }
+        return indexCleanPool(allDedup, cleanPool, slopRejected, currentYear);
+    }
+
+    private static PoolIndex indexCleanPool(List<MediaItem> allDedup, List<MediaItem> cleanPool,
+                                            int slopRejected, int currentYear) {
+        int sz = Math.max(16, cleanPool.size());
+        Map<String, Set<String>> tokenCache = new HashMap<>(sz * 2);
+        Map<String, Double> idf = computeIdfWithTokens(cleanPool, tokenCache);
+        Map<String, Map<String, Double>> featureCache = new HashMap<>(sz * 2);
+        Map<String, Integer> vocab = new HashMap<>(sz * 4);
+        Map<String, SparseVec> sparseCache = new HashMap<>(sz * 2);
+        Map<String, MediaItem> byCanon = new HashMap<>(allDedup.size() * 2);
+        Map<String, MediaItem> byImdb = new HashMap<>(allDedup.size() * 2);
+        Map<String, MediaItem> byTmdb = new HashMap<>(allDedup.size() * 2);
+        Map<String, MediaItem> byRawId = new HashMap<>(allDedup.size() * 2);
+        Map<String, MediaItem> byTypeAndTitle = new HashMap<>(allDedup.size() * 2);
+        for (MediaItem m : allDedup) {
             String ck = m.canonicalKey();
             byCanon.put(ck, m);
             if (!m.imdbId.isEmpty()) byImdb.put(m.imdbId, m);
             if (!m.tmdbId.isEmpty()) byTmdb.put(m.tmdbId, m);
             if (!m.id.isEmpty()) byRawId.put(m.id, m);
+            if (m.name != null && !m.name.isEmpty()) {
+                byTypeAndTitle.putIfAbsent(m.type + ":" + m.name.trim().toLowerCase(Locale.ROOT), m);
+            }
+        }
+        for (MediaItem m : cleanPool) {
+            String ck = m.canonicalKey();
             Map<String, Double> fmap = extractFeatures(m, idf, currentYear, tokenCache.get(ck));
             featureCache.put(ck, fmap);
             sparseCache.put(ck, encodeSparse(fmap, vocab, true));
         }
+        return new PoolIndex(currentYear, slopRejected, allDedup, cleanPool, idf,
+            featureCache, vocab, sparseCache, byCanon, byImdb, byTmdb, byRawId, byTypeAndTitle);
+    }
+
+    static TrainedModel train(List<MediaItem> pool, List<UserSignal> signals,
+                              String preferredLanguage, long nowMs) {
+        return train(indexCleanPool(pool, pool, 0, yearOf(nowMs)), signals, preferredLanguage, nowMs);
+    }
+
+    static TrainedModel train(PoolIndex idx, List<UserSignal> signals,
+                              String preferredLanguage, long nowMs) {
+        int currentYear = idx.currentYear;
+        List<MediaItem> pool = idx.cleanPool;
+        Map<String, Double> idf = idx.idf;
+        Map<String, Map<String, Double>> featureCache = idx.featureCache;
+        Map<String, Integer> vocab = idx.vocab;
+        Map<String, SparseVec> sparseCache = idx.sparseCache;
+        Map<String, MediaItem> byCanon = idx.byCanon;
+        Map<String, MediaItem> byImdb = idx.byImdb;
+        Map<String, MediaItem> byTmdb = idx.byTmdb;
+        Map<String, MediaItem> byRawId = idx.byRawId;
 
         // Collapse multiple signals for the same item, preferring explicit dismiss / highest-evidence watch
         Map<String, UserSignal> mergedSignals = new LinkedHashMap<>();
@@ -939,9 +1074,7 @@ final class RecommendationEngine {
             SparseVec svec = sparseCache.get(itemKey);
             if (feat == null) {
                 feat = extractFeatures(item, idf, currentYear, item.synopsisTokens());
-                featureCache.put(itemKey, feat);
-                svec = encodeSparse(feat, vocab, true);
-                sparseCache.put(itemKey, svec);
+                svec = encodeSparse(feat, vocab, false);
             }
             if (feat.isEmpty()) continue;
 
@@ -1189,20 +1322,81 @@ final class RecommendationEngine {
         return selected;
     }
 
+    private static boolean matchesExcludeSet(MediaItem m, Set<String> excludeKeys) {
+        if (m == null || excludeKeys == null || excludeKeys.isEmpty()) return false;
+        if (excludeKeys.contains(m.canonicalKey())) return true;
+        if (!m.imdbId.isEmpty() && (excludeKeys.contains(m.imdbId) || excludeKeys.contains(m.type + ":" + m.imdbId))) return true;
+        if (!m.tmdbId.isEmpty() && (excludeKeys.contains(m.tmdbId) || excludeKeys.contains(m.type + ":tmdb:" + m.tmdbId))) return true;
+        if (!m.id.isEmpty() && excludeKeys.contains(m.id)) return true;
+        return false;
+    }
+
+    private static double explorationHash01(String seedKey, String itemKey, int exploreSeed) {
+        long h = 0x9E3779B97F4A7C15L;
+        h ^= (long) seedKey.hashCode() * 0xBF58476D1CE4E5B9L;
+        h = Long.rotateLeft(h, 27) ^ ((long) itemKey.hashCode() * 0x94D049BB133111EBL);
+        h = Long.rotateLeft(h, 31) ^ ((long) exploreSeed * 0xD6E8FEB86659FD93L);
+        h ^= (h >>> 30);
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 27);
+        h *= 0x94D049BB133111EBL;
+        h ^= (h >>> 31);
+        return ((h >>> 11) & 0x1FFFFFL) / (double) 0x200000L;
+    }
+
+    private static boolean isHiddenGem(MediaItem m) {
+        if (m == null || m.imdbRating < 7.0 || m.curated) return false;
+        double notor = notorietyScore(m);
+        return notor > 0.0 && notor < 160.0;
+    }
+
+    private static String sharedEntity(List<String> a, List<String> b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return "";
+        for (String x : a) {
+            String nx = normEntity(x);
+            if (nx.isEmpty()) continue;
+            for (String y : b) {
+                if (nx.equals(normEntity(y))) return x;
+            }
+        }
+        return "";
+    }
+
+    private static String sharedGenre(List<String> a, List<String> b) {
+        if (a == null || b == null || a.isEmpty() || b.isEmpty()) return "";
+        for (String x : a) {
+            for (String y : b) {
+                if (x.equalsIgnoreCase(y)) return x;
+            }
+        }
+        return "";
+    }
+
     static List<ScoredItem> similarTo(MediaItem seed, List<MediaItem> pool, TrainedModel model,
                                       long nowMs, int limit) {
-        if (seed == null || pool == null || pool.isEmpty()) return Collections.emptyList();
+        return similarTo(seed, pool, model, nowMs, limit, null, null, 0);
+    }
+
+    static List<ScoredItem> similarTo(MediaItem seed, List<MediaItem> pool, TrainedModel model,
+                                      long nowMs, int limit, Set<String> excludeKeys,
+                                      Map<String, Integer> recentImpressions, int exploreSeed) {
+        if (seed == null || pool == null || pool.isEmpty() || limit <= 0) return Collections.emptyList();
         int currentYear = yearOf(nowMs);
         boolean useSparse = model != null && model.vocab != null;
         Map<String, Double> idf = model != null && !model.idf.isEmpty() ? model.idf : computeIdf(pool);
         SparseVec seedSparse = useSparse ? model.sparseFor(seed, currentYear) : null;
         Map<String, Double> seedFeat = useSparse ? null : (model != null ? model.featuresFor(seed, currentYear) : extractFeatures(seed, idf, currentYear));
         String seedKey = seed.canonicalKey();
+        String seedLang = seed.effectiveLang();
 
-        List<ScoredItem> scored = new ArrayList<>();
+        List<ScoredItem> freshCandidates = new ArrayList<>();
+        List<ScoredItem> excludedFallback = new ArrayList<>();
         for (MediaItem m : pool) {
-            if (m == null || seedKey.equals(m.canonicalKey())) continue;
-            if (model != null && model.dismissedKeys.contains(m.canonicalKey())) continue;
+            if (m == null) continue;
+            String ck = m.canonicalKey();
+            if (seedKey.equals(ck)) continue;
+            if (!seed.imdbId.isEmpty() && seed.imdbId.equals(m.imdbId) && seed.type.equals(m.type)) continue;
+            if (model != null && model.dismissedKeys.contains(ck)) continue;
             if (!passesAntiSlop(m, nowMs, false)) continue;
             // Match same media type primarily, allow strong crossover only if both anime
             if (!m.type.equals(seed.type) && !(m.isAnime() && seed.isAnime())) continue;
@@ -1219,52 +1413,180 @@ final class RecommendationEngine {
             double bq = bayesianQuality(m);
             double qNorm = clamp((bq - 5.8) / 3.2, 0.0, 1.0);
             double fresh = freshnessScore(m, nowMs);
-            double langSame = (!seed.effectiveLang().isEmpty()
-                && seed.effectiveLang().equalsIgnoreCase(m.effectiveLang())) ? 0.10 : 0.0;
-            double total = 0.62 * sim + 0.24 * qNorm + 0.04 * fresh + langSame;
-            if (model != null && (model.completedKeys.contains(m.canonicalKey())
-                    || model.activeWatchKeys.contains(m.canonicalKey()))) {
-                total -= 0.30;
+            double langSame = (!seedLang.isEmpty() && seedLang.equalsIgnoreCase(m.effectiveLang())) ? 0.11 : 0.0;
+            String sameDir = sharedEntity(seed.directors, m.directors);
+            String sameActor = sharedEntity(seed.cast, m.cast);
+            double peopleBonus = (!sameDir.isEmpty() ? 0.10 : 0.0) + (!sameActor.isEmpty() ? 0.06 : 0.0);
+            double eraBonus = (seed.year > 0 && m.year > 0 && Math.abs(seed.year - m.year) <= 4) ? 0.035 : 0.0;
+            boolean gem = isHiddenGem(m);
+            double gemBonus = gem ? 0.085 : 0.0;
+            double blockbusterDamper = (!m.curated && notorietyScore(m) > 420.0 && sameDir.isEmpty() && sameActor.isEmpty()) ? -0.05 : 0.0;
+
+            double total = 0.64 * sim + 0.15 * qNorm + 0.05 * fresh + langSame + peopleBonus + eraBonus + gemBonus + blockbusterDamper;
+
+            if (model != null && (model.completedKeys.contains(ck) || model.activeWatchKeys.contains(ck))) {
+                total -= 0.34;
+            }
+            if (recentImpressions != null) {
+                Integer shown = recentImpressions.get(ck);
+                if (shown != null && shown > 0) {
+                    total -= 0.15 * Math.min(4, shown);
+                }
+            }
+            if (exploreSeed != 0 && sim >= 0.12) {
+                double jitter = (explorationHash01(seedKey, ck, exploreSeed) - 0.5) * 0.20;
+                total += jitter;
             }
 
-            int matchPct = (int) Math.round(clamp(0.58 + 0.40 * (0.72 * sim + 0.28 * qNorm), 0.58, 0.99) * 100.0);
-            String badge = m.imdbRating > 0
-                ? String.format(Locale.US, "%d%% · ★%.1f", matchPct, m.imdbRating)
-                : (matchPct + "% match");
-            scored.add(new ScoredItem(m, total, sim, sim, bq, fresh, matchPct,
-                "Similar to " + seed.name, badge));
+            int matchPct = (int) Math.round(clamp(0.58 + 0.40 * (0.74 * sim + 0.26 * qNorm), 0.58, 0.99) * 100.0);
+            String badge;
+            String reason;
+            if (!sameDir.isEmpty()) {
+                badge = m.imdbRating > 0 ? String.format(Locale.US, "Same director · ★%.1f", m.imdbRating) : "Same director";
+                reason = "Dir. " + sameDir;
+            } else if (!sameActor.isEmpty()) {
+                badge = m.imdbRating > 0 ? String.format(Locale.US, "%d%% · ★%.1f", matchPct, m.imdbRating) : ("With " + sameActor);
+                reason = "With " + sameActor;
+            } else if (gem) {
+                badge = String.format(Locale.US, "Hidden gem · ★%.1f", m.imdbRating);
+                String sg = sharedGenre(seed.genres, m.genres);
+                reason = sg.isEmpty() ? ("Hidden gem like " + seed.name) : ("Hidden gem · " + sg);
+            } else {
+                badge = m.imdbRating > 0
+                    ? String.format(Locale.US, "%d%% · ★%.1f", matchPct, m.imdbRating)
+                    : (matchPct + "% match");
+                String sg = sharedGenre(seed.genres, m.genres);
+                reason = sg.isEmpty() ? ("Similar to " + seed.name) : (sg + " · like " + seed.name);
+            }
+
+            boolean excluded = matchesExcludeSet(m, excludeKeys);
+            if (excluded) {
+                excludedFallback.add(new ScoredItem(m, total - 0.65, sim, sim, bq, fresh, matchPct, reason, badge));
+            } else {
+                freshCandidates.add(new ScoredItem(m, total, sim, sim, bq, fresh, matchPct, reason, badge));
+            }
         }
-        scored.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+
         TrainedModel dummy = model != null ? model : train(pool, Collections.emptyList(), "Original", nowMs);
-        return mmrDiversify(scored, dummy, limit, 0.80, currentYear);
+        double mmrLambda = exploreSeed != 0 ? 0.64 : 0.70;
+        freshCandidates.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+        List<ScoredItem> picked = mmrDiversify(freshCandidates, dummy, limit, mmrLambda, currentYear);
+        if (picked.size() < limit && !excludedFallback.isEmpty()) {
+            excludedFallback.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+            List<ScoredItem> extra = mmrDiversify(excludedFallback, dummy, limit - picked.size(), 0.72, currentYear);
+            picked.addAll(extra);
+        }
+        return picked;
+    }
+
+    static SimilarSections buildSimilarSections(
+            MediaItem seed, List<MediaItem> pool, TrainedModel model, long nowMs,
+            int similarLimit, int exploreLimit, Set<String> excludeKeys,
+            Map<String, Integer> recentImpressions, int exploreSeed) {
+        if (seed == null || pool == null || pool.isEmpty()) {
+            return new SimilarSections(Collections.emptyList(), Collections.emptyList(), "");
+        }
+        List<ScoredItem> tight = similarTo(seed, pool, model, nowMs, similarLimit,
+            excludeKeys, recentImpressions, exploreSeed);
+
+        Set<String> usedKeys = new HashSet<>();
+        if (excludeKeys != null) usedKeys.addAll(excludeKeys);
+        usedKeys.add(seed.canonicalKey());
+        if (!seed.imdbId.isEmpty()) usedKeys.add(seed.imdbId);
+        for (ScoredItem si : tight) {
+            usedKeys.add(si.item.canonicalKey());
+            if (!si.item.imdbId.isEmpty()) usedKeys.add(si.item.imdbId);
+        }
+
+        int currentYear = yearOf(nowMs);
+        boolean useSparse = model != null && model.vocab != null;
+        Map<String, Double> idf = model != null && !model.idf.isEmpty() ? model.idf : computeIdf(pool);
+        SparseVec seedSparse = useSparse ? model.sparseFor(seed, currentYear) : null;
+        Map<String, Double> seedFeat = useSparse ? null : (model != null ? model.featuresFor(seed, currentYear) : extractFeatures(seed, idf, currentYear));
+        String seedKey = seed.canonicalKey();
+        String seedLang = seed.effectiveLang();
+        int exploreWave = exploreSeed + 17;
+
+        List<ScoredItem> exploreScored = new ArrayList<>();
+        for (MediaItem m : pool) {
+            if (m == null) continue;
+            String ck = m.canonicalKey();
+            if (matchesExcludeSet(m, usedKeys)) continue;
+            if (model != null && model.dismissedKeys.contains(ck)) continue;
+            if (model != null && (model.completedKeys.contains(ck) || model.activeWatchKeys.contains(ck))) continue;
+            if (!passesAntiSlop(m, nowMs, false)) continue;
+            if (!m.type.equals(seed.type) && !(m.isAnime() && seed.isAnime())) continue;
+
+            double sim;
+            if (useSparse) {
+                sim = dotSparse(seedSparse, model.sparseFor(m, currentYear));
+            } else {
+                Map<String, Double> feat = model != null ? model.featuresFor(m, currentYear) : extractFeatures(m, idf, currentYear);
+                sim = dot(seedFeat, feat);
+            }
+            // Sweet-spot exploration band: related enough to belong, acclaimed enough to be worth watching!
+            if (sim < 0.11) continue;
+            if (m.imdbRating > 0 && m.imdbRating < 6.5) continue;
+
+            double bq = bayesianQuality(m);
+            double qNorm = clamp((bq - 5.8) / 3.2, 0.0, 1.0);
+            double fresh = freshnessScore(m, nowMs);
+            double notor = notorietyScore(m);
+            // Novelty rewards acclaimed lesser-seen titles rather than the same top-10 blockbusters
+            double novelty = 1.0 - clamp(Math.log1p(notor) / Math.log1p(550.0), 0.0, 1.0);
+            if (m.curated) novelty *= 0.25;
+            double langHint = (!seedLang.isEmpty() && seedLang.equalsIgnoreCase(m.effectiveLang())) ? 0.06 : 0.0;
+            double jitter = (explorationHash01(seedKey + ":exp", ck, exploreWave) - 0.5) * 0.24;
+
+            double total = 0.34 * sim + 0.26 * qNorm + 0.24 * novelty + 0.08 * fresh + langHint + jitter;
+            if (recentImpressions != null) {
+                Integer shown = recentImpressions.get(ck);
+                if (shown != null && shown > 0) total -= 0.16 * Math.min(4, shown);
+            }
+
+            int matchPct = (int) Math.round(clamp(0.56 + 0.38 * (0.55 * sim + 0.45 * qNorm), 0.56, 0.96) * 100.0);
+            String badge = (novelty >= 0.45 && m.imdbRating >= 6.8)
+                ? String.format(Locale.US, "Discover · ★%.1f", m.imdbRating)
+                : (m.imdbRating > 0 ? String.format(Locale.US, "★%.1f", m.imdbRating) : "Discover");
+            String sg = sharedGenre(seed.genres, m.genres);
+            String reason = !sg.isEmpty() ? ("Explore " + sg) : "Fresh discovery";
+            exploreScored.add(new ScoredItem(m, total, sim, sim, bq, fresh, matchPct, reason, badge));
+        }
+
+        TrainedModel dummy = model != null ? model : train(pool, Collections.emptyList(), "Original", nowMs);
+        exploreScored.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+        List<ScoredItem> explore = mmrDiversify(exploreScored, dummy, exploreLimit, 0.58, currentYear);
+
+        String title;
+        if (!seed.genres.isEmpty()) {
+            String g0 = seed.genres.get(0);
+            title = seed.genres.size() >= 2
+                ? ("Explore new " + g0 + " & " + seed.genres.get(1))
+                : ("Explore new " + g0);
+        } else if (!seedLang.isEmpty()) {
+            title = "Explore more " + seedLang + " cinema";
+        } else {
+            title = "Discover something new";
+        }
+        return new SimilarSections(tight, explore, title);
     }
 
     // ==================== Stage 5: Complete Netflix-Grade Home Feed Builder ====================
 
     static HomeFeed buildHomeFeed(List<MediaItem> rawPool, List<UserSignal> signals,
                                   String preferredLanguage, List<String> allLanguages, long nowMs) {
+        return buildHomeFeed(indexPool(rawPool, nowMs), signals, preferredLanguage, allLanguages, nowMs);
+    }
+
+    static HomeFeed buildHomeFeed(PoolIndex idx, List<UserSignal> signals,
+                                  String preferredLanguage, List<String> allLanguages, long nowMs) {
         long t0 = System.nanoTime();
-        int currentYear = yearOf(nowMs);
+        int currentYear = idx.currentYear;
+        List<MediaItem> allDedup = idx.allDedup;
+        List<MediaItem> cleanPool = idx.cleanPool;
+        int slopRejected = idx.slopRejected;
 
-        // Deduplicate & merge rich metadata across all sources
-        Map<String, MediaItem> dedup = new LinkedHashMap<>();
-        for (MediaItem m : rawPool) {
-            if (m == null) continue;
-            String k = m.canonicalKey();
-            MediaItem existing = dedup.get(k);
-            if (existing == null) dedup.put(k, m);
-            else mergeInto(existing, m);
-        }
-
-        List<MediaItem> allDedup = new ArrayList<>(dedup.values());
-        List<MediaItem> cleanPool = new ArrayList<>();
-        int slopRejected = 0;
-        for (MediaItem m : allDedup) {
-            if (passesAntiSlop(m, nowMs, false)) cleanPool.add(m);
-            else slopRejected++;
-        }
-
-        TrainedModel model = train(cleanPool, signals, preferredLanguage, nowMs);
+        TrainedModel model = train(idx, signals, preferredLanguage, nowMs);
 
         List<MediaItem> movies = new ArrayList<>();
         List<MediaItem> series = new ArrayList<>();
@@ -1307,7 +1629,7 @@ final class RecommendationEngine {
         }
 
         List<Rail> rails = new ArrayList<>();
-        Set<String> featuredTopPicks = new HashSet<>();
+        Set<String> shownOnHome = new HashSet<>();
 
         // 2. "Top picks for you" — personalized ML + MMR diversified unwatched movies
         List<ScoredItem> unwatchedMovies = new ArrayList<>();
@@ -1321,8 +1643,8 @@ final class RecommendationEngine {
             String title = hasPref ? "Top picks for you" : "Recommended for you";
             String subtitle = buildProfileSubtitle(model);
             rails.add(new Rail("top_picks", title, subtitle, "movie", topPicks));
-            for (int i = 0; i < Math.min(8, topPicks.size()); i++) {
-                featuredTopPicks.add(topPicks.get(i).item.canonicalKey());
+            for (int i = 0; i < Math.min(12, topPicks.size()); i++) {
+                shownOnHome.add(topPicks.get(i).item.canonicalKey());
             }
         }
 
@@ -1330,76 +1652,130 @@ final class RecommendationEngine {
         List<ScoredItem> freshPool = new ArrayList<>();
         for (MediaItem m : movies) {
             if (!passesAntiSlop(m, nowMs, true)) continue;
-            freshPool.add(scoreItem(m, model, nowMs, true));
+            ScoredItem si = scoreItem(m, model, nowMs, true);
+            if (shownOnHome.contains(m.canonicalKey())) {
+                si = new ScoredItem(si.item, si.totalScore - 0.14, si.modelProb, si.cosineSim,
+                    si.bayesianQ, si.freshness, si.matchPercent, si.reason, si.badge);
+            }
+            freshPool.add(si);
         }
         freshPool.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
-        List<ScoredItem> newAcclaimed = mmrDiversify(freshPool, model, 18, 0.80, currentYear);
+        List<ScoredItem> newAcclaimed = mmrDiversify(freshPool, model, 18, 0.76, currentYear);
         if (!newAcclaimed.isEmpty()) {
             rails.add(new Rail("new_acclaimed", "New & acclaimed",
                 "Verified releases · ★6.4+ only · zero unreleased slop", "movie", newAcclaimed));
+            for (int i = 0; i < Math.min(10, newAcclaimed.size()); i++) {
+                shownOnHome.add(newAcclaimed.get(i).item.canonicalKey());
+            }
         }
 
         // 4. "Because you watched <Title>" — dynamic item-item ML similarity rail from user's top seed!
         if (!model.topPositiveSeeds.isEmpty()) {
             MediaItem seed = model.topPositiveSeeds.get(0);
-            List<ScoredItem> sim = similarTo(seed, cleanPool, model, nowMs, 16);
+            List<ScoredItem> sim = similarTo(seed, cleanPool, model, nowMs, 16, shownOnHome, null, 0);
             if (sim.size() >= 4) {
                 rails.add(new Rail("because_watched", "Because you watched " + seed.name,
                     "Matched by genre, cast, director & cinema style", seed.type, sim));
+                for (int i = 0; i < Math.min(10, sim.size()); i++) {
+                    shownOnHome.add(sim.get(i).item.canonicalKey());
+                }
             }
         }
 
-        // 5. Personalized top language rail (e.g. "Telugu cinema · For you") when learned or selected
+        // 5. "Hidden gems to explore" — acclaimed lesser-seen movies rotating across sessions for real discovery
+        int homeExploreBucket = movies.size() >= 30 ? (int) ((nowMs / (20L * 60L * 1000L)) & 0x7FFF) : 0;
+        List<ScoredItem> gemPool = new ArrayList<>();
+        for (ScoredItem si : unwatchedMovies) {
+            MediaItem m = si.item;
+            String ck = m.canonicalKey();
+            if (shownOnHome.contains(ck)) continue;
+            if (m.imdbRating < 6.7) continue;
+            double notor = notorietyScore(m);
+            double novelty = 1.0 - clamp(Math.log1p(notor) / Math.log1p(550.0), 0.0, 1.0);
+            if (m.curated) novelty *= 0.20;
+            double jitter = homeExploreBucket != 0 ? (explorationHash01("home:gems", ck, homeExploreBucket) - 0.5) * 0.18 : 0.0;
+            double gemScore = 0.45 * si.totalScore + 0.35 * novelty + 0.20 * clamp((si.bayesianQ - 6.0) / 2.8, 0.0, 1.0) + jitter;
+            String badge = String.format(Locale.US, "Hidden gem · ★%.1f", m.imdbRating);
+            gemPool.add(new ScoredItem(m, gemScore, si.modelProb, si.cosineSim, si.bayesianQ, si.freshness,
+                si.matchPercent, "Acclaimed discovery", badge));
+        }
+        gemPool.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+        List<ScoredItem> hiddenGems = mmrDiversify(gemPool, model, 18, 0.62, currentYear);
+        if (hiddenGems.size() >= 5) {
+            rails.add(new Rail("hidden_gems", "Hidden gems to explore",
+                "Acclaimed discoveries outside the usual top hits", "movie", hiddenGems));
+            for (int i = 0; i < Math.min(10, hiddenGems.size()); i++) {
+                shownOnHome.add(hiddenGems.get(i).item.canonicalKey());
+            }
+        }
+
+        // 6. Personalized top language rail (e.g. "Telugu picks for you") when learned or selected
         List<String> topLangs = model.topLanguages(2);
         if (!topLangs.isEmpty()) {
             String primaryLang = topLangs.get(0);
             List<ScoredItem> langMovies = new ArrayList<>();
             for (ScoredItem si : scoredMovies) {
-                if (primaryLang.equalsIgnoreCase(si.item.effectiveLang())) langMovies.add(si);
+                if (primaryLang.equalsIgnoreCase(si.item.effectiveLang())) {
+                    double adj = shownOnHome.contains(si.item.canonicalKey()) ? -0.18 : 0.0;
+                    langMovies.add(adj == 0.0 ? si : new ScoredItem(si.item, si.totalScore + adj,
+                        si.modelProb, si.cosineSim, si.bayesianQ, si.freshness, si.matchPercent, si.reason, si.badge));
+                }
             }
             if (langMovies.size() >= 4) {
-                List<ScoredItem> langDiv = mmrDiversify(langMovies, model, 18, 0.82, currentYear);
+                langMovies.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+                List<ScoredItem> langDiv = mmrDiversify(langMovies, model, 18, 0.76, currentYear);
                 rails.add(new Rail("lang_primary", primaryLang + " picks for you",
                     "Ranked for your taste · no low-rated filler", "movie", langDiv));
             }
         }
 
-        // 6. "Watch free now" — anti-slop filtered popular/OTT movies (replaces raw TMDB trending slop!)
+        // 7. "Watch free now" — anti-slop filtered popular/OTT movies (replaces raw TMDB trending slop!)
         List<ScoredItem> freeNow = new ArrayList<>();
         for (ScoredItem si : scoredMovies) {
             String ck = si.item.canonicalKey();
-            if (featuredTopPicks.contains(ck) || model.activeWatchKeys.contains(ck) || model.completedKeys.contains(ck)) continue;
+            if (shownOnHome.contains(ck) || model.activeWatchKeys.contains(ck) || model.completedKeys.contains(ck)) continue;
             if (notorietyScore(si.item) >= 25.0 || si.item.curated) freeNow.add(si);
         }
-        List<ScoredItem> watchFree = mmrDiversify(freeNow, model, 18, 0.76, currentYear);
+        if (freeNow.size() < 8) {
+            for (ScoredItem si : scoredMovies) {
+                String ck = si.item.canonicalKey();
+                if (model.activeWatchKeys.contains(ck) || model.completedKeys.contains(ck)) continue;
+                if (notorietyScore(si.item) >= 25.0 || si.item.curated) freeNow.add(si);
+            }
+        }
+        List<ScoredItem> watchFree = mmrDiversify(freeNow, model, 18, 0.72, currentYear);
         if (!watchFree.isEmpty()) {
             rails.add(new Rail("watch_free", "Watch free now", "", "movie", watchFree));
         }
 
-        // 7. "Shows" — anti-slop filtered + ML-ranked series
+        // 8. "Shows" — anti-slop filtered + ML-ranked series
         List<ScoredItem> scoredSeries = new ArrayList<>(series.size());
         for (MediaItem s : series) scoredSeries.add(scoreItem(s, model, nowMs, false));
         scoredSeries.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
-        List<ScoredItem> topShows = mmrDiversify(scoredSeries, model, 18, 0.78, currentYear);
+        List<ScoredItem> topShows = mmrDiversify(scoredSeries, model, 18, 0.74, currentYear);
         if (!topShows.isEmpty()) {
             rails.add(new Rail("shows", "Shows", "", "series", topShows));
         }
 
-        // 8. "Anime" — anti-slop filtered + ML-ranked anime
+        // 9. "Anime" — anti-slop filtered + ML-ranked anime
         List<ScoredItem> scoredAnime = new ArrayList<>(anime.size());
         for (MediaItem a : anime) scoredAnime.add(scoreItem(a, model, nowMs, false));
         scoredAnime.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
-        List<ScoredItem> topAnime = mmrDiversify(scoredAnime, model, 18, 0.78, currentYear);
+        List<ScoredItem> topAnime = mmrDiversify(scoredAnime, model, 18, 0.74, currentYear);
         if (!topAnime.isEmpty()) {
             rails.add(new Rail("anime", "Anime", "", "series", topAnime));
         }
 
-        // 9. "Top rated" — Empirical-Bayes highest acclaimed classics & modern hits
-        List<ScoredItem> byBayes = new ArrayList<>(scoredMovies);
-        byBayes.sort((a, b) -> Double.compare(
-            b.bayesianQ + 0.35 * computeLanguageBoost(b.item, model),
-            a.bayesianQ + 0.35 * computeLanguageBoost(a.item, model)));
-        List<ScoredItem> topRated = mmrDiversify(byBayes, model, 18, 0.80, currentYear);
+        // 10. "Top rated" — Empirical-Bayes highest acclaimed classics & modern hits (deprioritizing repeats)
+        List<ScoredItem> byBayes = new ArrayList<>(scoredMovies.size());
+        for (ScoredItem si : scoredMovies) {
+            double bonus = 0.35 * computeLanguageBoost(si.item, model)
+                - (shownOnHome.contains(si.item.canonicalKey()) ? 0.35 : 0.0);
+            byBayes.add(new ScoredItem(si.item, si.bayesianQ + bonus, si.modelProb, si.cosineSim,
+                si.bayesianQ, si.freshness, si.matchPercent, si.reason, si.badge));
+        }
+        byBayes.sort((a, b) -> Double.compare(b.totalScore, a.totalScore));
+        List<ScoredItem> topRated = mmrDiversify(byBayes, model, 18, 0.76, currentYear);
         if (!topRated.isEmpty()) {
             rails.add(new Rail("top_rated", "Top rated", "", "movie", topRated));
         }
@@ -1707,7 +2083,7 @@ final class RecommendationEngine {
     }
 
     // Zero-allocation exact proleptic Gregorian UTC year from Unix epoch milliseconds (Howard Hinnant civil_from_days)
-    private static int yearOf(long epochMs) {
+    static int yearOf(long epochMs) {
         long z = Math.floorDiv(epochMs, DAY_MS) + 719468L;
         long era = (z >= 0 ? z : z - 146096L) / 146097L;
         long doe = z - era * 146097L;

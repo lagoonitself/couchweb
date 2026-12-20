@@ -38,7 +38,18 @@ class Web {
     this.ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen')
     this.ses.on('will-download', event => event.preventDefault())
     this._hookNetwork()
-    this.flushTimer = setInterval(() => this._flush(), 400)
+    this.flushTimer = null
+  }
+
+  _ensureFlushTimer() {
+    if (!this.flushTimer) this.flushTimer = setInterval(() => this._flush(), 400)
+  }
+
+  _maybeStopFlushTimer() {
+    if (this.windows.size === 0 && this.flushTimer) {
+      clearInterval(this.flushTimer)
+      this.flushTimer = null
+    }
   }
 
   scriptFor(webContentsId) {
@@ -92,9 +103,10 @@ class Web {
     const entry = { ctx, win, kind, id, host, directory, wcId: wc.id }
     this.windows.set(wc.id, entry)
     this.byCtx.set(ctx, entry)
+    this._ensureFlushTimer()
     if (offscreen) {
       wc.setAudioMuted(true)
-      wc.setFrameRate(30)
+      wc.setFrameRate(2)
     }
     wc.setWindowOpenHandler(() => ({ action: 'deny' }))
     const lock = (event, navUrl) => {
@@ -117,6 +129,7 @@ class Web {
       this.windows.delete(entry.wcId)
       this.byCtx.delete(ctx)
       this.batches.delete(ctx)
+      this._maybeStopFlushTimer()
       if (kind === 'site' && !entry.closingByEngine) this.engine.cmd({ cmd: 'site.leave', id })
     })
     wc.loadURL(url).catch(() => {})

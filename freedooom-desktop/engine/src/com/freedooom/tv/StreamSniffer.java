@@ -49,6 +49,11 @@ final class StreamSniffer {
     private static final Pattern SUB_SEGMENT_RE = Pattern.compile("(?i)\\.(?:vtt|srt)(?:[?#\\s]|$)");
 
     private static final Map<String, String[]> LANG_CODES = new LinkedHashMap<>();
+    private static final Map<String, String> LANG_EXACT_CANONICAL = new java.util.HashMap<>(128);
+    private static final Map<String, String> LANG_EXACT_ISO = new java.util.HashMap<>(128);
+    private static final String[] LANG_CANONICAL_NAMES;
+    private static final String[] LANG_CANONICAL_LOWER;
+    private static final String[][] LANG_ALIAS_LISTS;
     static {
         LANG_CODES.put("Telugu", new String[]{"te", "tel", "telugu", "తెలుగు"});
         LANG_CODES.put("Tamil", new String[]{"ta", "tam", "tamil", "தமிழ்"});
@@ -66,6 +71,28 @@ final class StreamSniffer {
         LANG_CODES.put("German", new String[]{"de", "deu", "ger", "german", "deutsch"});
         LANG_CODES.put("Italian", new String[]{"it", "ita", "italian", "italiano"});
         LANG_CODES.put("French", new String[]{"fr", "fra", "fre", "french", "français"});
+        int n = LANG_CODES.size();
+        LANG_CANONICAL_NAMES = new String[n];
+        LANG_CANONICAL_LOWER = new String[n];
+        LANG_ALIAS_LISTS = new String[n][];
+        int idx = 0;
+        for (Map.Entry<String, String[]> e : LANG_CODES.entrySet()) {
+            String canon = e.getKey();
+            String lo = canon.toLowerCase(Locale.ROOT);
+            String[] aliases = e.getValue();
+            LANG_CANONICAL_NAMES[idx] = canon;
+            LANG_CANONICAL_LOWER[idx] = lo;
+            LANG_ALIAS_LISTS[idx] = aliases;
+            LANG_EXACT_CANONICAL.put(lo, canon);
+            LANG_EXACT_CANONICAL.put(canon, canon);
+            LANG_EXACT_ISO.put(lo, aliases[0]);
+            LANG_EXACT_ISO.put(canon, aliases[0]);
+            for (String a : aliases) {
+                LANG_EXACT_CANONICAL.put(a, canon);
+                LANG_EXACT_ISO.put(a, aliases[0]);
+            }
+            idx++;
+        }
     }
 
     enum AudioEvidence {
@@ -896,17 +923,59 @@ final class StreamSniffer {
         return inferHeightFromText(url);
     }
 
+    private static boolean isAlphaNum(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+    }
+
+    private static boolean hasTokenIgnoreCase(String text, String token) {
+        int tlen = text.length();
+        int wlen = token.length();
+        if (tlen < wlen) return false;
+        char firstLo = token.charAt(0);
+        char firstHi = (firstLo >= 'a' && firstLo <= 'z') ? (char) (firstLo - 32) : firstLo;
+        for (int i = 0, limit = tlen - wlen; i <= limit; i++) {
+            char c = text.charAt(i);
+            if (c != firstLo && c != firstHi) continue;
+            if (i > 0 && isAlphaNum(text.charAt(i - 1))) continue;
+            if (i + wlen < tlen && isAlphaNum(text.charAt(i + wlen))) continue;
+            if (text.regionMatches(true, i, token, 0, wlen)) return true;
+        }
+        return false;
+    }
+
     /** Extracts resolution height from a URL or Stremio stream label without mistaking "1080p DS4K" for 2160p. */
     static int inferHeightFromText(String text) {
         if (text == null || text.isEmpty()) return 0;
         int bestExplicit = 0;
-        Matcher m = URL_HEIGHT_RE.matcher(text);
-        while (m.find()) {
-            try { bestExplicit = Math.max(bestExplicit, Integer.parseInt(m.group(1))); } catch (NumberFormatException ignored) {}
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if (c < '1' || c > '7') continue;
+            if (i > 0) {
+                char prev = text.charAt(i - 1);
+                if (prev >= '0' && prev <= '9') continue;
+            }
+            int num = c - '0';
+            int j = i + 1;
+            int maxJ = Math.min(len, i + 4);
+            while (j < maxJ) {
+                char d = text.charAt(j);
+                if (d < '0' || d > '9') break;
+                num = num * 10 + (d - '0');
+                j++;
+            }
+            if (j < len) {
+                char p = text.charAt(j);
+                if ((p == 'p' || p == 'P') && (j + 1 == len || !isAlphaNum(text.charAt(j + 1)))) {
+                    if (num == 2160 || num == 1440 || num == 1080 || num == 720 || num == 540 || num == 480 || num == 360) {
+                        if (num > bestExplicit) bestExplicit = num;
+                    }
+                    i = j;
+                }
+            }
         }
         if (bestExplicit > 0) return bestExplicit;
-        String lower = text.toLowerCase(Locale.ROOT);
-        if (lower.matches("(?s).*(?:^|[^a-z0-9])(4k|uhd)(?:[^a-z0-9]|$).*")) return 2160;
+        if (hasTokenIgnoreCase(text, "4k") || hasTokenIgnoreCase(text, "uhd")) return 2160;
         return 0;
     }
 
@@ -914,22 +983,25 @@ final class StreamSniffer {
     static List<String> extractLanguagesFromText(String text) {
         if (text == null || text.isEmpty()) return Collections.emptyList();
         String norm = text.toLowerCase(Locale.ROOT);
-        List<String> out = new ArrayList<>();
-        for (Map.Entry<String, String[]> entry : LANG_CODES.entrySet()) {
-            String canonical = entry.getKey();
-            boolean matched = hasWord(norm, canonical.toLowerCase(Locale.ROOT));
+        List<String> out = new ArrayList<>(4);
+        for (int i = 0; i < LANG_CANONICAL_NAMES.length; i++) {
+            String canonical = LANG_CANONICAL_NAMES[i];
+            boolean matched = hasWord(norm, LANG_CANONICAL_LOWER[i]);
             if (!matched) {
-                for (String alias : entry.getValue()) {
+                String[] aliases = LANG_ALIAS_LISTS[i];
+                for (int j = 0; j < aliases.length; j++) {
+                    String alias = aliases[j];
                     // Require >=3 chars when scanning free-form release titles so 2-letter codes like "hi"/"en"/"pa" don't false-match
                     boolean exactOnly = alias.length() <= 2;
-                    if (exactOnly ? norm.equals(alias) || norm.startsWith(alias + "-") || norm.startsWith(alias + "_")
+                    if (exactOnly ? norm.equals(alias) || (norm.length() > alias.length() && norm.startsWith(alias)
+                                    && (norm.charAt(alias.length()) == '-' || norm.charAt(alias.length()) == '_'))
                                   : hasWord(norm, alias)) {
                         matched = true;
                         break;
                     }
                 }
             }
-            if (matched && !out.contains(canonical)) out.add(canonical);
+            if (matched) out.add(canonical);
         }
         return out;
     }
@@ -1114,26 +1186,24 @@ final class StreamSniffer {
     }
 
     static String isoCode(String preferredLanguage) {
-        if (preferredLanguage == null) return null;
-        String[] aliases = LANG_CODES.get(preferredLanguage);
-        if (aliases != null && aliases.length > 0) return aliases[0];
-        String norm = preferredLanguage.trim().toLowerCase(Locale.ROOT);
-        for (String[] entry : LANG_CODES.values()) {
-            for (String alias : entry) {
-                if (alias.equals(norm)) return entry[0];
-            }
-        }
-        return null;
+        if (preferredLanguage == null || preferredLanguage.isEmpty()) return null;
+        String direct = LANG_EXACT_ISO.get(preferredLanguage);
+        if (direct != null) return direct;
+        return LANG_EXACT_ISO.get(preferredLanguage.trim().toLowerCase(Locale.ROOT));
     }
 
     static String canonicalLanguage(String raw) {
-        if (raw == null) return null;
+        if (raw == null || raw.isEmpty()) return null;
+        String direct = LANG_EXACT_CANONICAL.get(raw);
+        if (direct != null) return direct;
         String norm = raw.trim().toLowerCase(Locale.ROOT);
         if (norm.isEmpty() || "und".equals(norm) || "original".equals(norm) || "default".equals(norm)) return null;
-        for (Map.Entry<String, String[]> entry : LANG_CODES.entrySet()) {
-            if (entry.getKey().toLowerCase(Locale.ROOT).equals(norm)) return entry.getKey();
-            for (String alias : entry.getValue()) {
-                if (hasWord(norm, alias)) return entry.getKey();
+        direct = LANG_EXACT_CANONICAL.get(norm);
+        if (direct != null) return direct;
+        for (int i = 0; i < LANG_CANONICAL_NAMES.length; i++) {
+            String[] aliases = LANG_ALIAS_LISTS[i];
+            for (int j = 0; j < aliases.length; j++) {
+                if (hasWord(norm, aliases[j])) return LANG_CANONICAL_NAMES[i];
             }
         }
         return null;

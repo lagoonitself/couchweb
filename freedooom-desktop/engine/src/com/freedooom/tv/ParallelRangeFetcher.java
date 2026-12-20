@@ -463,19 +463,18 @@ final class ParallelRangeFetcher {
                 if (originalUrl.equals(cachedHeadUrl) && cachedHeadBytes != null
                         && cachedHeadLen > openOffset && cachedHeadTotalLen > CHUNK_SIZE) {
                     int avail = (int) (cachedHeadLen - openOffset);
-                    if (requestedLength <= 0 || requestedLength <= avail) {
-                        hitLen = requestedLength > 0 ? (int) requestedLength : avail;
-                        hitBytes = acquireBuffer();
-                        System.arraycopy(cachedHeadBytes, (int) openOffset, hitBytes, 0, hitLen);
-                        hitTotal = cachedHeadTotalLen;
-                        hitResolved = cachedHeadResolvedUrl;
-                    }
+                    hitLen = requestedLength > 0 ? (int) Math.min(avail, requestedLength) : avail;
+                    hitBytes = acquireBuffer();
+                    System.arraycopy(cachedHeadBytes, (int) openOffset, hitBytes, 0, hitLen);
+                    hitTotal = cachedHeadTotalLen;
+                    hitResolved = cachedHeadResolvedUrl;
                 }
             }
         }
         if (hitBytes != null) {
             resolvedUrl = hitResolved != null && !hitResolved.isEmpty() ? hitResolved : originalUrl;
             totalResourceLength = hitTotal;
+            firstChunkLen = hitLen;
             headCacheHitOffsetLen = hitLen;
             long availFromOffset = Math.max(0L, hitTotal - openOffset);
             bytesRemaining = requestedLength > 0 ? Math.min(requestedLength, availFromOffset) : availFromOffset;
@@ -585,6 +584,7 @@ final class ParallelRangeFetcher {
 
             int slot0Len = (int) Math.min(CHUNK_SIZE, contentLen > 0 ? contentLen : CHUNK_SIZE);
             if (bytesRemaining > 0) slot0Len = (int) Math.min(slot0Len, bytesRemaining);
+            firstChunkLen = slot0Len;
             ChunkSlot slot0 = new ChunkSlot(0L, openOffset, slot0Len);
             slot0.data = acquireBuffer();
 
@@ -660,38 +660,25 @@ final class ParallelRangeFetcher {
 
     private long chunkStartByte(long chunkIdx) {
         if (chunkIdx == 0L) return openOffset;
-        // When chunk 0 came from HeadCache (at offset == 0 or 0 < offset < CHUNK_SIZE), align chunk 1 cleanly after slot 0
-        if (headCacheHitOffsetLen > 0) {
-            return openOffset + headCacheHitOffsetLen + (chunkIdx - 1L) * CHUNK_SIZE;
-        }
-        ChunkSlot s0;
-        synchronized (windowLock) {
-            s0 = slots.get(0L);
-        }
-        if (openOffset > 0 && openOffset < CHUNK_SIZE && s0 != null && s0.expectedLen < CHUNK_SIZE) {
-            return openOffset + s0.expectedLen + (chunkIdx - 1L) * CHUNK_SIZE;
-        }
-        return openOffset + chunkIdx * CHUNK_SIZE;
+        int len0 = firstChunkLen > 0 ? firstChunkLen : CHUNK_SIZE;
+        return openOffset + len0 + (chunkIdx - 1L) * CHUNK_SIZE;
     }
 
+    private int firstChunkLen = 0;
     private int headCacheHitOffsetLen = 0;
 
     private long chunkIndexForReadPos(long pos) {
         long rel = pos - openOffset;
-        if (headCacheHitOffsetLen > 0) {
-            if (rel < headCacheHitOffsetLen) return 0L;
-            return 1L + (rel - headCacheHitOffsetLen) / CHUNK_SIZE;
-        }
-        return rel / CHUNK_SIZE;
+        int len0 = firstChunkLen > 0 ? firstChunkLen : CHUNK_SIZE;
+        if (rel < len0) return 0L;
+        return 1L + (rel - len0) / CHUNK_SIZE;
     }
 
     private int inChunkOffsetForReadPos(long pos, long chunkIdx) {
         long rel = pos - openOffset;
-        if (headCacheHitOffsetLen > 0) {
-            if (chunkIdx == 0L) return (int) rel;
-            return (int) ((rel - headCacheHitOffsetLen) % CHUNK_SIZE);
-        }
-        return (int) (rel % CHUNK_SIZE);
+        if (chunkIdx == 0L) return (int) rel;
+        int len0 = firstChunkLen > 0 ? firstChunkLen : CHUNK_SIZE;
+        return (int) ((rel - len0) % CHUNK_SIZE);
     }
 
     int read(byte[] target, int offset, int length) throws IOException {
@@ -736,14 +723,23 @@ final class ParallelRangeFetcher {
 
         ChunkSlot slot;
         synchronized (windowLock) {
-            slot = slots.get(chunkIdx);
-            if (slot == null) {
+            while (true) {
+                if (closed) return -1;
+                slot = slots.get(chunkIdx);
+                if (slot != null) break;
                 if (totalResourceLength > 0 && readPos >= totalResourceLength) return -1;
                 if (requestedLength > 0 && (readPos - openOffset) >= requestedLength) return -1;
                 fanOutStarted = true;
                 scheduleMoreWorkersLocked();
                 slot = slots.get(chunkIdx);
-                if (slot == null) return -1;
+                if (slot != null) break;
+                if (activeWorkers <= 0) return -1;
+                try {
+                    windowLock.wait(250);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted waiting for chunk slot " + chunkIdx, ie);
+                }
             }
         }
 
@@ -834,6 +830,7 @@ final class ParallelRangeFetcher {
                 recycleBuffer(buf);
             }
             slots.clear();
+            windowLock.notifyAll();
         }
     }
 
@@ -919,6 +916,7 @@ final class ParallelRangeFetcher {
             synchronized (windowLock) {
                 activeWorkers = Math.max(0, activeWorkers - 1);
                 if (fanOutStarted) scheduleMoreWorkersLocked();
+                windowLock.notifyAll();
             }
         }
     }
@@ -960,6 +958,7 @@ final class ParallelRangeFetcher {
             synchronized (windowLock) {
                 activeWorkers = Math.max(0, activeWorkers - 1);
                 scheduleMoreWorkersLocked();
+                windowLock.notifyAll();
             }
         }
     }

@@ -28,12 +28,55 @@
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-tv.apk) | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner, in-app OTA updates |
+| **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-tv.apk) · Downloader code **`6376406`** | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner, in-app OTA updates |
 | **Android Phone & Tablet** | [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-mobile.apk) | Portrait, landscape & tablet responsive touch UI, PiP, in-app OTA updates |
 | **Windows 10 / 11 (x64)** | [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Setup.exe) | One-click installer — bundles Java 21 runtime + `mpv`, in-app OTA updates |
 | **Windows 10 / 11 Portable** | [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Portable.exe) | Run directly from anywhere without installing, self-updating |
 | **Linux Desktop (x64)** | [**`lagoon-desktop-linux.tar.gz`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-desktop-linux.tar.gz) | Includes one-command `./install.sh` + desktop entry, in-app OTA updates |
 | **Update Feed & Checksums** | [**`update.json`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/update.json) · [**`SHA256SUMS.txt`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/SHA256SUMS.txt) | Signed OTA update manifest & SHA-256 verification hashes |
+
+---
+
+## How to Install
+
+### Android TV / Google TV / Fire TV *(No Laptop Needed — ~30 Seconds)*
+
+1. Open the **Google Play Store** (or Amazon Appstore) on your TV and install the free app **Downloader by AFTVnews**.
+2. Open **Downloader** and enter the code **`6376406`** (or `aftv.news/6376406`) in the URL box, then press **Go**.
+3. Wait a few seconds — the latest `lagoon-tv.apk` downloads automatically and opens Android's **Install** prompt.
+4. *(First time only)* If Android asks for permission, click **Settings** → turn on **Allow from this source** for Downloader → press **Back** → click **Install**.
+5. Open **Lagoon Movies** from your TV Apps row!
+
+> **Alternative (Phone → TV):** Install the free **Send Files to TV** app on both your phone and TV, download [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-tv.apk) on your phone, send it to your TV, and click **Install**.
+
+### Android Phone & Tablet
+
+1. Tap [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-mobile.apk) on your phone to download.
+2. Open the downloaded file from your notifications or Files app.
+3. *(First time only)* Allow **Install unknown apps** for your browser/Files app, then tap **Install**.
+
+### Windows 10 / 11
+
+- **Recommended (Installer):** Download and run [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Setup.exe). *(If Windows SmartScreen appears, click **More info** → **Run anyway**.)* Everything (Java 21 + `mpv`) is bundled — no extra setup needed.
+- **Portable (No Install):** Download and double-click [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Portable.exe) from anywhere.
+
+### Linux Desktop
+
+Make sure `electron`, `java` (21+), and `mpv` are installed, then run:
+
+```bash
+curl -fL https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-desktop-linux.tar.gz -o /tmp/lagoon-linux.tar.gz
+tar -xzf /tmp/lagoon-linux.tar.gz -C /tmp
+bash /tmp/lagoon-desktop-linux/install.sh
+```
+
+Launch **Lagoon Movies** from your application menu or run `lagoon` in a terminal.
+
+### Automatic Over-the-Air (OTA) Updates
+
+Once installed (`v2.5.0` or newer), you never need to repeat the manual install steps:
+- Whenever a new version is released, an **Update now** button appears automatically at the top of Lagoon Movies (and anytime under **My Lagoon Movies → Check for updates**).
+- Click **Update now** — Lagoon downloads the new version, verifies its SHA-256 checksum, and installs it directly on your TV, phone, Windows PC, or Linux desktop while keeping your watch history and **My list**.
 
 ---
 

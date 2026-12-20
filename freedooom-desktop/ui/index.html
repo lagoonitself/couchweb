@@ -228,7 +228,16 @@ aside>small:empty,.ep-host:empty,.similar-host:empty{display:none}
 const $=s=>document.querySelector(s), main=$('main'), detail=$('aside'), nav=$('header')
 const tm='/tmdb.'
 const cine='https://v3-cinemeta.strem.io/'
-let films=[],saved=JSON.parse(localStorage.saved||'[]'),tab,prior,epoch=0,request=0,focusBefore
+function parseStoredJson(key,fallback){
+ try{
+  const raw=localStorage.getItem(key)
+  if(!raw)return fallback
+  const parsed=JSON.parse(raw)
+  if(Array.isArray(fallback))return Array.isArray(parsed)?parsed:fallback
+  return parsed&&typeof parsed==='object'&&!Array.isArray(parsed)?parsed:fallback
+ }catch{return fallback}
+}
+let films=[],saved=parseStoredJson('saved',[]),tab,prior,epoch=0,request=0,focusBefore
 let direct=[],providers=[],providerButton,movieSites=[],preferred='Auto'
 let progress={}
 let prefLang=localStorage.prefLang||'Original'
@@ -236,7 +245,7 @@ let activeDetailContext=null
 const detailStack=[]
 let recFeed=null,recDirty=false
 const seriesMetaCache=new Map()
-const origLangCache=JSON.parse(localStorage.origLangCache||'{}')
+const origLangCache=parseStoredJson('origLangCache',{})
 const audioLangs=['Original','Telugu','Tamil','Hindi','Malayalam','Kannada','English','Korean','Japanese','Spanish','French','Marathi','Bengali','Punjabi','Portuguese','German','Italian']
 const regions={English:'US',Korean:'South Korea',Spanish:'Spain',French:'France',Japanese:'Japan'}
 const languages='Telugu Hindi Tamil Malayalam Kannada English Marathi Bengali Punjabi Korean Japanese Spanish French'.split(' ')
@@ -1622,7 +1631,7 @@ function openMovie(m,play=false,returning=false){
   }
   const pk=currentProgressKey()
   const resumeSec=seconds===undefined?(progress[pk]?.seconds||0):seconds
-  if(site!=='DeepSearch'){
+  if(site!=='DeepSearch'&&type!=='series'){
    preferred=localStorage.movieSite=site
   }
   syncPlayButton()

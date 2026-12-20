@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from playwright.async_api import async_playwright, Error
 
 root = Path(__file__).resolve().parents[1]
@@ -62,8 +63,10 @@ async def check(browser, limit, name, url):
                     break
                 await page.wait_for_timeout(500)
             print(name, 'embed' if media!=page.main_frame else 'top', results, flush=True)
+            return any(v not in ('not handled', 'no visible focus') for v in results.values())
         except Error as exc:
             print(name, str(exc).splitlines()[0][:75], flush=True)
+            return False
         finally:
             await ctx.close()
 
@@ -72,8 +75,10 @@ async def main():
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(executable_path=shutil.which('chromium'), args=['--mute-audio'])
         limit = asyncio.Semaphore(3)
-        await asyncio.gather(*(check(browser, limit, *line.split('\t')) for line in links.splitlines()))
+        outcomes = await asyncio.gather(*(check(browser, limit, *line.split('\t')) for line in links.splitlines()))
         await browser.close()
+        if not any(outcomes):
+            sys.exit(1)
 
 
 asyncio.run(main())

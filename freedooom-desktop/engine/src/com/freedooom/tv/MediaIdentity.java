@@ -1,5 +1,6 @@
 package com.freedooom.tv;
 
+import java.text.Normalizer;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
@@ -167,10 +168,15 @@ final class MediaIdentity {
 
     enum Verdict { MATCH, MISMATCH, UNKNOWN }
 
+    private static String stripAccents(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return Normalizer.normalize(text, Normalizer.Form.NFD).replaceAll("\\p{InCombiningDiacriticalMarks}+", "");
+    }
+
     static Set<String> titleTokens(String text) {
         Set<String> out = new HashSet<>();
         if (text == null) return out;
-        String norm = text.toLowerCase(Locale.ROOT)
+        String norm = stripAccents(text).toLowerCase(Locale.ROOT)
             .replace("&", " and ")
             .replaceAll("['\u2019`]", "")
             .replaceAll("[^a-z0-9]+", " ")
@@ -184,6 +190,12 @@ final class MediaIdentity {
                 case "iv": t = "4"; break;
                 case "v": t = "5"; break;
                 case "vi": t = "6"; break;
+                case "vii": t = "7"; break;
+                case "viii": t = "8"; break;
+                case "ix": t = "9"; break;
+                case "x": t = "10"; break;
+                case "xi": t = "11"; break;
+                case "xii": t = "12"; break;
                 default: break;
             }
             out.add(t);
@@ -204,16 +216,22 @@ final class MediaIdentity {
         }
         if (yearStart <= 0) return Verdict.UNKNOWN;
         String namePart = tag.substring(0, yearStart).replaceAll("[\\s(\\[{\\-:]+$", "").trim();
+        String asciiName = stripAccents(namePart);
         int latin = 0;
-        for (int i = 0; i < namePart.length(); i++) {
-            char c = namePart.charAt(i);
+        for (int i = 0; i < asciiName.length(); i++) {
+            char c = asciiName.charAt(i);
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) latin++;
         }
         if (latin < 2) return Verdict.UNKNOWN;
         Set<String> want = titleTokens(title);
         Set<String> got = titleTokens(namePart);
         if (want.isEmpty() || got.isEmpty()) return Verdict.UNKNOWN;
-        if (got.containsAll(want)) return Verdict.MATCH;
+        if (got.containsAll(want)) {
+            for (String t : got) {
+                if (!want.contains(t) && t.matches("[0-9]+")) return Verdict.MISMATCH;
+            }
+            return Verdict.MATCH;
+        }
         Set<String> union = new HashSet<>(want);
         union.addAll(got);
         int common = 0;
@@ -247,20 +265,26 @@ final class MediaIdentity {
 
     /**
      * Returns why a probed movie file is a different film, or null when it may be this one.
-     * A matching embedded title wins over a runtime disagreement (catalog runtimes can be wrong);
+     * A matching embedded title wins over a runtime disagreement (catalog runtimes can be wrong),
+     * unless its embedded year names a different release (remake or sequel years apart);
      * a mismatching title is trusted only when the runtime does not vouch for the file.
      */
     String wrongFilmReason(String containerTitle, long durationSec) {
         if (isSeries()) return null;
+        int tagYear = containerTitleYear(containerTitle);
+        int wantYear = year.length() >= 4 && year.substring(0, 4).matches("[0-9]{4}") ? Integer.parseInt(year.substring(0, 4)) : 0;
         Verdict t = containerTitleVerdict(containerTitle);
-        if (t == Verdict.MATCH) return null;
+        if (t == Verdict.MATCH) {
+            if (tagYear > 0 && wantYear > 0 && Math.abs(tagYear - wantYear) >= 3) {
+                return "file is titled \"" + containerTitle.trim() + "\"";
+            }
+            return null;
+        }
         Verdict r = runtimeVerdict(durationSec);
         if (r == Verdict.MISMATCH) {
             return "runtime " + Math.round(durationSec / 60.0) + " min vs " + runtimeMinutes + " min";
         }
         if (t == Verdict.MISMATCH) {
-            int tagYear = containerTitleYear(containerTitle);
-            int wantYear = year.length() >= 4 && year.substring(0, 4).matches("[0-9]{4}") ? Integer.parseInt(year.substring(0, 4)) : 0;
             boolean yearsDiffer = tagYear > 0 && wantYear > 0 && Math.abs(tagYear - wantYear) >= 2;
             if (r != Verdict.MATCH || yearsDiffer) return "file is titled \"" + containerTitle.trim() + "\"";
         }

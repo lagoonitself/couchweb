@@ -24,17 +24,15 @@ import java.util.concurrent.atomic.AtomicLong;
  * Staged parallel direct-HTTP 4K backend resolver with warm shared thread pools,
  * predictive detail-page/next-episode prefetch, in-flight attachment, and 3-minute LRU cache.
  *
- * Guarantees:
- *   - Never settles early on 1080p while any 4K-capable backend is still running (strict 4K-first).
- *   - Container/manifest-verified 4K + confirmed audio settles in ~120ms (with brief backup grace).
- *   - Predictive prefetch resolves 4K while the user views details -> 0ms resolve when pressing Play.
- *   - Hard deadline (15s) guarantees honest alternatives without ever hanging.
+ * Only verified, seekable UHD with confirmed audio can finish the search immediately.
+ * Otherwise the upgrade budget bounds the wait for alternatives, with a hard deadline
+ * when no seekable, matching result has arrived.
  */
 final class BackendResolver {
-    static final long WIDEN_DELAY_MS = 1400L;
+    static final long WIDEN_DELAY_MS = 850L;
     static final long FAST_SETTLE_MS = 120L;
-    static final long UPGRADE_4K_WAIT_MS = 11500L;
-    static final long MAX_UPGRADE_WALL_MS = 12500L;
+    static final long UPGRADE_4K_WAIT_MS = 650L;
+    static final long MAX_UPGRADE_WALL_MS = 3500L;
     static final long HARD_DEADLINE_MS = 15000L;
     static final long PREFETCH_CACHE_TTL_MS = 3 * 60 * 1000L;
     private static final int MAX_CACHED_OUTCOMES = 8;
@@ -61,13 +59,20 @@ final class BackendResolver {
         final String detail;
         final int candidateCount;
         final StreamSniffer.StreamInfo bestSoFar;
+        final List<StreamSniffer.StreamInfo> streams;
 
         Progress(long attemptId, String headline, String detail, int candidateCount, StreamSniffer.StreamInfo bestSoFar) {
+            this(attemptId, headline, detail, candidateCount, bestSoFar, Collections.emptyList());
+        }
+
+        Progress(long attemptId, String headline, String detail, int candidateCount,
+                 StreamSniffer.StreamInfo bestSoFar, List<StreamSniffer.StreamInfo> streams) {
             this.attemptId = attemptId;
             this.headline = headline;
             this.detail = detail;
             this.candidateCount = candidateCount;
             this.bestSoFar = bestSoFar;
+            this.streams = streams != null ? streams : Collections.emptyList();
         }
     }
 
@@ -81,11 +86,25 @@ final class BackendResolver {
         final List<String> availableLanguages;
         final long elapsedMs;
         final boolean warmHit;
+        final String searchDetails;
+        final Set<String> completedProviders;
+
+        List<StreamSniffer.StreamInfo> playbackQueue() {
+            return StreamSniffer.playbackQueue(streams, identity.requestedLanguage, identity.originalLanguage);
+        }
+
+        boolean needsExtendedSearch() {
+            for (StreamSniffer.StreamInfo s : playbackQueue()) {
+                if (s.containerVerifiedDims && s.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
+                        == StreamSniffer.AudioEvidence.CONFIRMED) return false;
+            }
+            return true;
+        }
 
         Outcome(long attemptId, MediaIdentity identity, List<StreamSniffer.StreamInfo> streams,
                 List<StreamSniffer.SubtitleTrack> subtitles, boolean languageFallback,
                 StreamSniffer.AudioEvidence topEvidence, List<String> availableLanguages,
-                long elapsedMs, boolean warmHit) {
+                long elapsedMs, boolean warmHit, String searchDetails, Set<String> completedProviders) {
             this.attemptId = attemptId;
             this.identity = identity;
             this.streams = streams;
@@ -95,6 +114,8 @@ final class BackendResolver {
             this.availableLanguages = availableLanguages;
             this.elapsedMs = elapsedMs;
             this.warmHit = warmHit;
+            this.searchDetails = searchDetails;
+            this.completedProviders = Collections.unmodifiableSet(new java.util.HashSet<>(completedProviders));
         }
     }
 
@@ -133,17 +154,18 @@ final class BackendResolver {
     // A separate, bounded pass keeps playback and next-episode prefetch independent.
     void refresh(MediaIdentity id, List<StreamSniffer.StreamInfo> existing,
                  List<StreamSniffer.SubtitleTrack> subtitles, Listener listener) {
+        refresh(id, existing, subtitles, Collections.emptySet(), listener);
+    }
+
+    // After an early winner, finish discovery without repeating completed
+    // listings or immediately hitting a server that already returned an error.
+    void refresh(MediaIdentity id, List<StreamSniffer.StreamInfo> existing,
+                 List<StreamSniffer.SubtitleTrack> subtitles, Set<String> completed, Listener listener) {
         cancelRefresh();
         Attempt pass = new Attempt(attemptSeq.incrementAndGet(), id, listener, cacheKey(id), false);
         pass.refresh = true;
-        for (StreamSniffer.SubtitleTrack track : subtitles) {
-            if (pass.seenSubUrls.add(track.url)) pass.collectedSubs.add(track);
-        }
-        for (StreamSniffer.StreamInfo stream : filterLiveStreams(existing)) {
-            if (!health.isMislabeledAudio(id.canonicalTitleId(), stream.url)) {
-                pass.mergedByUrl.put(stream.url, stream);
-            }
-        }
+        pass.completedProviders.addAll(completed);
+        pass.seed(existing, subtitles);
         refreshAttempt = pass;
         pass.run();
     }
@@ -212,19 +234,23 @@ final class BackendResolver {
             CachedOutcome entry = resolvedCache.get(key);
             if (entry == null) return null;
             StreamSniffer.StreamInfo best = entry.outcome.streams.get(0);
-            boolean completeMatch = best.isVerified4K() && best.seekable
-                && entry.outcome.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED;
+            MediaIdentity id = entry.outcome.identity;
+            boolean completeMatch = best.idealFor(id.requestedLanguage, id.originalLanguage);
             if (now - entry.savedAtMs > (completeMatch ? PREFETCH_CACHE_TTL_MS : 15000L)) {
                 resolvedCache.remove(key);
                 return null;
             }
             // Drop stale cache if its top stream was marked dead
-            if (!entry.outcome.streams.isEmpty() && (health.isUrlDead(best.url)
-                    || health.isMislabeledAudio(entry.outcome.identity.canonicalTitleId(), best.url))) {
+            if (health.isUrlDead(best.url) || health.isMislabeledAudio(id.canonicalTitleId(), best.url)) {
                 resolvedCache.remove(key);
                 return null;
             }
-            return entry.outcome;
+            List<StreamSniffer.StreamInfo> live = filterLiveStreams(entry.outcome.streams);
+            live.removeIf(s -> health.isMislabeledAudio(entry.outcome.identity.canonicalTitleId(), s.url));
+            if (live.isEmpty()) return null;
+            StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(live, id.requestedLanguage, id.originalLanguage);
+            return new Outcome(entry.outcome.attemptId, id, ranked.streams, entry.outcome.subtitles,
+                ranked.languageFallback, ranked.topEvidence, ranked.availableLanguages, 0L, true, "", entry.outcome.completedProviders);
         }
     }
 
@@ -245,16 +271,9 @@ final class BackendResolver {
 
         // 1. Instant ~0ms hit from completed predictive prefetch cache (async dispatch so start() returns attemptId first)
         Outcome cached = getFreshCached(key);
-        if (cached != null) {
+        if (cached != null && cached.streams.get(0).idealFor(identity.requestedLanguage, identity.originalLanguage)) {
             cancelPrefetch();
-            long id = attemptSeq.incrementAndGet();
-            Outcome instant = new Outcome(id, identity, filterLiveStreams(cached.streams), cached.subtitles,
-                cached.languageFallback, cached.topEvidence, cached.availableLanguages, 0L, true);
-            if (!instant.streams.isEmpty()) {
-                if (listener != null) SHARED_PROVIDER_POOL.execute(() -> listener.onComplete(instant));
-                return id;
-            }
-            invalidateCache(identity);
+            return deliverCached(identity, listener, cached);
         }
 
         // 2. Seamless in-flight attachment: reuse an already-running prefetch for this exact title/audio!
@@ -266,15 +285,9 @@ final class BackendResolver {
                 return pf.attemptId;
             }
             // Race: prefetch just finished while attaching -> serve cached immediately
-            Outcome justCached = getFreshCached(key);
-            if (justCached != null && !justCached.streams.isEmpty()) {
-                long id = attemptSeq.incrementAndGet();
-                Outcome instant = new Outcome(id, identity, filterLiveStreams(justCached.streams), justCached.subtitles,
-                    justCached.languageFallback, justCached.topEvidence, justCached.availableLanguages, 0L, true);
-                if (!instant.streams.isEmpty()) {
-                    if (listener != null) SHARED_PROVIDER_POOL.execute(() -> listener.onComplete(instant));
-                    return id;
-                }
+            cached = getFreshCached(key);
+            if (cached != null && cached.streams.get(0).idealFor(identity.requestedLanguage, identity.originalLanguage)) {
+                return deliverCached(identity, listener, cached);
             }
         } else {
             cancelPrefetch();
@@ -282,15 +295,26 @@ final class BackendResolver {
 
         long id = attemptSeq.incrementAndGet();
         Attempt attempt = new Attempt(id, identity, listener, key, false);
+        // Partial prefetch is a fallback, never the end of a new search.
+        if (cached != null) attempt.seed(cached.streams, cached.subtitles);
         activeAttempt = attempt;
         attempt.run();
+        return id;
+    }
+
+    private long deliverCached(MediaIdentity identity, Listener listener, Outcome cached) {
+        long id = attemptSeq.incrementAndGet();
+        Outcome instant = new Outcome(id, identity, cached.streams, cached.subtitles,
+            cached.languageFallback, cached.topEvidence, cached.availableLanguages, 0L, true, "", cached.completedProviders);
+        if (listener != null) SHARED_PROVIDER_POOL.execute(() -> listener.onComplete(instant));
         return id;
     }
 
     private List<StreamSniffer.StreamInfo> filterLiveStreams(List<StreamSniffer.StreamInfo> in) {
         List<StreamSniffer.StreamInfo> out = new ArrayList<>(in.size());
         for (StreamSniffer.StreamInfo s : in) {
-            if (s != null && !health.isUrlDead(s.url)) out.add(s);
+            if (s != null && !health.isUrlDead(s.url)
+                    && StreamBackend.StremioProvider.expirySeconds(s.url) > System.currentTimeMillis() / 1000L) out.add(s);
         }
         return out;
     }
@@ -344,6 +368,7 @@ final class BackendResolver {
         volatile Listener listener;
         volatile boolean silentPrefetch;
         boolean refresh;
+        final Set<String> completedProviders = new java.util.HashSet<>();
         final long startedAtMs = System.currentTimeMillis();
         final AtomicBoolean done = new AtomicBoolean(false);
         final AtomicBoolean widened = new AtomicBoolean(false);
@@ -356,6 +381,11 @@ final class BackendResolver {
         final List<StreamBackend.Provider> stage2 = new ArrayList<>();
         final Set<String> runningNames = Collections.newSetFromMap(new ConcurrentHashMap<>());
         final Set<String> running4KProviders = Collections.newSetFromMap(new ConcurrentHashMap<>());
+        boolean recheckingUhd;
+        String recheckedUrl;
+        int timeouts;
+        int errors;
+        int unverified;
         String rememberedId;
         boolean warmHit;
         ScheduledFuture<?> settleTask;
@@ -370,6 +400,22 @@ final class BackendResolver {
             this.silentPrefetch = silentPrefetch;
         }
 
+        // A new probe replaces stale seek evidence for an existing URL. Only merge
+        // duplicates from the current pass with each other.
+        final Set<String> seededUrls = new java.util.HashSet<>();
+
+        void seed(List<StreamSniffer.StreamInfo> streams, List<StreamSniffer.SubtitleTrack> subtitles) {
+            for (StreamSniffer.SubtitleTrack track : subtitles) {
+                if (seenSubUrls.add(track.url)) collectedSubs.add(track);
+            }
+            for (StreamSniffer.StreamInfo stream : filterLiveStreams(streams)) {
+                if (!health.isMislabeledAudio(identity.canonicalTitleId(), stream.url)) {
+                    seededUrls.add(stream.url);
+                    mergedByUrl.put(stream.url, stream);
+                }
+            }
+        }
+
         synchronized boolean attachListener(Listener newListener) {
             if (done.get()) return false;
             this.listener = newListener;
@@ -381,11 +427,11 @@ final class BackendResolver {
         synchronized void run() {
             List<StreamBackend.Provider> eligible = new ArrayList<>();
             for (StreamBackend.Provider p : providers) {
-                if (!p.spec().supports(identity)) continue;
+                if (!p.spec().supports(identity) || completedProviders.contains(p.spec().id)) continue;
                 if (!refresh && health.isInCooldown(p.spec().id)) continue;
                 eligible.add(p);
             }
-            if (eligible.isEmpty()) {
+            if (eligible.isEmpty() && !refresh) {
                 for (StreamBackend.Provider p : providers) {
                     if (p.spec().supports(identity)) eligible.add(p);
                 }
@@ -410,14 +456,8 @@ final class BackendResolver {
                     }
                 }
             }
-            if (warmProvider != null && warmProvider.spec().supports4K) {
-                // Remembered 4K-capable winner gets instant Stage-0 priority
-                stage1.add(warmProvider);
-                for (StreamBackend.Provider p : eligible) {
-                    if (p != warmProvider) stage2.add(p);
-                }
-            } else if (warmProvider != null) {
-                // Remembered 1080p winner (e.g. VegaPlay) STILL races alongside Stage-1 4K backends so 4K is never skipped
+            if (warmProvider != null) {
+                // Remembered winners still race the other first-stage UHD providers.
                 stage1.add(warmProvider);
                 for (StreamBackend.Provider p : eligible) {
                     if (p == warmProvider) continue;
@@ -497,7 +537,11 @@ final class BackendResolver {
         private synchronized void onProviderDone(StreamBackend.Provider p, StreamBackend.FetchResult res) {
             if (done.get()) return;
             if (res != null) {
-                if (res.failed) {
+                if (res.status == StreamBackend.FetchResult.Status.TIMEOUT) timeouts++;
+                else if (res.status != StreamBackend.FetchResult.Status.UNVERIFIED) completedProviders.add(p.spec().id);
+                if (res.status == StreamBackend.FetchResult.Status.UNVERIFIED) unverified++;
+                if (res.failed || res.status == StreamBackend.FetchResult.Status.TIMEOUT) {
+                    if (res.failed) errors++;
                     health.recordFailure(p.spec().id);
                 } else if (res.streams.isEmpty()) {
                     health.recordEmpty(p.spec().id, res.elapsedMs);
@@ -514,67 +558,92 @@ final class BackendResolver {
                     for (StreamSniffer.StreamInfo s : res.streams) {
                         if (s == null || s.url == null) continue;
                         StreamSniffer.StreamInfo prev = mergedByUrl.get(s.url);
-                        mergedByUrl.put(s.url, prev == null ? s : prev.merge(s));
+                        mergedByUrl.put(s.url, seededUrls.remove(s.url) || prev == null ? s : prev.merge(s));
                     }
                 }
             }
-            int remaining = inFlight.decrementAndGet();
-            if (refresh) {
-                if (remaining == 0) complete();
-                return;
-            }
+            inFlight.decrementAndGet();
+            evaluateResults();
+        }
 
-            StreamSniffer.RankedResult ranked = snapshotRanked();
-            emitProgress(null);
-
-            if (!ranked.streams.isEmpty()) {
-                StreamSniffer.StreamInfo top = ranked.streams.get(0);
-                boolean audioOk = ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED
-                    || (!identity.wantsSpecificLanguage() && identity.originalLanguage.isEmpty()
-                        && ranked.topEvidence != StreamSniffer.AudioEvidence.MISMATCH);
-                boolean goodQuality = top.effectiveHeight() >= 720 || top.effectiveHeight() == 0;
-                boolean waitingFor4K = !running4KProviders.isEmpty() || (!widened.get() && has4KInStage2());
-                if (audioOk && goodQuality) {
-                    if (top.isVerified4K() && top.seekable) {
-                        // True container/manifest-verified SEEKABLE 4K + confirmed audio! Settle immediately (brief grace if sole stream)
-                        long backupWait = (ranked.streams.size() < 2 && remaining > 0)
-                            ? Math.min(Math.max(fastSettleMs, 450L), upgradeWaitMs)
-                            : fastSettleMs;
-                        scheduleSettle(backupWait);
-                    } else if (top.is4K() && top.seekable && !waitingFor4K) {
-                        scheduleSettle(fastSettleMs);
-                    } else if (waitingFor4K) {
-                        // Strict seekable-4K-first rule: keep waiting while any 4K-capable backend is still resolving!
-                        long elapsed = System.currentTimeMillis() - startedAtMs;
-                        long remainingBudget = Math.max(fastSettleMs, Math.min(upgradeWaitMs, MAX_UPGRADE_WALL_MS - elapsed));
-                        scheduleSettle(remainingBudget);
-                    } else if (warmHit || (remaining == 0 && (widened.get() || stage2.isEmpty()))) {
-                        scheduleSettle(fastSettleMs);
-                    } else {
-                        scheduleSettle(fastSettleMs);
+        // A server may refuse ranges during the initial burst and accept them
+        // moments later. Recheck one confirmed UHD match after that burst, within
+        // the existing attempt deadline. Never promote a link on its label alone.
+        private void recheckUhd(StreamSniffer.RankedResult ranked) {
+            if (recheckedUrl != null || hasIdealMatch(ranked)) return;
+            for (StreamSniffer.StreamInfo candidate : ranked.streams) {
+                if (candidate.seekStatus != StreamSniffer.SeekStatus.REJECTED
+                        || candidate.hls || candidate.dash || candidate.fileSizeBytes <= 65536L
+                        || !candidate.isVerified4K() || seededUrls.contains(candidate.url)
+                        || StreamSniffer.isKnownUnseekableUrl(candidate.url)
+                        || candidate.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
+                            != StreamSniffer.AudioEvidence.CONFIRMED) continue;
+                recheckedUrl = candidate.url;
+                recheckingUhd = true;
+                futures.add(SHARED_PROVIDER_POOL.submit(() -> {
+                    boolean verified = false;
+                    try {
+                        Thread.sleep(400L);
+                        if (!done.get()) {
+                            verified = StreamSniffer.canReadOffset(candidate.url, candidate.headers,
+                                candidate.fileSizeBytes, 2000);
+                        }
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        synchronized (Attempt.this) {
+                            recheckingUhd = false;
+                            if (!done.get()) {
+                                if (verified) {
+                                    synchronized (mergedByUrl) {
+                                        StreamSniffer.StreamInfo current = mergedByUrl.get(candidate.url);
+                                        if (current != null && current.fileSizeBytes == candidate.fileSizeBytes
+                                                && current.headers.equals(candidate.headers)) {
+                                            mergedByUrl.put(candidate.url, current.withSeekable(true));
+                                        }
+                                    }
+                                }
+                                evaluateResults();
+                            }
+                        }
                     }
-                }
-            }
-
-            if (remaining <= 0) {
-                if (!widened.get() && !stage2.isEmpty() && !hasIdealMatch(ranked)) {
-                    widenToStage2();
-                } else if (inFlight.get() <= 0) {
-                    complete();
-                }
+                }));
+                break;
             }
         }
 
-        private boolean has4KInStage2() {
-            for (StreamBackend.Provider p : stage2) if (p.spec().supports4K) return true;
-            return false;
+        private void evaluateResults() {
+            int remaining = inFlight.get();
+            StreamSniffer.RankedResult ranked = snapshotRanked();
+            recheckUhd(ranked);
+            if (refresh) {
+                emitProgress(null);
+                if (remaining == 0 && !recheckingUhd) complete();
+                return;
+            }
+            emitProgress(null);
+
+            if (hasIdealMatch(ranked)) {
+                if (remaining == 0) complete();
+                else scheduleSettle(ranked.streams.size() > 1 ? fastSettleMs : Math.min(450L, upgradeWaitMs));
+                return;
+            }
+            if (remaining == 0) {
+                if (!widened.get() && !stage2.isEmpty()) widenToStage2();
+                else if (!recheckingUhd) complete();
+                return;
+            }
+            if (!ranked.streams.isEmpty() && ranked.streams.get(0).containerVerifiedDims
+                    && ranked.streams.get(0).canPrepare(identity.requestedLanguage, identity.originalLanguage)
+                    && ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
+                long elapsed = System.currentTimeMillis() - startedAtMs;
+                scheduleSettle(Math.max(fastSettleMs, Math.min(upgradeWaitMs, Math.max(fastSettleMs, MAX_UPGRADE_WALL_MS - elapsed))));
+            }
         }
 
         private boolean hasIdealMatch(StreamSniffer.RankedResult ranked) {
-            if (ranked.streams.isEmpty()) return false;
-            StreamSniffer.StreamInfo top = ranked.streams.get(0);
-            if (ranked.topEvidence == StreamSniffer.AudioEvidence.MISMATCH || ranked.languageFallback) return false;
-            return top.seekable && (top.isVerified4K() || (warmHit && top.is4K()));
+            return !ranked.streams.isEmpty() && ranked.streams.get(0).idealFor(
+                identity.requestedLanguage, identity.originalLanguage);
         }
 
         private synchronized void scheduleSettle(long delayMs) {
@@ -600,7 +669,9 @@ final class BackendResolver {
             Listener l = listener;
             if (done.get() || l == null || silentPrefetch) return;
             StreamSniffer.RankedResult ranked = snapshotRanked();
-            StreamSniffer.StreamInfo top = ranked.streams.isEmpty() ? null : ranked.streams.get(0);
+            List<StreamSniffer.StreamInfo> queue = StreamSniffer.playbackQueue(ranked.streams,
+                identity.requestedLanguage, identity.originalLanguage);
+            StreamSniffer.StreamInfo top = queue.isEmpty() ? null : queue.get(0);
             String headline;
             if (overrideHeadline != null) {
                 headline = overrideHeadline;
@@ -608,25 +679,34 @@ final class BackendResolver {
                 headline = identity.wantsSpecificLanguage()
                     ? ("Finding " + identity.requestedLanguage + " 4K stream…")
                     : "Finding verified 4K stream…";
-            } else if (ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
-                headline = "Ready: " + top.displayBadge(identity.requestedLanguage)
+            } else if (top.audioEvidence(identity.requestedLanguage, identity.originalLanguage) == StreamSniffer.AudioEvidence.CONFIRMED) {
+                headline = "Found " + top.displayBadge(identity.requestedLanguage)
                     + ((!top.isVerified4K() || !top.seekable) && !running4KProviders.isEmpty() ? " · finding seekable 4K…" : "");
             } else {
                 headline = "Found " + top.displayBadge("Original") + " · verifying audio…";
             }
             String detail = runningNames.isEmpty()
-                ? (top != null ? "Launching 4K Native TV Player…" : "Checking free backends…")
+                ? (top != null ? "Starting playback…" : "Checking free backends…")
                 : ("Querying " + String.join(", ", runningNames));
-            l.onProgress(new Progress(attemptId, headline, detail, ranked.streams.size(), top));
+            l.onProgress(new Progress(attemptId, headline, detail, queue.size(), top, ranked.streams));
         }
 
         void finishNow() {
             if (done.get()) return;
             StreamSniffer.RankedResult ranked = snapshotRanked();
-            if (!ranked.streams.isEmpty()) complete();
+            if (!StreamSniffer.playbackQueue(ranked.streams, identity.requestedLanguage, identity.originalLanguage).isEmpty()) complete();
         }
 
-        void complete() {
+        private String searchDetails() {
+            int slow = timeouts + inFlight.get();
+            List<String> reasons = new ArrayList<>();
+            if (slow > 0) reasons.add(slow + " timed out");
+            if (errors > 0) reasons.add(errors + " failed");
+            if (unverified > 0) reasons.add(unverified + " returned unverified links");
+            return reasons.isEmpty() ? "" : "\nProviders · " + String.join(" · ", reasons);
+        }
+
+        synchronized void complete() {
             if (!done.compareAndSet(false, true)) return;
             StreamSniffer.RankedResult ranked = snapshotRanked();
             List<StreamSniffer.SubtitleTrack> subs = new ArrayList<>(collectedSubs);
@@ -641,9 +721,9 @@ final class BackendResolver {
                 ranked.topEvidence,
                 ranked.availableLanguages,
                 elapsed,
-                warmHit
+                warmHit, searchDetails(), completedProviders
             );
-            if (!ranked.streams.isEmpty()) {
+            if (!StreamSniffer.playbackQueue(ranked.streams, identity.requestedLanguage, identity.originalLanguage).isEmpty()) {
                 putCached(cacheKey, outcome);
                 // Proactively pre-warm HEAD (0..768 KB) + TAIL (EOF-256 KB MKV Cues) in RAM when prefetch completes
                 // so pressing Play starts 4K playback with 0 serial startup network round trips!

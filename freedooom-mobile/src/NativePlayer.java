@@ -71,10 +71,19 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     private boolean manualAudioOverride;
     private boolean reportedAudioNotice;
     private boolean unsupportedAudioFailoverSent;
+    private boolean undecodableAudioFailoverSent;
     private boolean healthyConfirmed;
     private boolean rendered;
+    private final boolean strictPlayback;
+    private String requiredLanguage;
+    private String selectedLanguage;
+    private boolean manualVideoOverride;
+    private boolean authorized, rejected, released;
+    private boolean playRequested = true;
     private long firstFramePositionMs = -1L;
     private long firstFrameElapsedMs = -1L;
+    private long lastHealthyTickPosMs = -1L;
+    private long healthyPlayingMs = 0L;
     private int lastErrorCode = 0;
     private String activeAudioLabel = "";
     private boolean activeAudioUnverified;
@@ -90,6 +99,8 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     private long rebufferWindowTotalMs = 0L;
     private int rebufferWindowCount = 0;
     private boolean seekInProgress;
+    private boolean userAdjustedPlayback;
+    private final long savedResumeMs;
     private long seekStartedElapsedMs = 0L;
     private long seekFromSec = 0L;
     private long seekTargetSec = 0L;
@@ -134,10 +145,12 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             refresh();
             long pos = engine.getCurrentPosition();
             long dur = engine.getDuration();
-            if (rendered && !healthyConfirmed && engine.isPlaying() && firstFramePositionMs >= 0L) {
-                long advanced = pos - firstFramePositionMs;
+            if (hasRenderedFirstFrame() && !healthyConfirmed && engine.isPlaying() && firstFramePositionMs >= 0L) {
+                long delta = lastHealthyTickPosMs >= 0L ? (pos - lastHealthyTickPosMs) : 0L;
+                lastHealthyTickPosMs = pos;
+                if (delta > 0L && delta <= 2500L) healthyPlayingMs += delta;
                 long wall = SystemClock.uptimeMillis() - firstFrameElapsedMs;
-                if (advanced >= HEALTHY_ADVANCE_MS || (advanced >= 3500L && wall >= HEALTHY_ADVANCE_MS)) {
+                if (healthyPlayingMs >= HEALTHY_ADVANCE_MS || (healthyPlayingMs >= 3500L && wall >= HEALTHY_ADVANCE_MS)) {
                     healthyConfirmed = true;
                     long totalMs = playPressedElapsedMs > 0 ? (SystemClock.uptimeMillis() - playPressedElapsedMs) : 0L;
                     Runtime rt = Runtime.getRuntime();
@@ -150,7 +163,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                         + " cdnMbps=" + String.format(Locale.ROOT, "%.1f", lastParallelMbps)
                         + " workers=" + lastParallelWorkers
                         + " heap=" + heapUsedMb + "/" + heapMaxMb + "MB");
-                    activity.onPlaybackHealthy(NativePlayer.this);
+                    post(() -> activity.onPlaybackHealthy(NativePlayer.this));
                 }
             }
             if (seekInProgress && engine.getPlaybackState() == Player.STATE_READY && engine.isPlaying()
@@ -165,13 +178,13 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 seekStartedElapsedMs = 0L;
             }
             if (engine.isPlaying() && Math.abs(pos - lastSaved) >= 10000L) save(false);
-            if (!nextEpisodeLabel.isEmpty() && !nextPrefetchSent && rendered && dur > 60000L
+            if (!nextEpisodeLabel.isEmpty() && !nextPrefetchSent && hasRenderedFirstFrame() && dur > 60000L
                     && (pos >= dur - 90000L || pos * 100L / dur >= 80L)) {
                 nextPrefetchSent = true;
                 activity.prefetchNextEpisodeIfReady(NativePlayer.this);
             }
             if (!nextEpisodeLabel.isEmpty() && !nextCountdownCancelled && !nextCountdownActive
-                    && rendered && dur > 60000L && pos >= dur - 20000L) {
+                    && hasRenderedFirstFrame() && dur > 60000L && pos >= dur - 11000L) {
                 startNextEpisodeCountdown(10);
             }
             postDelayed(this, 500);
@@ -205,7 +218,11 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         this.originalLanguage = originalLanguage != null ? originalLanguage : "";
         this.expectedAudioEvidence = expectedAudioEvidence != null ? expectedAudioEvidence : StreamSniffer.AudioEvidence.UNVERIFIED;
         this.canonicalTitleId = canonicalTitleId != null ? canonicalTitleId : "";
-        this.savedManualAudio = savedManualAudio != null ? savedManualAudio : "";
+        // A newly requested language supersedes the last manual track for this title.
+        this.strictPlayback = movie.optBoolean("strictPlayback", false);
+        this.requiredLanguage = StreamSniffer.wantedLanguage(this.preferredLanguage, this.originalLanguage);
+        this.savedManualAudio = requiredLanguage.isEmpty() && savedManualAudio != null ? savedManualAudio : "";
+        this.savedResumeMs = resume;
         this.nextEpisodeLabel = nextEpisodeLabel != null ? nextEpisodeLabel : "";
         this.attemptId = attemptId;
         this.playPressedElapsedMs = playPressedElapsedMs;
@@ -218,7 +235,11 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
-        timeout = () -> activity.nativeError(this, 0);
+        timeout = () -> {
+            Log.w(TAG, "Buffering timeout · not ready after " + (seekInProgress ? 18 : 10) + "s (cdnMbps="
+                + String.format(Locale.ROOT, "%.1f", lastParallelMbps) + ", workers=" + lastParallelWorkers + ")");
+            activity.nativeError(this, 0);
+        };
         setBackgroundColor(0xff000000);
         video = new SurfaceView(activity);
         addView(video);
@@ -332,10 +353,9 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         }
             .setEnableDecoderFallback(true)
             .forceEnableMediaCodecAsynchronousQueueing();
-        String streamUrl = movie.optString("stream");
         boolean streamSeekable = movie.optBoolean("seekable", true);
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory();
-        if (!streamSeekable || streamUrl.contains("video-downloads.googleusercontent.com")) {
+        if (!streamSeekable) {
             extractors.setMatroskaExtractorFlags(MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES);
         }
         DataSource.Factory accelerated = new ParallelRangeDataSource.Factory(
@@ -346,17 +366,19 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         engine = new ExoPlayer.Builder(activity, renderersFactory)
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setHandleAudioBecomingNoisy(true)
             .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(new StripPrefixDataSource.Factory(accelerated), extractors))
             .build();
-        video.setKeepScreenOn(true);
         acquireWifiLock(activity);
         engine.addAnalyticsListener(new AnalyticsListener() {
             @Override public void onAudioInputFormatChanged(EventTime time, Format format, DecoderReuseEvaluation reuse) {
+                checkInputSoon();
                 Log.i(TAG, "Audio input lang=" + format.language + " label=" + format.label
                     + " mime=" + format.sampleMimeType + " ch=" + format.channelCount);
             }
             @Override public void onVideoInputFormatChanged(EventTime time, Format format, DecoderReuseEvaluation reuse) {
+                checkInputSoon();
                 Log.i(TAG, "Video input " + format.width + "x" + format.height
                     + " mime=" + format.sampleMimeType + " bitrate=" + format.bitrate);
             }
@@ -404,7 +426,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             }
             if (!configs.isEmpty()) itemBuilder.setSubtitleConfigurations(configs);
         }
-        engine.setMediaItem(itemBuilder.build(), resume);
+        engine.setMediaItem(itemBuilder.build(), streamSeekable ? resume : 0L);
         if (initialNotice != null && !initialNotice.isEmpty()) {
             reportedAudioNotice = true;
             showNotice(initialNotice, 8000L);
@@ -466,9 +488,9 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         Log.i(TAG, "Notice: " + message);
     }
 
-    void setSources(JSONArray labels, int activeIndex) {
+    void setSources(JSONArray labels, int activeIndex, String languages) {
         try {
-            state.put("sources", labels).put("sourcesIndex", activeIndex);
+            state.put("sources", labels).put("sourcesIndex", activeIndex).put("sourceLanguages", languages);
             refresh();
         } catch (JSONException ignored) {}
     }
@@ -508,7 +530,18 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     }
 
     boolean hasRenderedFirstFrame() {
-        return rendered;
+        return rendered && (!strictPlayback || authorized);
+    }
+
+    boolean canUpgrade() {
+        return !userAdjustedPlayback && !manualAudioOverride && !seekInProgress && !controls.choosing()
+            && engine.getPlayWhenReady() && engine.getPlaybackState() != Player.STATE_ENDED
+            && (!rendered || SystemClock.uptimeMillis() - firstFrameElapsedMs <= 30000L);
+    }
+
+    StreamSniffer.StreamInfo observedSource(StreamSniffer.StreamInfo listed) {
+        VideoSize size = engine.getVideoSize();
+        return listed.withPlayback(size.width, size.height, isSeekable());
     }
 
     boolean isSeekable() {
@@ -519,21 +552,84 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         return lastErrorCode;
     }
 
+    // Prepare paused. Media3 can initially select the default dub, even after a
+    // language preference was supplied. Require the decoder input and timeline.
+    private final Runnable validateInput = () -> validatePlayback(false);
+    private final Runnable rejectInvalidInput = () -> validatePlayback(true);
+    private boolean validationPending;
+
+    private void checkInputSoon() {
+        if (!strictPlayback || released || rejected) return;
+        removeCallbacks(validateInput);
+        post(validateInput);
+    }
+
+    @Override public void onEvents(Player player, Player.Events events) {
+        if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_TRACKS_CHANGED,
+                Player.EVENT_TIMELINE_CHANGED, Player.EVENT_VIDEO_SIZE_CHANGED)) checkInputSoon();
+    }
+
+    private void holdPlayback() {
+        authorized = false;
+        engine.pause();
+        engine.setVolume(0f);
+    }
+
+    private void validatePlayback(boolean finalCheck) {
+        if (released || rejected || !strictPlayback) return;
+        if (finalCheck) validationPending = false;
+        if (engine.getPlaybackState() != Player.STATE_READY) return;
+        Format audio = engine.getAudioFormat();
+        Format picture = engine.getVideoFormat();
+        String actual = verifiedFormatLanguage(audio);
+        VideoSize size = engine.getVideoSize();
+        String reason = audio == null ? "No playable audio track" : StreamSniffer.selectedPlaybackFailure(
+            requiredLanguage, selectedLanguage, actual, picture == null ? 0 : picture.width,
+            picture == null ? 0 : picture.height, size.width, size.height, engine.isCurrentMediaItemSeekable());
+        if (reason == null) {
+            removeCallbacks(rejectInvalidInput);
+            validationPending = false;
+            if (!authorized) {
+                authorized = true;
+                engine.setVolume(1f);
+                if (playRequested) engine.play();
+            }
+            return;
+        }
+        holdPlayback();
+        if (!finalCheck) {
+            // Track selection, decoder format and timeline events can arrive separately.
+            if (!validationPending) {
+                validationPending = true;
+                postDelayed(rejectInvalidInput, 1000L);
+            }
+            return;
+        }
+        rejected = true;
+        Log.i(TAG, "Skipping source · " + reason);
+        activity.nativeRequirementFailed(this, reason);
+    }
+
     void start() {
+        if (strictPlayback) engine.setVolume(0f);
         engine.prepare();
-        engine.play();
+        if (!strictPlayback) engine.play();
         post(tick);
     }
 
     void pause() {
+        playRequested = false;
         engine.pause();
         save(false);
     }
 
     private void save(boolean finished) {
-        if (!rendered || engine.getDuration() <= 0) return;
+        if (!hasRenderedFirstFrame() || engine.getDuration() <= 0) return;
         long position = engine.getCurrentPosition();
         long duration = engine.getDuration();
+        // A non-seekable fallback starts at zero. Preserve the existing bookmark
+        // until playback catches up or another source can resume from it.
+        if (!engine.isCurrentMediaItemSeekable() && position < savedResumeMs) return;
         lastSaved = position;
         boolean completed = position >= duration - 15000L || (duration > 0 && position * 100L / duration >= 95L);
         long seconds = position < 5000L || completed ? 0L : position / 1000L;
@@ -541,6 +637,9 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     }
 
     void release() {
+        released = true;
+        removeCallbacks(validateInput);
+        removeCallbacks(rejectInvalidInput);
         save(true);
         removeCallbacks(timeout);
         removeCallbacks(tick);
@@ -608,7 +707,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                     rebufferWindowCount++;
                 }
             }
-            postDelayed(timeout, rendered ? 10000L : 10000L);
+            postDelayed(timeout, seekInProgress ? 18000L : 10000L);
         } else {
             if (seekInProgress && s == Player.STATE_READY) {
                 long seekMs = seekStartedElapsedMs > 0L ? (now - seekStartedElapsedMs) : 0L;
@@ -686,9 +785,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
     /** Returns canonical language if ExoPlayer Format carries trustworthy evidence; null for und/blank/Original/Default. */
     private static String verifiedFormatLanguage(Format f) {
         if (f == null) return null;
-        String byLang = StreamSniffer.canonicalLanguage(f.language);
-        if (byLang != null) return byLang;
-        return StreamSniffer.canonicalLanguage(f.label);
+        return StreamSniffer.trackLanguage(f.language, f.label);
     }
 
     private static String audioDisplayName(Format f, int ordinal) {
@@ -714,11 +811,16 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 String label;
                 if (type == C.TRACK_TYPE_VIDEO) {
                     if (f.height <= 0 && f.width <= 0) continue;
+                    if (strictPlayback && !StreamSniffer.meetsVideoMinimum(f.width, f.height)) continue;
                     String qTag = qualityTagFor(f.width, f.height);
                     label = (!qTag.isEmpty() ? qTag + "  (" : "") + f.width + "x" + f.height + (!qTag.isEmpty() ? ")" : "");
                 } else if (type == C.TRACK_TYPE_AUDIO) {
                     label = audioDisplayName(f, options.size() + 1);
+                    String codec = StreamSniffer.audioCodecName(f.sampleMimeType);
+                    if (!codec.isEmpty()) label += "  ·  " + codec;
                     if (f.channelCount > 0) label += "  " + f.channelCount + "ch";
+                    if (f.bitrate > 0) label += "  " + f.bitrate / 1000 + " kbps";
+                    if (secondaryAudio(f)) label += "  ·  Secondary";
                 } else {
                     label = f.label;
                     if (label == null || label.isEmpty()) {
@@ -732,9 +834,18 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 for (int j = 0; j < options.size(); j++) {
                     if (options.get(j).label.equals(label)) duplicate = j;
                 }
+                if (duplicate >= 0 && type == C.TRACK_TYPE_AUDIO) {
+                    label += "  ·  Track " + (options.size() + 1);
+                    duplicate = -1;
+                }
+                if (duplicate >= 0 && type == C.TRACK_TYPE_VIDEO
+                        && f.bitrate > options.get(duplicate).format().bitrate) {
+                    options.set(duplicate, new Choice(group, i, label));
+                    continue;
+                }
                 Choice item = new Choice(group, i, label);
                 if (duplicate < 0) options.add(item);
-                else if (group.isTrackSelected(i)) options.set(duplicate, item);
+                else if (type != C.TRACK_TYPE_VIDEO && group.isTrackSelected(i)) options.set(duplicate, item);
             }
         }
         if (type == C.TRACK_TYPE_VIDEO) {
@@ -754,18 +865,25 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             labels.put(type == C.TRACK_TYPE_VIDEO ? "Best (Auto)" : "Off");
             selected = 0;
         }
-        boolean auto = type == C.TRACK_TYPE_VIDEO && engine.getTrackSelectionParameters().overrides.values()
-            .stream().noneMatch(o -> o.getType() == C.TRACK_TYPE_VIDEO);
+        boolean auto = type == C.TRACK_TYPE_VIDEO && (strictPlayback ? !manualVideoOverride : engine.getTrackSelectionParameters().overrides.values()
+            .stream().noneMatch(o -> o.getType() == C.TRACK_TYPE_VIDEO));
         if (type == C.TRACK_TYPE_AUDIO) {
+            selectedLanguage = null;
             activeAudioLabel = "";
             activeAudioUnverified = false;
         }
+        java.util.Set<String> languages = new java.util.LinkedHashSet<>();
         for (Choice item : options) {
+            if (type == C.TRACK_TYPE_AUDIO) {
+                String lang = verifiedFormatLanguage(item.format());
+                if (lang != null) languages.add(lang);
+            }
             if (!auto && item.group.isTrackSelected(item.index)) selected = labels.length();
             if (type == C.TRACK_TYPE_AUDIO && item.group.isTrackSelected(item.index)) {
                 String verified = verifiedFormatLanguage(item.format());
                 if (verified != null) {
-                    activeAudioLabel = verified;
+                    selectedLanguage = verified;
+                    activeAudioLabel = item.label;
                     activeAudioUnverified = false;
                 } else {
                     activeAudioLabel = "Audio unverified";
@@ -774,6 +892,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             }
             labels.put(item.label);
         }
+        if (type == C.TRACK_TYPE_AUDIO) state.put("currentLanguages", String.join(", ", languages));
         choices.addAll(options);
         state.put(key, labels).put(key + "Index", selected);
         return options.size();
@@ -785,6 +904,11 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             int audioCount = addTracks(tracks, C.TRACK_TYPE_AUDIO, "audio");
             addTracks(tracks, C.TRACK_TYPE_TEXT, "subs");
             addTracks(tracks, C.TRACK_TYPE_VIDEO, "quality");
+            if (strictPlayback) {
+                chooseBestTracks();
+                refresh();
+                return;
+            }
 
             // Detect devices missing Dolby/DTS decoders (container has audio groups, yet 0 are device-supported)
             if (audioCount == 0 && !unsupportedAudioFailoverSent) {
@@ -825,6 +949,13 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                             select(C.TRACK_TYPE_AUDIO, audioIdx, false);
                             return;
                         }
+                        // The file has the language, but only in a codec this device cannot decode (English DTS-HD
+                        // next to a Hindi E-AC-3 default): move to a copy that plays it instead of playing Hindi.
+                        String undecodable = undecodableTrackMime(tracks, preferredLanguage);
+                        if (undecodable != null && requestUndecodableAudioFailover(preferredLanguage, undecodable)) return;
+                        String missing = undecodable != null
+                            ? undecodableAudioNotice(preferredLanguage, undecodable)
+                            : preferredLanguage + " audio unavailable";
                         if (!originalLanguage.isEmpty()) {
                             int origIdx = findTrackIndex(C.TRACK_TYPE_AUDIO, originalLanguage);
                             if (origIdx >= 0) {
@@ -832,7 +963,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                                 select(C.TRACK_TYPE_AUDIO, origIdx, false);
                                 if (!reportedAudioNotice) {
                                     reportedAudioNotice = true;
-                                    showNotice(preferredLanguage + " audio unavailable · Playing " + originalLanguage, 8000L);
+                                    showNotice(missing + " · Playing " + originalLanguage, 8000L);
                                 }
                                 return;
                             }
@@ -845,7 +976,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                                 }
                             } else if (!activeAudioLabel.isEmpty()
                                     && !StreamSniffer.matchesLanguage(activeAudioLabel, preferredLanguage)) {
-                                showNotice(preferredLanguage + " audio unavailable · Playing " + activeAudioLabel, 8000L);
+                                showNotice(missing + " · Playing " + activeAudioLabel, 8000L);
                             }
                         }
                     } else if (!originalLanguage.isEmpty()) {
@@ -855,6 +986,15 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                             Log.i(TAG, "Confirmed original audio track #" + origIdx + " (" + originalLanguage + ")");
                             select(C.TRACK_TYPE_AUDIO, origIdx, false);
                             return;
+                        }
+                        String undecodable = undecodableTrackMime(tracks, originalLanguage);
+                        if (undecodable != null) {
+                            if (requestUndecodableAudioFailover(originalLanguage, undecodable)) return;
+                            if (!reportedAudioNotice && !activeAudioLabel.isEmpty()) {
+                                reportedAudioNotice = true;
+                                showNotice(undecodableAudioNotice(originalLanguage, undecodable)
+                                    + " · Playing " + activeAudioLabel, 8000L);
+                            }
                         }
                         if (!reportedAudioNotice && activeAudioUnverified
                                 && expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
@@ -874,20 +1014,81 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         }
     }
 
+    /** MIME of an audio track in this language that the device cannot decode (so it never reaches the Audio list), or null. */
+    private static String undecodableTrackMime(Tracks tracks, String language) {
+        if (language == null || language.isEmpty()) return null;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_AUDIO) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (group.isTrackSupported(i)) continue;
+                Format f = group.getTrackFormat(i);
+                if (language.equalsIgnoreCase(verifiedFormatLanguage(f))) {
+                    return f.sampleMimeType != null ? f.sampleMimeType : "";
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String undecodableAudioNotice(String language, String mime) {
+        String codec = StreamSniffer.audioCodecName(mime);
+        return language + " track is " + (codec.isEmpty() ? "a codec" : codec) + ", not supported on this phone";
+    }
+
+    /** Asks once per stream to switch to a source whose audio in this language decodes here. */
+    private boolean requestUndecodableAudioFailover(String language, String mime) {
+        if (undecodableAudioFailoverSent) return false;
+        undecodableAudioFailoverSent = true;
+        Log.w(TAG, language + " audio track is " + mime + ", which this device cannot decode; looking for another source");
+        return activity.nativeWantedAudioUndecodable(this, language, StreamSniffer.audioCodecName(mime));
+    }
+
+    private static boolean secondaryAudio(Format f) {
+        String label = f.label == null ? "" : f.label.toLowerCase(Locale.ROOT);
+        return (f.roleFlags & (C.ROLE_FLAG_COMMENTARY | C.ROLE_FLAG_DESCRIBES_VIDEO)) != 0
+            || label.contains("commentary") || label.contains("audio description");
+    }
+
     private int findTrackIndex(int type, String language) {
         if (language == null || language.isEmpty()) return -1;
-        int idx = 0;
+        int idx = 0, best = -1;
+        long highest = Long.MIN_VALUE;
         for (Choice choice : choices) {
             if (choice.group.getType() != type) continue;
             Format f = choice.format();
-            if (StreamSniffer.matchesLanguage(choice.label, language)
-                    || StreamSniffer.matchesLanguage(f.language, language)
-                    || StreamSniffer.matchesLanguage(f.label, language)) {
-                return idx;
+            if (language.equalsIgnoreCase(verifiedFormatLanguage(f))) {
+                long score = StreamSniffer.audioPreference(f.channelCount, f.bitrate, secondaryAudio(f));
+                if (score > highest) {
+                    highest = score;
+                    best = idx;
+                }
             }
             idx++;
         }
-        return -1;
+        return best;
+    }
+
+    private void chooseBestTracks() {
+        int audio = findTrackIndex(C.TRACK_TYPE_AUDIO, requiredLanguage);
+        TrackSelectionParameters before = engine.getTrackSelectionParameters();
+        TrackSelectionParameters.Builder builder = before.buildUpon();
+        boolean videoChosen = manualVideoOverride;
+        for (Choice choice : choices) {
+            int type = choice.group.getType();
+            if (type == C.TRACK_TYPE_AUDIO && !manualAudioOverride && audio-- == 0) {
+                builder.setOverrideForType(new TrackSelectionOverride(choice.group.getMediaTrackGroup(), choice.index));
+            } else if (type == C.TRACK_TYPE_VIDEO && !videoChosen) {
+                // Video choices are ordered by resolution, then pixels and bitrate.
+                videoChosen = true;
+                builder.setOverrideForType(new TrackSelectionOverride(choice.group.getMediaTrackGroup(), choice.index));
+            }
+        }
+        TrackSelectionParameters after = builder.build();
+        if (!after.equals(before)) {
+            holdPlayback();
+            engine.setTrackSelectionParameters(after);
+        }
+        checkInputSoon();
     }
 
     private void select(int type, int index, boolean isManualUserChoice) {
@@ -905,16 +1106,27 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             }
         }
         if (isManualUserChoice && type == C.TRACK_TYPE_AUDIO && picked != null) {
-            manualAudioOverride = true;
             String verified = verifiedFormatLanguage(picked.format());
+            if (strictPlayback && verified == null) {
+                showNotice("Cannot verify this track’s language", 3000L);
+                return;
+            }
+            if (strictPlayback) requiredLanguage = verified;
+            manualAudioOverride = true;
             String persist = verified != null ? verified : picked.label;
             activity.onManualAudioSelected(canonicalTitleId, persist);
         }
+        if (isManualUserChoice && type == C.TRACK_TYPE_VIDEO) manualVideoOverride = index >= 0;
+        if (strictPlayback && type != C.TRACK_TYPE_TEXT) holdPlayback();
         engine.setTrackSelectionParameters(builder.build());
-        onTracksChanged(engine.getCurrentTracks());
+        if (strictPlayback) {
+            if (type == C.TRACK_TYPE_VIDEO && !manualVideoOverride) chooseBestTracks();
+            checkInputSoon();
+        } else onTracksChanged(engine.getCurrentTracks());
     }
 
     void control(String command) {
+        userAdjustedPlayback = true;
         String[] parts = command.split(":", 2);
         int index = parts.length == 2 ? Integer.parseInt(parts[1]) : 0;
         switch (parts[0]) {
@@ -923,7 +1135,8 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 if (engine.getPlayWhenReady() && engine.getPlaybackState() != Player.STATE_ENDED) { pause(); break; }
             case "play":
                 if (engine.getPlaybackState() == Player.STATE_ENDED) engine.seekTo(0);
-                engine.play();
+                playRequested = true;
+                if (!strictPlayback || authorized) engine.play();
                 break;
             case "pause":
                 pause();
@@ -992,7 +1205,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
             String qTag = qualityTagFor(vs.width, vs.height);
             state.put("duration", Math.max(0, engine.getDuration() / 1000))
                 .put("time", engine.getCurrentPosition() / 1000)
-                .put("rendered", rendered)
+                .put("rendered", hasRenderedFirstFrame())
                 .put("seekable", engine.isCurrentMediaItemSeekable())
                 .put("width", vs.width)
                 .put("height", vs.height)
@@ -1013,6 +1226,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
 
     @Override public void onIsPlayingChanged(boolean playing) {
         setKeepScreenOn(playing);
+        video.setKeepScreenOn(playing);
     }
 
     @Override public void onRenderedFirstFrame() {

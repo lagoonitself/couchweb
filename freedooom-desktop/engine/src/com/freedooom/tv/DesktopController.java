@@ -84,6 +84,8 @@ final class DesktopController {
     private String currentAudioNotice = null;
     private StreamSniffer.AudioEvidence currentAudioEvidence = StreamSniffer.AudioEvidence.UNVERIFIED;
     private int activeStreamIndex = 0;
+    private String notifiedUpgradeUrl;
+    private long refreshVersion;
     private int autoFallbackCount = 0;
 
     private final List<String> fallbackQueue = new ArrayList<>();
@@ -752,15 +754,30 @@ final class DesktopController {
             @Override public void onComplete(BackendResolver.Outcome outcome) {
                 post(() -> {
                     if (outcome.attemptId != activeAttemptId) return;
-                    hideResolverOverlay();
-                    handleBackendOutcome(outcome);
+                    if (outcome.needsExtendedSearch()) {
+                        updateResolver(null, "Checking all sources for seekable 1080p or 4K…",
+                            "Verifying video and audio tracks…", "Esc to cancel");
+                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
+                            @Override public void onProgress(BackendResolver.Progress p) {}
+                            @Override public void onComplete(BackendResolver.Outcome extended) {
+                                post(() -> {
+                                    if (outcome.attemptId != activeAttemptId || identity != currentIdentity) return;
+                                    hideResolverOverlay();
+                                    handleBackendOutcome(extended, true);
+                                });
+                            }
+                        });
+                    } else {
+                        hideResolverOverlay();
+                        handleBackendOutcome(outcome, false);
+                    }
                 });
             }
         });
         activeAttemptId = attemptId;
     }
 
-    private void handleBackendOutcome(BackendResolver.Outcome outcome) {
+    private void handleBackendOutcome(BackendResolver.Outcome outcome, boolean extended) {
         backendPickedElapsedMs = uptimeMillis();
         currentWarmHit = outcome.warmHit;
         DesktopMain.log("Telemetry attempt=" + outcome.attemptId + " resolveMs=" + outcome.elapsedMs
@@ -768,57 +785,43 @@ final class DesktopController {
             + " subs=" + outcome.subtitles.size() + " evidence=" + outcome.topEvidence
             + " fallback=" + outcome.languageFallback);
 
-        if (outcome.streams.isEmpty()) {
+        List<StreamSniffer.StreamInfo> queue = StreamSniffer.playbackQueue(
+            outcome.streams, preferredLanguage, currentOriginalLanguage);
+        if (queue.isEmpty()) {
+            if (!outcome.streams.isEmpty() && (outcome.languageFallback || outcome.topEvidence == StreamSniffer.AudioEvidence.MISMATCH)) {
+                sniffedStreams.clear();
+                sniffedStreams.addAll(outcome.streams);
+                sniffedSubs.clear();
+                sniffedSubs.addAll(outcome.subtitles);
+                activeStreamIndex = 0;
+                showAudioMismatchDialog(outcome, outcome.streams.get(0));
+                return;
+            }
             returnToLibraryWithAlternatives(
-                "No direct native stream was available for " + outcome.identity.displayTitle() + " right now.",
+                "No seekable 1080p or 4K source was verified for " + outcome.identity.displayTitle() + " right now." + outcome.searchDetails,
                 outcome.availableLanguages, false);
             return;
         }
 
         sniffedStreams.clear();
-        sniffedStreams.addAll(outcome.streams);
+        sniffedStreams.addAll(queue);
         sniffedSubs.clear();
         sniffedSubs.addAll(outcome.subtitles);
         activeStreamIndex = 0;
 
-        StreamSniffer.StreamInfo top = outcome.streams.get(0);
-        // Never silently auto-play a confirmed wrong dub or missing requested language — disclose and ask!
-        if (outcome.languageFallback || outcome.topEvidence == StreamSniffer.AudioEvidence.MISMATCH) {
-            showAudioMismatchDialog(outcome, top);
-            return;
-        }
-
-        if (!top.seekable) {
-            resumeLibraryWebView();
-            Runnable back = () -> jsLibrary("restoreSource(false)");
-            List<String> choices = new ArrayList<>();
-            choices.add("Search again");
-            choices.add("Play from the beginning without seeking");
-            choices.add("Back to details");
-            showChoices("Seeking unavailable on this source", top.displayBadge(preferredLanguage)
-                + " · Skipping and resuming are unavailable.", choices, which -> {
-                if (which == 0) {
-                    backendResolver.invalidateCache(outcome.identity);
-                    startDirectBackendResolve(outcome.identity);
-                } else if (which == 1) {
-                    currentResumeMs = 0L;
-                    playResolvedSource(outcome, top);
-                } else back.run();
-            }, back);
-            return;
-        }
-        playResolvedSource(outcome, top);
+        StreamSniffer.StreamInfo top = queue.get(0);
+        playResolvedSource(outcome, top, extended);
     }
 
-    private void playResolvedSource(BackendResolver.Outcome outcome, StreamSniffer.StreamInfo top) {
-        currentAudioEvidence = outcome.topEvidence;
-        currentAudioNotice = outcome.topEvidence == StreamSniffer.AudioEvidence.UNVERIFIED
+    private void playResolvedSource(BackendResolver.Outcome outcome, StreamSniffer.StreamInfo top, boolean extended) {
+        currentAudioEvidence = top.audioEvidence(preferredLanguage, currentOriginalLanguage);
+        currentAudioNotice = currentAudioEvidence == StreamSniffer.AudioEvidence.UNVERIFIED
             ? ("Audio unverified · Use Audio or Sources (" + top.qualityLabel() + ")")
             : null;
         if (!top.siteName.isEmpty()) currentSiteName = top.siteName;
         startNativeFromSniffed(top);
-        if (!top.isVerified4K() || !top.seekable || outcome.topEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
-            refreshDirectSources(false);
+        if (!extended) {
+            refreshDirectSources(false, outcome.completedProviders);
         }
     }
 
@@ -1000,43 +1003,66 @@ final class DesktopController {
     }
 
     private void refreshDirectSources(boolean manual) {
+        refreshDirectSources(manual, Collections.emptySet());
+    }
+
+    private void refreshDirectSources(boolean manual, Set<String> completed) {
         if (backendResolver == null || currentIdentity == null || nativePlayer == null) return;
         MediaIdentity identity = currentIdentity;
         long attempt = activeAttemptId;
+        long version = ++refreshVersion;
         if (manual) nativePlayer.showNotice("Checking sources…", 2500L);
-        backendResolver.refresh(identity, sniffedStreams, sniffedSubs, new BackendResolver.Listener() {
-            @Override public void onProgress(BackendResolver.Progress progress) {}
+        backendResolver.refresh(identity, sniffedStreams, sniffedSubs, completed, new BackendResolver.Listener() {
+            @Override public void onProgress(BackendResolver.Progress progress) {
+                if (progress == null || progress.streams.isEmpty()) return;
+                post(() -> {
+                    if (identity != currentIdentity || attempt != activeAttemptId || version != refreshVersion
+                            || nativePlayer == null || !sniffedNativeActive) return;
+                    applySourceRanking(progress.streams, false, true);
+                });
+            }
             @Override public void onComplete(BackendResolver.Outcome result) {
                 post(() -> {
-                    if (identity != currentIdentity || attempt != activeAttemptId
+                    if (identity != currentIdentity || attempt != activeAttemptId || version != refreshVersion
                             || nativePlayer == null || !sniffedNativeActive) return;
-                    // Keep existing source indices stable while the player is running.
-                    java.util.Set<String> urls = new java.util.HashSet<>();
-                    for (StreamSniffer.StreamInfo stream : sniffedStreams) urls.add(stream.url);
-                    int added = 0;
-                    int upgrade = -1;
-                    for (StreamSniffer.StreamInfo stream : result.streams) {
-                        if (urls.add(stream.url)) {
-                            if (upgrade < 0 && stream.seekable && stream.effectiveHeight() >= 720
-                                    && stream.audioEvidence(preferredLanguage, currentOriginalLanguage)
-                                        == StreamSniffer.AudioEvidence.CONFIRMED
-                                    && activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size()
-                                    && !sniffedStreams.get(activeStreamIndex).seekable) {
-                                upgrade = sniffedStreams.size();
-                            }
-                            sniffedStreams.add(stream);
-                            added++;
-                        }
-                    }
-                    if (added > 0) refreshSourcesInNative();
-                    if (upgrade >= 0) {
-                        nativePlayer.showNotice("Seeking available · Choose Sources #" + (upgrade + 1)
-                            + " · " + sniffedStreams.get(upgrade).displayBadge(preferredLanguage), 8000L);
-                    } else if (manual || added > 0) nativePlayer.showNotice(added == 0
-                        ? "No new sources found" : "New sources available (" + added + ")", 3500L);
+                    sniffedSubs.clear();
+                    sniffedSubs.addAll(result.subtitles);
+                    applySourceRanking(result.streams, manual, false);
                 });
             }
         });
+    }
+
+    // Keep the active source tracked by URL when background providers find seekable 4K upgrades.
+    private void applySourceRanking(List<StreamSniffer.StreamInfo> candidates, boolean manual, boolean liveProgress) {
+        if (nativePlayer == null || !sniffedNativeActive || activeStreamIndex < 0 || activeStreamIndex >= sniffedStreams.size()) return;
+        StreamSniffer.StreamInfo playing = sniffedStreams.get(activeStreamIndex);
+        List<StreamSniffer.StreamInfo> available = new ArrayList<>();
+        available.add(playing);
+        for (StreamSniffer.StreamInfo s : candidates) {
+            if (s.url.equals(playing.url) || providerHealth.isUrlDead(s.url)) continue;
+            if (currentIdentity != null && providerHealth.isMislabeledAudio(currentIdentity.canonicalTitleId(), s.url)) continue;
+            available.add(s);
+        }
+        List<StreamSniffer.StreamInfo> queue = StreamSniffer.playbackQueue(available, preferredLanguage, currentOriginalLanguage);
+        if (!queue.contains(playing)) queue.add(playing);
+        sniffedStreams.clear();
+        sniffedStreams.addAll(queue);
+        activeStreamIndex = sniffedStreams.indexOf(playing);
+        refreshSourcesInNative();
+        StreamSniffer.StreamInfo best = sniffedStreams.get(0);
+        if (!best.improvesPlayback(playing, preferredLanguage, currentOriginalLanguage)
+                || (best.isVerified4K() && deviceFailed4kDecode)
+                || !isAudioCompatibleForFailover(best)) {
+            if (manual && !liveProgress) nativePlayer.showNotice("Sources checked · " + sniffedStreams.size() + " available", 3500L);
+            return;
+        }
+        if (best.url.equals(notifiedUpgradeUrl) && !manual) return;
+        notifiedUpgradeUrl = best.url;
+        String msg = (!playing.isVerified4K() && best.isVerified4K() && best.seekable)
+            ? ("4K seekable source ready · Open Sources to switch (" + best.displayBadge(preferredLanguage) + ")")
+            : ("Better source ready · Open Sources (" + best.displayBadge(preferredLanguage) + ")");
+        nativePlayer.showNotice(msg, 9000L);
     }
 
     private void refreshSourcesInNative() {
@@ -1634,6 +1660,8 @@ final class DesktopController {
         sniffedNativeActive = false;
         preferWebPlayer = false;
         activeStreamIndex = 0;
+        notifiedUpgradeUrl = null;
+        refreshVersion++;
         sniffedStreams.clear();
         sniffedSubs.clear();
         triedStreams.clear();

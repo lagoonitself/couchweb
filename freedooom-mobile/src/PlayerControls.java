@@ -305,12 +305,14 @@ final class PlayerControls extends FrameLayout {
 
     @Override public WindowInsets onApplyWindowInsets(WindowInsets insets) {
         int l = 0, t = 0, r = 0, b = 0;
-        DisplayCutout cut = insets.getDisplayCutout();
-        if (cut != null) {
-            l = cut.getSafeInsetLeft();
-            t = cut.getSafeInsetTop();
-            r = cut.getSafeInsetRight();
-            b = cut.getSafeInsetBottom();
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            DisplayCutout cut = insets.getDisplayCutout();
+            if (cut != null) {
+                l = cut.getSafeInsetLeft();
+                t = cut.getSafeInsetTop();
+                r = cut.getSafeInsetRight();
+                b = cut.getSafeInsetBottom();
+            }
         }
         applyPadding(l, t, r, b);
         return insets;
@@ -426,9 +428,9 @@ final class PlayerControls extends FrameLayout {
             if (meta.length() > 0) meta.append("  ·  ");
             meta.append(audio);
         }
-        if (!seekable && duration > 0) {
+        if (duration > 0) {
             if (meta.length() > 0) meta.append("  ·  ");
-            meta.append("Seeking unavailable on this server");
+            meta.append(seekable ? "Seekable" : "No seek");
         }
         info.setText(meta);
         info.setVisibility(meta.length() > 0 ? VISIBLE : GONE);
@@ -437,25 +439,44 @@ final class PlayerControls extends FrameLayout {
         tabs[5].setVisibility(sources != null && sources.length() > 0 ? VISIBLE : GONE);
     }
 
+    boolean choosing() { return dialog != null && dialog.isShowing(); }
+
     private void openChoices(int tab) {
         String key = keys[tab];
         JSONArray list = state.optJSONArray(key);
+        java.util.function.IntConsumer pick = "sources".equals(key)
+            ? ((MainActivity) activity).sourcePicker() : i -> send.accept(key + ":" + i);
         int count = list == null ? 0 : list.length();
         String[] labels = new String[count];
         for (int i = 0; i < count; i++) labels[i] = list.optString(i);
         int active = state.optInt(key + "Index", -1);
         if ("sources".equals(key) && active >= 0 && active < count && state.optBoolean("rendered")) {
-            // Once playback starts the actual timeline supersedes the network probe.
-            labels[active] = labels[active].replaceFirst(" · (Seekable|No seek)(?= [(]#|$)",
-                state.optBoolean("seekable") ? " · Seekable" : " · No seek");
+            String[] lines = labels[active].split("\n", 2);
+            if (lines.length == 2) {
+                String provider = lines[0].split("  ·  ", 2)[0];
+                String actual = state.optString("qualityTag", "");
+                if (actual.isEmpty()) actual = "Unknown";
+                String languages = state.optString("currentLanguages", "");
+                if (!languages.isEmpty()) lines[1] = "Audio  " + languages;
+                int w = state.optInt("width"), h = state.optInt("height");
+                if (w > 0 && h > 0) actual += " (" + w + "×" + h + ")";
+                labels[active] = provider + "  ·  " + actual + (state.optBoolean("seekable") ? "  ·  Seekable" : "  ·  No seek")
+                    + "\n" + lines[1];
+            }
         }
         String heading = "audio".equals(key) ? "Audio track" : names[tab];
         String note = count == 0 ? "No options are available for this title." : null;
+        if ("sources".equals(key)) {
+            String audio = state.optString("activeAudio", "");
+            String languages = state.optString("sourceLanguages", "");
+            if (!audio.isEmpty()) note = "Playing · " + audio;
+            if (!languages.isEmpty()) note = (note == null ? "" : note + "\n") + "Audio across sources · " + languages;
+        }
         removeCallbacks(hide);
         if (dialog != null) dialog.dismiss();
         dialog = TvUi.choices(activity, heading, note, labels, active, i -> {
             dialog = null;
-            send.accept(key + ":" + i);
+            pick.accept(i);
             bump();
         }, () -> {
             dialog = null;

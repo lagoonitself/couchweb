@@ -102,7 +102,7 @@ public class Checks {
         var variant4k = StreamSniffer.parsePlaylist("https://totallyacdn.fun/aws/hls/257752/video_2160p.m3u8?sign=x", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
         assert variant4k != null && variant4k.is4K() && "4K".equals(variant4k.qualityLabel());
         var tagged = infoTa.withSite("Catflix", "https://catflix.mov/media/tmdb-movie-603-the-matrix");
-        assert "Catflix · 4K · Tamil (ta) · Seekable".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
+        assert "Catflix · 4K · Tamil · Seek untested".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
         var hindiUrlInfo = StreamSniffer.parsePlaylist("https://img1.fcxmb.com/myhls/6yue/The_Matrix_Hindi/index_266.m3u8", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
         assert hindiUrlInfo != null && hindiUrlInfo.hasAudioLanguage("Hindi");
         assert StreamSniffer.isStreamCandidate("https://sinya.st/api/c?t=Qsef8RQIcmPSWNxM9U_whxRB2BSsF_bPs&one=1");
@@ -283,7 +283,10 @@ public class Checks {
         // Packaged assets/backends.json validation + Stremio/VegaPlay/ArchiveDirect/OpenSubtitles/Wikidata/TVMaze parsers
         String backendsJson = java.nio.file.Files.readString(java.nio.file.Path.of("assets/backends.json"));
         var specs = StreamBackend.loadSpecs(backendsJson);
-        assert specs.stream().filter(sp -> sp.supports(sitaId)).map(sp -> sp.baseUrl).distinct().count() >= 11;
+        // HungrySturdy's host was disabled by its owner (HTTP 402), so ten listings remain.
+        assert specs.stream().filter(sp -> sp.supports(sitaId)).map(sp -> sp.baseUrl).distinct().count() >= 10;
+        assert specs.stream().filter(sp -> "archive-index".equals(sp.id)).allMatch(sp -> sp.listingTimeoutMs >= 15000);
+        assert specs.stream().filter(sp -> "nuvibox-stremio".equals(sp.id)).allMatch(sp -> sp.baseUrl.contains("langs=all"));
         var partTwo = new MediaIdentity("movie", "tt1954470", "", "Gangs of Wasseypur: Part 2", "2012", "part2", 0, 0, "Hindi", "Original");
         assert specs.stream().filter(sp -> sp.supports(partTwo)).count() == 1;
         String archivePath = "https://archive.org/download/part-2/Gangs.of.Wasseypur.2012.Part";
@@ -314,6 +317,53 @@ public class Checks {
             && vegaParsed.get(0).heightHint == 1080
             && vegaParsed.get(0).audioLanguages.contains("Telugu")
             && vegaParsed.get(0).audioLanguages.contains("Hindi");
+        // VegaPlay v2 pages ship empty m3u8_url fields plus a proof-of-work sealed patch list.
+        {
+            String salt = "0123456789abcdef";
+            int nonce = 4321;
+            var sha = java.security.MessageDigest.getInstance("SHA-256");
+            String challenge = String.format("%064x", new java.math.BigInteger(1, sha.digest((salt + nonce).getBytes())));
+            String patchJson = "[[[\"p\",\"streams\",0,\"m3u8_url\"],\"https://cdn.example/range/abc.html\"],"
+                + "[[\"p\",\"rv\"],[\"https://mirror.example\"]]]";
+            byte[] pt = patchJson.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            byte[] key = sha.digest((salt + ":" + nonce + ":" + StreamBackend.VegaPlayProvider.PATCH_SECRET).getBytes());
+            for (int off = 0, ctr = 0; off < pt.length; off += 32, ctr++) {
+                byte[] blk = java.util.Arrays.copyOf(key, 36);
+                blk[32] = (byte) (ctr >>> 24); blk[33] = (byte) (ctr >>> 16); blk[34] = (byte) (ctr >>> 8); blk[35] = (byte) ctr;
+                byte[] ks = sha.digest(blk);
+                for (int i = 0; i < 32 && off + i < pt.length; i++) pt[off + i] ^= ks[i];
+            }
+            String sealedHtml = "<script>window.__PA_PLAY__={\"streams\":[{\"m3u8_url\":\"\",\"qualities\":[{\"label\":\"1080p\"}],"
+                + "\"languages\":[{\"name\":\"Telugu\",\"code\":\"te\"}]}],"
+                + "\"k\":{\"v\":2,\"s\":\"" + salt + "\",\"c\":\"" + challenge + "\",\"m\":150000,"
+                + "\"b\":\"" + java.util.Base64.getEncoder().encodeToString(pt) + "\"}};</script>";
+            var sealedParsed = StreamBackend.VegaPlayProvider.parseVegaPlayHtml(sealedHtml, "VegaPlay", java.util.Collections.emptyMap());
+            assert sealedParsed.size() == 1 && "https://cdn.example/range/abc.html".equals(sealedParsed.get(0).url)
+                && sealedParsed.get(0).audioLanguages.contains("Telugu") && sealedParsed.get(0).heightHint == 1080;
+            // A wrong secret or tampered payload yields no candidate rather than garbage URLs.
+            String tampered = sealedHtml.replace("\"m\":150000", "\"m\":10");
+            assert StreamBackend.VegaPlayProvider.parseVegaPlayHtml(tampered, "VegaPlay", java.util.Collections.emptyMap()).isEmpty();
+        }
+        // LE MOVIE: PNG-wrapped, 0xA5-scrambled fMP4/TS; a bare PNG marks a missing segment.
+        {
+            var png = new java.io.ByteArrayOutputStream();
+            png.write(new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A});
+            png.write(new byte[]{0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 2, (byte) 0x80, 0, 0, 2, (byte) 0x80, 8, 6, 0, 0, 0, 1, 2, 3, 4});
+            png.write(new byte[]{0, 0, 0, 0, 'I', 'E', 'N', 'D', (byte) 0xAE, 0x42, 0x60, (byte) 0x82});
+            byte[] wrapper = png.toByteArray();
+            byte[] box = {0, 0, 0, 24, 's', 't', 'y', 'p', 'm', 's', 'd', 'h'};
+            byte[] seg = java.util.Arrays.copyOf(wrapper, wrapper.length + box.length);
+            for (int i = 0; i < box.length; i++) seg[wrapper.length + i] = (byte) (box[i] ^ 0xA5);
+            assert StreamSniffer.findScrambledPayload(seg, seg.length, true) == wrapper.length;
+            assert StreamSniffer.findScrambledPayload(wrapper, wrapper.length, true) == StreamSniffer.SCRAMBLED_EMPTY;
+            assert StreamSniffer.findScrambledPayload(wrapper, wrapper.length, false) == 0;
+            byte[] ts = new byte[wrapper.length + 400];
+            System.arraycopy(wrapper, 0, ts, 0, wrapper.length);
+            ts[wrapper.length] = (byte) (0x47 ^ 0xA5);
+            ts[wrapper.length + 188] = (byte) (0x47 ^ 0xA5);
+            assert StreamSniffer.findScrambledPayload(ts, ts.length, true) == wrapper.length;
+            assert StreamSniffer.findScrambledPayload(box, box.length, true) == 0;
+        }
         // Disguised .js master HLS playlist from VegaPlay must parse when allowDisguisedExtension=true
         String disguisedHls = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Tamil\",LANGUAGE=\"ta\"\n"
             + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"Telugu\",LANGUAGE=\"te\"\n"
@@ -369,6 +419,20 @@ public class Checks {
             && parsedStremio.get(0).audioLanguages.contains("Hindi")
             && "https://hd.plavio.site/".equals(parsedStremio.get(0).headers.get("Referer"));
 
+        String signed = "https://example.org/film.mkv?X-Amz-Expires=18000&X-Amz-Date=20261219T102908Z&other=1";
+        assert StreamBackend.StremioProvider.expirySeconds(signed)
+            == java.time.Instant.parse("2026-12-19T15:29:08Z").getEpochSecond();
+        assert StreamBackend.StremioProvider.expirySeconds(signed.replace("102908", "992908")) == Long.MAX_VALUE;
+        assert StreamBackend.StremioProvider.expirySeconds("https://example.org/film.mkv") == Long.MAX_VALUE;
+        String r2 = "https://bucket.r2.cloudflarestorage.com/";
+        var mirrors = StreamBackend.parseStremioStreams("{\"streams\":["
+            + "{\"name\":\"HdHub 2160p\",\"url\":\"" + r2 + "om-multi.mkv\"},"
+            + "{\"name\":\"HdHub 2160p\",\"url\":\"" + r2 + "om-backup.mkv\"},"
+            + "{\"name\":\"HdHub 1080p\",\"url\":\"" + r2 + "om-hd.mkv\"},"
+            + "{\"name\":\"HdHub 720p\",\"url\":\"" + r2 + "om-720.mkv\"}]}", "HdHub");
+        assert StreamBackend.StremioProvider.initialProbeCount(mirrors) == 3 : "Probe both UHD mirrors and one backup first";
+        assert StreamBackend.StremioProvider.initialProbeCount(mirrors.subList(2, 4)) == 2;
+
         // Container truth beats lying Stremio text labels (e.g. Pushpa 4K labeled "Hindi, Telugu" when MKV header only has Hindi)
         StreamBackend.Spec dummySpec = new StreamBackend.Spec("plavio", "PlavioHD", "stremio", "https://hd.plavio.site", "",
             new java.util.LinkedHashSet<>(Arrays.asList("movie")),
@@ -396,6 +460,31 @@ public class Checks {
                 "https://cdn.invalid/y.mkv", java.util.Collections.emptyMap(), "PlavioHD", "Parasite 2019 2160p WEB-DL 4K",
                 2160, java.util.Collections.emptyList(), 0L, java.util.Collections.emptyList()))
             : "Must filter S01E01 / 2-minute clip junk from movie streams";
+
+        // kisskh (via Yastream) files every film as episode one with its running time.
+        MediaIdentity busan = new MediaIdentity("movie", "tt5700672", "396535", "Train to Busan", "2016", "", 0, 0,
+            "ko", "Original", 118);
+        java.util.function.Function<String, StreamBackend.RawStremioCandidate> label = text ->
+            new StreamBackend.RawStremioCandidate("https://cdn.invalid/e.m3u8", java.util.Collections.emptyMap(), "Yastream",
+                text, 720, java.util.Collections.emptyList(), 0L, java.util.Collections.emptyList());
+        assert !StreamBackend.StremioProvider.isMovieJunkCandidate(
+            label.apply("Train to Busan S01E01 1 hours 58 minutes 1.54 GB | 720p"), busan)
+            : "Episode one whose stated running time matches the film is the film";
+        assert StreamBackend.StremioProvider.isMovieJunkCandidate(
+            label.apply("Train to Busan S01E01 0 hours 45 minutes 0.5 GB | 720p"), busan)
+            && StreamBackend.StremioProvider.isMovieJunkCandidate(
+            label.apply("Train to Busan S01E02 1 hours 58 minutes | 720p"), busan)
+            && StreamBackend.StremioProvider.isMovieJunkCandidate(
+            label.apply("Train to Busan S01E01 1 hours 58 minutes trailer"), busan)
+            && StreamBackend.StremioProvider.isMovieJunkCandidate(
+            label.apply("Train to Busan S01E01 1 hours 58 minutes | 720p"), null)
+            : "A different length, a later episode, a trailer or an unknown runtime stay rejected";
+        assert StreamBackend.StremioProvider.isRateLimitListing(
+            "{\"streams\":[{\"name\":\"yastream\\nRate Limit\",\"description\":\"Too Many Request\\nRetry after 625 minutes\",\"externalUrl\":\"https://x.invalid\"}]}")
+            && !StreamBackend.StremioProvider.isRateLimitListing("{\"streams\":[]}")
+            && !StreamBackend.StremioProvider.isRateLimitListing(
+            "{\"streams\":[{\"name\":\"Rate Limit\"},{\"name\":\"1080p\",\"url\":\"https://cdn.invalid/a.mp4\"}]}")
+            : "A rate-limit placeholder is a provider error, not an empty catalogue";
 
         assert StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("Mirai (2025 ).mp4", "Little Hearts")
             && !StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("Little Hearts (2025).mp4", "Little Hearts")
@@ -480,6 +569,33 @@ public class Checks {
             && parsedMp4.audioLanguages.equals(Arrays.asList("Telugu"))
             : "MP4 moov/trak parser must verify true 4K tkhd dimensions and mdhd audio language";
 
+        // FFmpeg writes CRC-32 before TrackEntry. A SeekHead reference is not itself Tracks.
+        byte[] mkv = buildMkvWithAudio(true, mkvAudioTrack("tel", "A_AAC"));
+        byte[] crc = {(byte) 0xbf, (byte) 0x84, 0, 0, 0, 0};
+        byte[] crcMkv = concat(concat(Arrays.copyOf(mkv, 27), crc), Arrays.copyOfRange(mkv, 27, mkv.length));
+        crcMkv[26] += crc.length;
+        var parsedCrc = StreamSniffer.parseMatroskaTracks(crcMkv, crcMkv.length);
+        assert parsedCrc != null && parsedCrc.width == 3840 && parsedCrc.audioLanguages.equals(java.util.List.of("Telugu"));
+
+        // A non-fast-start MP4 has a large media box between ftyp and moov.
+        byte[] lateMoov = concat(concat(Arrays.copyOf(syntheticMp4,16), wrapBox("mdat",new byte[140000])),
+            Arrays.copyOfRange(syntheticMp4,16,syntheticMp4.length));
+        assert StreamSniffer.mp4MetadataOffset(lateMoov,65536,lateMoov.length) == 140024;
+        assert StreamSniffer.mp4MetadataOffset(lateMoov,65536,100000) == -1;
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        server.createContext("/file.mp4", ex -> {
+            String[] range = ex.getRequestHeaders().getFirst("Range").substring(6).split("-");
+            int start = Integer.parseInt(range[0]), end = Integer.parseInt(range[1]);
+            ex.getResponseHeaders().set("Content-Range","bytes " + start + "-" + end + "/" + lateMoov.length);
+            ex.sendResponseHeaders(206,end-start+1);
+            try (var os = ex.getResponseBody()) { os.write(lateMoov,start,end-start+1); }
+        });
+        server.start();
+        try {
+            var late = StreamSniffer.inspect("http://127.0.0.1:" + server.getAddress().getPort() + "/file.mp4", null, false, 1500);
+            assert late != null && late.idealFor("Telugu","Tamil");
+        } finally { server.stop(0); }
+
         // Warm remembered 4K hit + predictive 0ms prefetch cache + strict 4K upgrade over remembered 1080p
         testHealth.rememberWinner(sitaId.rememberedKey(), "fast-4k");
         BackendResolver prefetchResolver = new BackendResolver(
@@ -544,8 +660,179 @@ public class Checks {
         assert !leakedCallback.get() : "Cancelled attempt must never fire onComplete";
 
         verifyWrongFilmGuard();
+        verifyUndecodableAudio();
+        verifyLargeFrontMoov();
+        verifyConnectionCap();
 
-        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, 4K verification, parallel range, staged resolver, and wrong-film checks passed");
+        System.out.println("All playback, identity, audio-evidence, circuit-breaker, backend parser, 4K verification, parallel range, staged resolver, wrong-film and undecodable-audio checks passed");
+    }
+
+    /** Matroska TrackEntry for an audio track: TrackType=2, Language, CodecID. */
+    private static byte[] mkvAudioTrack(String lang, String codecId) {
+        return mkvAudioTrack(lang, codecId, 0);
+    }
+
+    private static byte[] mkvAudioTrack(String lang, String codecId, int channels) {
+        byte[] l = lang.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] c = codecId.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        java.io.ByteArrayOutputStream body = new java.io.ByteArrayOutputStream();
+        body.write(0x83); body.write(0x81); body.write(0x02);
+        body.write(0x22); body.write(0xB5); body.write(0x9C); body.write(0x80 | l.length); body.write(l, 0, l.length);
+        body.write(0x86); body.write(0x80 | c.length); body.write(c, 0, c.length);
+        if (channels > 0) {
+            body.write(0xE1); body.write(0x83); body.write(0x9F); body.write(0x81); body.write(channels);
+        }
+        byte[] b = body.toByteArray();
+        return concat(new byte[] { (byte) 0xAE, (byte) (0x80 | b.length) }, b);
+    }
+
+    /** EBML header + Segment + Tracks(4K or 1080p video, then the given audio tracks). */
+    private static byte[] buildMkvWithAudio(boolean uhd, byte[]... audioTracks) {
+        byte[] video = { (byte) 0xAE, (byte) (0x80 | 13), (byte) 0x83, (byte) 0x81, 0x01,
+            (byte) 0xE0, (byte) (0x80 | 8), (byte) 0xB0, (byte) 0x82, (byte) (uhd ? 0x0F : 0x07), (byte) (uhd ? 0x00 : 0x80),
+            (byte) 0xBA, (byte) 0x82, (byte) (uhd ? 0x08 : 0x04), (byte) (uhd ? 0x70 : 0x38) };
+        byte[] entries = video;
+        for (byte[] t : audioTracks) entries = concat(entries, t);
+        byte[] tracksHead = { 0x16, 0x54, (byte) 0xAE, 0x6B, 0x40, (byte) entries.length };
+        byte[] ebml = { 0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, (byte) 0x84, 0x42, (byte) 0x82, (byte) 0x81, 'w' };
+        byte[] segment = { 0x18, 0x53, (byte) 0x80, 0x67, 0x01, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF };
+        return concat(concat(concat(ebml, segment), concat(tracksHead, entries)), new byte[2048]);
+    }
+
+    /** MP4 audio trak whose mdhd language and minf/stbl/stsd sample entry are given. */
+    private static byte[] mp4AudioTrak(String iso639_2, String sampleEntry) {
+        byte[] mdhd = new byte[32];
+        putU32(mdhd, 0, 32); putFourCc(mdhd, 4, "mdhd");
+        int packed = ((iso639_2.charAt(0) - 0x60) << 10) | ((iso639_2.charAt(1) - 0x60) << 5) | (iso639_2.charAt(2) - 0x60);
+        mdhd[28] = (byte) ((packed >> 8) & 0xFF);
+        mdhd[29] = (byte) (packed & 0xFF);
+        byte[] hdlr = new byte[32];
+        putU32(hdlr, 0, 32); putFourCc(hdlr, 4, "hdlr"); putFourCc(hdlr, 16, "soun");
+        byte[] entry = new byte[36];
+        putU32(entry, 0, 36); putFourCc(entry, 4, sampleEntry);
+        byte[] stsd = wrapBox("stsd", concat(new byte[] { 0, 0, 0, 0, 0, 0, 0, 1 }, entry));
+        byte[] minf = wrapBox("minf", wrapBox("stbl", stsd));
+        return wrapBox("trak", wrapBox("mdia", concat(concat(mdhd, hdlr), minf)));
+    }
+
+    /**
+     * Real case (2026-12-19): every 4K HdHub copy of The Odyssey (2026) carries Hindi/Tamil/Telugu E-AC-3 plus
+     * English DTS-HD MA. The BRAVIA has no DTS decoder, so "English CONFIRMED" sources played Hindi.
+     */
+    private static void verifyUndecodableAudio() throws Exception {
+        java.util.Set<String> tvDecoders = new java.util.HashSet<>(Arrays.asList(
+            "audio/ac3", "audio/eac3", "audio/ac4", "audio/mp4a-latm", "audio/mpeg", "audio/opus", "audio/flac", "audio/vorbis"));
+        StreamSniffer.AudioDecoderSupport bravia = mime -> tvDecoders.contains(mime.split(";")[0]);
+
+        assert "audio/vnd.dts".equals(StreamSniffer.matroskaAudioMime("A_DTS"));
+        assert "audio/true-hd".equals(StreamSniffer.matroskaAudioMime("A_TRUEHD"));
+        assert "audio/mp4a-latm".equals(StreamSniffer.matroskaAudioMime("A_AAC/MPEG4/LC/SBR"));
+        assert StreamSniffer.matroskaAudioMime("A_SOMETHING_NEW") == null;
+        assert "DTS".equals(StreamSniffer.audioCodecName("audio/vnd.dts.hd;profile=lbr"));
+
+        byte[] odyssey4k = buildMkvWithAudio(true, mkvAudioTrack("hin", "A_EAC3"), mkvAudioTrack("tam", "A_EAC3"),
+            mkvAudioTrack("tel", "A_EAC3", 6), mkvAudioTrack("eng", "A_DTS"));
+        byte[] odyssey1080 = buildMkvWithAudio(false, mkvAudioTrack("hin", "A_EAC3"), mkvAudioTrack("eng", "A_EAC3"));
+        byte[] dtsOnly = buildMkvWithAudio(true, mkvAudioTrack("eng", "A_DTS"));
+        byte[] twoEnglish = buildMkvWithAudio(true, mkvAudioTrack("eng", "A_TRUEHD"), mkvAudioTrack("eng", "A_AC3"));
+        try {
+            // Desktop (mpv decodes everything): nothing changes.
+            StreamSniffer.setAudioDecoderSupport(null);
+            StreamSniffer.MkvMeta all = StreamSniffer.parseMatroskaTracks(odyssey4k, odyssey4k.length);
+            assert all.audioLanguages.equals(Arrays.asList("Hindi", "Tamil", "Telugu", "English")) && all.undecodableAudio.isEmpty();
+
+            StreamSniffer.setAudioDecoderSupport(bravia);
+            StreamSniffer.MkvMeta tv = StreamSniffer.parseMatroskaTracks(odyssey4k, odyssey4k.length);
+            assert tv.width == 3840 && tv.audioLanguages.equals(Arrays.asList("Hindi", "Tamil", "Telugu"))
+                && "DTS".equals(tv.undecodableAudio.get("English")) : "English DTS must not count as English on a TV without DTS";
+            StreamSniffer.MkvMeta both = StreamSniffer.parseMatroskaTracks(twoEnglish, twoEnglish.length);
+            assert both.audioLanguages.equals(Arrays.asList("English")) && both.undecodableAudio.isEmpty()
+                : "A second, decodable English track keeps English playable";
+            StreamSniffer.MkvMeta unknownCodec = StreamSniffer.parseMatroskaTracks(
+                buildMkvWithAudio(true, mkvAudioTrack("eng", "A_SOMETHING_NEW")), 4096);
+            assert unknownCodec.audioLanguages.equals(Arrays.asList("English")) : "An unidentified codec is not held against a track";
+
+            byte[] mp4 = concat(new byte[] { 0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0 },
+                wrapBox("moov", concat(mp4AudioTrak("hin", "ec-3"), mp4AudioTrak("eng", "dtsc"))));
+            StreamSniffer.MkvMeta mp4Meta = StreamSniffer.parseMp4Meta(mp4, mp4.length);
+            assert mp4Meta.audioLanguages.equals(Arrays.asList("Hindi")) && "DTS".equals(mp4Meta.undecodableAudio.get("English"))
+                : "MP4 stsd sample entry must mark English DTS undecodable";
+
+            // End to end through the prober, then ranking for an English viewer.
+            com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            for (Object[] route : new Object[][] { { "/4k.mkv", odyssey4k }, { "/1080.mkv", odyssey1080 }, { "/dts.mkv", dtsOnly } }) {
+                final byte[] body = (byte[]) route[1];
+                srv.createContext((String) route[0], ex -> {
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.getResponseHeaders().set("Content-Range", "bytes 0-" + (body.length - 1) + "/" + body.length);
+                    ex.sendResponseHeaders(206, body.length);
+                    try (java.io.OutputStream os = ex.getResponseBody()) { os.write(body); }
+                });
+            }
+            srv.start();
+            try {
+                String base = "http://127.0.0.1:" + srv.getAddress().getPort();
+                StreamSniffer.StreamInfo uhd = StreamSniffer.inspect(base + "/4k.mkv", null, false, 3000);
+                StreamSniffer.StreamInfo fhd = StreamSniffer.inspect(base + "/1080.mkv", null, false, 3000);
+                StreamSniffer.StreamInfo dts = StreamSniffer.inspect(base + "/dts.mkv", null, false, 3000);
+                assert uhd != null && uhd.isVerified4K() && uhd.hasUndecodableAudio("English") && !uhd.hasAudioLanguage("English");
+                assert fhd != null && !fhd.is4K() && fhd.hasAudioLanguage("English");
+                assert uhd.audioTracks.get("Telugu").channels == 6;
+                var relabeled = uhd.withProvider("remote", "Test", "", 0).withSeekable(true).withHints("English", 0);
+                assert relabeled.sourceLabel("Telugu", "Tamil").contains("Telugu E-AC-3 6ch");
+                assert relabeled.sourceLabel("Telugu", "Tamil").contains("English DTS unsupported");
+                assert !relabeled.audioTracks.containsKey("English");
+                byte[] multi = buildMkvWithAudio(false, mkvAudioTrack("tel", "A_AAC", 2), mkvAudioTrack("tel", "A_EAC3", 6));
+                var parsed = StreamSniffer.parseMatroskaTracks(multi, multi.length);
+                assert parsed.audioTracks.get("Telugu").channels == 6;
+                assert parsed.audioTracks.get("Telugu").codec.equals("E-AC-3");
+                assert uhd.audioEvidence("English", "English") == StreamSniffer.AudioEvidence.MISMATCH;
+                assert uhd.audioEvidence("Original", "English") == StreamSniffer.AudioEvidence.MISMATCH;
+                assert uhd.audioEvidence("Hindi", "English") == StreamSniffer.AudioEvidence.CONFIRMED;
+                assert uhd.displayBadge("English").contains("Hindi +2") && uhd.displayBadge("English").contains("English is DTS")
+                    : uhd.displayBadge("English");
+                assert dts != null && dts.audioLanguages.isEmpty()
+                    && dts.audioEvidence("English", "English") == StreamSniffer.AudioEvidence.MISMATCH;
+
+                // The 2026-12-19 HdHub label said English; container truth must win over it.
+                StreamBackend.Spec hdhub = new StreamBackend.Spec("hdhub", "HdHub", "stremio", "https://hdhub.invalid", "",
+                    new java.util.LinkedHashSet<>(Arrays.asList("movie")),
+                    new java.util.LinkedHashSet<>(Arrays.asList("imdb")), 3, 1, true, true);
+                StreamBackend.RawStremioCandidate label = new StreamBackend.RawStremioCandidate(
+                    dts.url, java.util.Collections.emptyMap(), "HdHub",
+                    "The Odyssey (2026) IMAX 2160p [Hindi-Tamil-Telugu AMZN DDP 5.1 + English DTS-HD MA 5.1]", 2160,
+                    Arrays.asList("Hindi", "Tamil", "Telugu", "English"), 53_300_544_143L, java.util.Collections.emptyList());
+                StreamSniffer.StreamInfo mergedDts = StreamBackend.StremioProvider.mergeVerifiedWithHints(dts, label, hdhub);
+                assert !mergedDts.hasAudioLanguage("English") && mergedDts.hasUndecodableAudio("English")
+                    : "A title label must not turn an undecodable English track into English";
+                assert !uhd.withHints("English", 0).hasAudioLanguage("English");
+                assert !uhd.merge(uhd.withProvider("x", "Other", "", 0L)).hasAudioLanguage("English");
+                StreamSniffer.StreamInfo hinted = new StreamSniffer.StreamInfo(uhd.url, null, 2160, 0L, false,
+                    Arrays.asList("English"), java.util.Collections.emptyList());
+                assert !uhd.merge(hinted).hasAudioLanguage("English") && !hinted.merge(uhd).hasAudioLanguage("English")
+                    : "Same file: an English hint from another source cannot outvote the container";
+
+                StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(Arrays.asList(uhd, dts, fhd), "English", "English");
+                assert ranked.streams.get(0) == fhd && !ranked.languageFallback
+                    && ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED
+                    : "A decodable English 1080p must beat a 4K whose English is DTS";
+                StreamSniffer.RankedResult original = StreamSniffer.rankStreams(Arrays.asList(uhd, fhd), "Original", "English");
+                assert original.streams.get(0) == fhd : "Original-language viewers get the playable English copy too";
+                StreamSniffer.RankedResult hindi = StreamSniffer.rankStreams(Arrays.asList(fhd, uhd), "Hindi", "English");
+                assert hindi.streams.get(0) == uhd : "Hindi viewers still get the 4K";
+
+                StreamSniffer.setAudioDecoderSupport(null);
+                StreamSniffer.StreamInfo desktop4k = StreamSniffer.inspect(base + "/4k.mkv", null, false, 3000);
+                assert desktop4k.hasAudioLanguage("English")
+                    && StreamSniffer.rankStreams(Arrays.asList(fhd, desktop4k), "English", "English").streams.get(0) == desktop4k
+                    : "Where DTS decodes (desktop mpv), the 4K stays first";
+            } finally {
+                srv.stop(0);
+            }
+        } finally {
+            StreamSniffer.setAudioDecoderSupport(null);
+        }
     }
 
     /** Matroska header: EBML + Segment(unknown size) + SeekHead pointing at Info + Info(scale, duration, title) + Tracks(Telugu). */
@@ -662,6 +949,139 @@ public class Checks {
         }
     }
 
+    /**
+     * Real case (2026-12-20): MovieBox/NuviBox MP4s put a ~10MB moov at the front. The Telugu
+     * audio trak starts megabytes in, past the 64KB head read, so Telugu was never confirmed.
+     */
+    /**
+     * Real case (2026-12-20): PixelDrain allows 9 open connections per IP and answers the 10th
+     * with 403 max_concurrent_downloads. 14 workers plus a seek's lingering sockets broke 4K playback.
+     */
+    private static void verifyConnectionCap() throws Exception {
+        assert ParallelRangeFetcher.hostWorkerCap("https://pixeldrain.dev/api/file/abc") == ParallelRangeFetcher.PIXELDRAIN_WORKERS
+            && ParallelRangeFetcher.hostWorkerCap("https://cdn.pixeldrain.com/x") == ParallelRangeFetcher.PIXELDRAIN_WORKERS
+            && ParallelRangeFetcher.hostWorkerCap("https://notpixeldrain.dev/x") == Integer.MAX_VALUE
+            && ParallelRangeFetcher.PIXELDRAIN_WORKERS < 9;
+        assert ParallelRangeFetcher.isConnectionRefusal(403, "https://pixeldrain.dev/api/file/abc")
+            && !ParallelRangeFetcher.isConnectionRefusal(403, "https://archive.org/download/x.mkv")
+            && ParallelRangeFetcher.isConnectionRefusal(429, "https://archive.org/download/x.mkv");
+
+        // The household used its 6 GB: PixelDrain now serves 1 MiB/s, too slow for its 4K copy.
+        assert StreamSniffer.parsePixeldrainCap("{\"server_overload\":false,\"speed_limit\":1048576,\"download_limit\":10000,"
+            + "\"download_limit_used\":2223,\"transfer_limit\":6000000000,\"transfer_limit_used\":6515715087}") == 1048576L;
+        assert StreamSniffer.parsePixeldrainCap("{\"speed_limit\":1048576,\"transfer_limit\":6000000000,"
+            + "\"transfer_limit_used\":12345}") == 0L && StreamSniffer.parsePixeldrainCap("not json") == 0L;
+        StreamSniffer.StreamInfo pd4k = new StreamSniffer.StreamInfo(
+            "https://pixeldrain.dev/api/file/TiBTFxJY", null, 3840, 1636, 0, false,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(),
+            "PlavioHD", "", false, false, "plavio", "4K", 8_086_175_374L, true).withSeekable(true);
+        StreamSniffer.StreamInfo pd1080 = new StreamSniffer.StreamInfo(
+            "https://pixeldrain.dev/api/file/MoNRxpUE", null, 1920, 818, 0, false,
+            Arrays.asList("Telugu"), java.util.Collections.emptyList(),
+            "PlavioHD", "", false, false, "plavio", "1080p", 2_400_000_000L, true).withSeekable(true);
+        try {
+            StreamSniffer.setPixeldrainSpeedCap(0L);
+            assert StreamSniffer.playbackQueue(Arrays.asList(pd1080, pd4k), "Telugu", "Telugu").get(0).url.equals(pd4k.url)
+                : "Without a cap the 4K copy leads";
+            StreamSniffer.setPixeldrainSpeedCap(1_048_576L);
+            var capped = StreamSniffer.playbackQueue(Arrays.asList(pd4k, pd1080), "Telugu", "Telugu");
+            assert capped.size() == 2 && capped.get(0).url.equals(pd1080.url) && capped.get(1).url.equals(pd4k.url)
+                : "A capped PixelDrain 4K must fall behind a copy that can stream at the cap";
+        } finally {
+            StreamSniffer.setPixeldrainSpeedCap(0L);
+        }
+
+        byte[] body = new byte[3 * 1024 * 1024];
+        for (int i = 0; i < body.length; i++) body[i] = (byte) (i * 31);
+        java.util.concurrent.atomic.AtomicInteger refusals = new java.util.concurrent.atomic.AtomicInteger(2);
+        com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext("/capped.mkv", ex -> {
+            if (refusals.getAndDecrement() > 0) {
+                ex.sendResponseHeaders(429, -1);
+                ex.close();
+                return;
+            }
+            String[] r = ex.getRequestHeaders().getFirst("Range").substring(6).split("-", 2);
+            int from = Integer.parseInt(r[0]);
+            int to = r.length > 1 && !r[1].isEmpty() ? Math.min(body.length - 1, Integer.parseInt(r[1])) : body.length - 1;
+            ex.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + body.length);
+            ex.sendResponseHeaders(206, to - from + 1);
+            try (java.io.OutputStream os = ex.getResponseBody()) { os.write(body, from, to - from + 1); }
+        });
+        srv.start();
+        try {
+            ParallelRangeFetcher f = new ParallelRangeFetcher(
+                "http://127.0.0.1:" + srv.getAddress().getPort() + "/capped.mkv", null, 1_000_000L, -1L, 4);
+            assert f.open() == body.length - 1_000_000L : "A refused first connection must be retried, not fail the seek";
+            byte[] got = new byte[4096];
+            int n = 0;
+            while (n < got.length) { int k = f.read(got, n, got.length - n); if (k < 0) break; n += k; }
+            assert n == got.length && got[0] == body[1_000_000] && got[4095] == body[1_000_000 + 4095];
+            f.close();
+        } finally {
+            srv.stop(0);
+        }
+    }
+
+    private static void verifyLargeFrontMoov() throws Exception {
+        byte[] tkhd = new byte[92];
+        putU32(tkhd, 0, 92); putFourCc(tkhd, 4, "tkhd");
+        putU32(tkhd, 84, 1920 << 16); putU32(tkhd, 88, 1080 << 16);
+        byte[] vHdlr = new byte[32];
+        putU32(vHdlr, 0, 32); putFourCc(vHdlr, 4, "hdlr"); putFourCc(vHdlr, 16, "vide");
+        byte[] stbl = wrapBox("minf", wrapBox("stbl", wrapBox("stsz", new byte[300_000])));
+        byte[] vTrak = wrapBox("trak", concat(tkhd, wrapBox("mdia", concat(vHdlr, stbl))));
+        byte[] moov = wrapBox("moov", concat(concat(wrapBox("mvhd", new byte[100]), vTrak),
+            concat(mp4AudioTrak("eng", "mp4a"), mp4AudioTrak("tel", "mp4a"))));
+        byte[] file = concat(concat(new byte[] { 0, 0, 0, 16, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm', 0, 0, 2, 0 }, moov),
+            wrapBox("mdat", new byte[400_000]));
+
+        StreamSniffer.MkvMeta headOnly = StreamSniffer.parseMp4Meta(file, 65536);
+        assert headOnly != null && headOnly.height == 1080 && headOnly.audioLanguages.isEmpty()
+            : "Precondition: the audio traks lie past the 64KB head";
+
+        com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+            new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+        srv.createContext("/movie.mp4", ex -> {
+            requests.incrementAndGet();
+            String range = ex.getRequestHeaders().getFirst("Range");
+            long from = 0, to = file.length - 1;
+            if (range != null && range.startsWith("bytes=")) {
+                String[] parts = range.substring(6).split("-", 2);
+                from = Long.parseLong(parts[0]);
+                if (parts.length > 1 && !parts[1].isEmpty()) to = Math.min(to, Long.parseLong(parts[1]));
+            }
+            int n = (int) (to - from + 1);
+            ex.getResponseHeaders().set("Content-Type", "video/mp4");
+            ex.getResponseHeaders().set("Content-Range", "bytes " + from + "-" + to + "/" + file.length);
+            ex.sendResponseHeaders(206, n);
+            try (java.io.OutputStream os = ex.getResponseBody()) { os.write(file, (int) from, n); }
+        });
+        srv.start();
+        try {
+            String url = "http://127.0.0.1:" + srv.getAddress().getPort() + "/movie.mp4";
+            byte[] compact = StreamSniffer.fetchMp4TrackHeaders(url, new java.util.HashMap<>(), file.length,
+                file, 65536, 0L, 2000);
+            StreamSniffer.MkvMeta whole = StreamSniffer.parseMp4Meta(compact, compact.length);
+            assert whole != null && whole.width == 1920 && whole.height == 1080
+                && whole.audioLanguages.equals(Arrays.asList("English", "Telugu"))
+                : "Track headers past the head must be fetched: " + (whole == null ? null : whole.audioLanguages);
+            assert StreamSniffer.fetchMp4TrackHeaders(url, new java.util.HashMap<>(), file.length,
+                file, file.length, 0L, 2000) == null : "A moov already in the buffer needs no extra reads";
+
+            requests.set(0);
+            StreamSniffer.StreamInfo info = StreamSniffer.inspect(url, null, false, 4000);
+            assert info != null && info.maxHeight == 1080 && info.hasAudioLanguage("Telugu")
+                && info.audioEvidence("Telugu", "Telugu") == StreamSniffer.AudioEvidence.CONFIRMED
+                : "inspect must confirm Telugu in a large front moov";
+            assert requests.get() <= 8 : "Track header reads must stay few: " + requests.get();
+        } finally {
+            srv.stop(0);
+        }
+    }
+
     private static byte[] buildSynthetic4kMp4(String iso639_2, int width, int height) {
         // ftyp (16) + moov containing video trak (tkhd + mdia/hdlr=vide) and audio trak (mdia/mdhd + hdlr=soun)
         byte[] ftyp = new byte[] {
@@ -727,6 +1147,7 @@ public class Checks {
             new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         var rangeWorkers = java.util.concurrent.Executors.newCachedThreadPool();
         server.setExecutor(rangeWorkers);
+        var throttled = new java.util.concurrent.atomic.AtomicBoolean();
         server.createContext("/range.mkv", ex -> {
             String rh = ex.getRequestHeaders().getFirst("Range");
             long s = 0, e = totalLen - 1;
@@ -735,6 +1156,11 @@ public class Checks {
                 String[] parts = rh.substring(6).split("-", 2);
                 s = Long.parseLong(parts[0]);
                 if (parts.length > 1 && !parts[1].isEmpty()) e = Math.min(totalLen - 1, Long.parseLong(parts[1]));
+                if ("busy".equals(ex.getRequestURI().getQuery()) && s > 0 && throttled.compareAndSet(false, true)) {
+                    ex.sendResponseHeaders(429, -1);
+                    ex.close();
+                    return;
+                }
                 int len = (int) (e - s + 1);
                 ex.getResponseHeaders().set("Content-Range", "bytes " + s + "-" + e + "/" + totalLen);
                 ex.sendResponseHeaders(206, len);
@@ -773,6 +1199,22 @@ public class Checks {
             f1.close();
             assert Arrays.equals(payload, got) : "ParallelRangeFetcher output must match source byte-for-byte";
             assert rangeHits.get() >= 4 : "Expected >=4 parallel chunk requests, got " + rangeHits.get();
+
+            var busy = new ParallelRangeFetcher("http://127.0.0.1:" + port + "/range.mkv?busy",
+                java.util.Collections.emptyMap(), 0L, -1L, 6);
+            try {
+                busy.open();
+                byte[] recovered = new byte[totalLen];
+                for (int offset = 0; offset < totalLen;) {
+                    int n = busy.read(recovered, offset, totalLen - offset);
+                    assert n > 0;
+                    offset += n;
+                }
+                assert throttled.get() && busy.activeWorkerCount() <= 2 : "Back off after HTTP 429";
+                assert Arrays.equals(payload, recovered) : "Throttling must not lose any bytes";
+            } finally {
+                busy.close();
+            }
 
             // 2. Mid-file seek read
             int seekOff = 1_500_000;
@@ -1361,6 +1803,190 @@ public class Checks {
                 }
             } catch (Exception e) {
                 throw new AssertionError("Content-Disposition loopback check failed", e);
+            }
+
+            // Regression checks: MiniJson truncation & integer overflow
+            assert MiniJson.parse("{\"a\":1") == null : "Truncated object must not parse";
+            assert MiniJson.parse("[1,2") == null : "Truncated array must not parse";
+            assert MiniJson.parse("{\"a\":\"unterminated") == null : "Truncated string must not parse";
+            assert MiniJson.parse("{\"a\":1} trailing") == null : "Trailing garbage must not parse";
+            var bigNum = MiniJson.asObject(MiniJson.parse("{\"n\":99999999999999999999999}"));
+            assert bigNum != null && MiniJson.numDouble(bigNum, "n", 0.0) > 1e20 : "Overflowing int must not become 0";
+
+            // Regression checks: MediaIdentity accents, Roman numerals >= VII, sequel numbers, remake years
+            var amelie = new MediaIdentity("movie", "tt0211915", "194", "Amélie", "2001", "122 min", 0, 0, "French", "French");
+            assert amelie.wrongFilmReason("Amelie (2001)", 122 * 60) == null : "Accented title must match ASCII tag";
+            var saw10 = new MediaIdentity("movie", "tt21807222", "951491", "Saw X", "2023", "118 min", 0, 0, "English", "English");
+            assert saw10.wrongFilmReason("Saw 10 (2023)", 118 * 60) == null : "Roman numeral X must match 10";
+            var dune2021 = new MediaIdentity("movie", "tt1160419", "438631", "Dune", "2021", "155 min", 0, 0, "English", "English");
+            assert dune2021.wrongFilmReason("Dune (1984)", 137 * 60) != null : "Remake from 1984 must be rejected for 2021 film";
+            assert dune2021.wrongFilmReason("Dune (2021)", 155 * 60) == null;
+            var pushpa1 = new MediaIdentity("movie", "tt9389998", "690957", "Pushpa", "2021", "179 min", 0, 0, "Telugu", "Telugu");
+            assert pushpa1.wrongFilmReason("Pushpa 2 (2024)", 200 * 60) != null : "Sequel number + year must be rejected";
+
+            // Regression checks: StreamSniffer movie-title URLs, DTS Express MIME, Archive whole-word filename guard
+            assert !StreamSniffer.isNoiseUrl("https://cdn.example.com/movies/Pixels.2015.1080p.mkv");
+            assert !StreamSniffer.isNoiseUrl("https://cdn.example.com/movies/Thumbelina.1994.1080p.mp4");
+            assert !StreamSniffer.isNoiseUrl("https://cdn.example.com/movies/The.Vast.of.Night.2019.1080p.mkv");
+            assert !StreamSniffer.isNoiseUrl("https://cdn.example.com/shows/Trailer.Park.Boys.S01E01.1080p.mkv");
+            assert StreamSniffer.isNoiseUrl("https://doubleclick.net/video.mp4");
+            assert StreamSniffer.isNoiseUrl("https://cdn.example.com/trailers/movie.mp4");
+            assert "audio/vnd.dts".equals(StreamSniffer.matroskaAudioMime("A_DTS/EXPRESS"));
+            assert StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("The.Batman.2022.1080p.mkv", "Iron Man");
+            assert !StreamBackend.ArchiveDirectProvider.isWrongMovieFilename("LittleHearts2025.mp4", "Little Hearts");
+
+            // Regression check: BackendResolver TIMEOUT counts toward provider failure streak instead of resetting it
+            {
+                ProviderHealth th = new ProviderHealth();
+                StreamBackend.Spec tSpec = new StreamBackend.Spec(
+                    "slow-t", "SlowT", "stremio", "https://slow.invalid", "",
+                    java.util.Set.of("movie"), java.util.Set.of("imdb"), 0, 1, false, true);
+                StreamBackend.Provider timeoutProv = new StreamBackend.Provider() {
+                    @Override public StreamBackend.Spec spec() { return tSpec; }
+                    @Override public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService p) {
+                        return new StreamBackend.FetchResult("slow-t", "SlowT", java.util.List.of(), java.util.List.of(),
+                            StreamBackend.FetchResult.Status.TIMEOUT, 100L);
+                    }
+                };
+                BackendResolver tbr = new BackendResolver(java.util.List.of(timeoutProv), th, null, 200L, 50L, 400L, 1000L);
+                MediaIdentity tid = new MediaIdentity("movie", "tt0133093", "603", "The Matrix", "1999", "", 0, 0, "English", "English");
+                var tl = new java.util.concurrent.CountDownLatch(1);
+                tbr.start(tid, new BackendResolver.Listener() {
+                    @Override public void onProgress(BackendResolver.Progress p) {}
+                    @Override public void onComplete(BackendResolver.Outcome o) { tl.countDown(); }
+                });
+                try { assert tl.await(2, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException ie) { throw new AssertionError(ie); }
+                assert th.consecutiveFailures("slow-t") == 1 : "TIMEOUT must increment failure streak, got " + th.consecutiveFailures("slow-t");
+            }
+
+            // Regression check: ParallelRangeFetcher retries a truncated chunk cleanly without skipping bytes
+            try {
+                int totalLen = 2 * 1024 * 1024;
+                byte[] expected = new byte[totalLen];
+                for (int i = 0; i < totalLen; i++) expected[i] = (byte) ((i * 31 + 7) & 0xFF);
+                java.util.concurrent.atomic.AtomicInteger chunk1Hits = new java.util.concurrent.atomic.AtomicInteger(0);
+                com.sun.net.httpserver.HttpServer srv = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                srv.createContext("/trunc.bin", ex -> {
+                    String range = ex.getRequestHeaders().getFirst("Range");
+                    long start = 0, end = totalLen - 1;
+                    if (range != null && range.startsWith("bytes=")) {
+                        String[] parts = range.substring(6).split("-");
+                        start = Long.parseLong(parts[0]);
+                        if (parts.length > 1 && !parts[1].isEmpty()) end = Math.min(totalLen - 1, Long.parseLong(parts[1]));
+                    }
+                    int len = (int) (end - start + 1);
+                    ex.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                    ex.getResponseHeaders().set("Accept-Ranges", "bytes");
+                    ex.getResponseHeaders().set("Content-Range", "bytes " + start + "-" + end + "/" + totalLen);
+                    // On first hit of chunk 1 (start == 768KB), truncate body halfway and close socket!
+                    if (start >= 768 * 1024 && start < 2 * 768 * 1024) {
+                        if (chunk1Hits.getAndIncrement() == 0) {
+                            ex.sendResponseHeaders(206, len);
+                            try (java.io.OutputStream os = ex.getResponseBody()) {
+                                os.write(expected, (int) start, len / 2);
+                                os.flush();
+                            }
+                            return;
+                        }
+                    }
+                    ex.sendResponseHeaders(206, len);
+                    try (java.io.OutputStream os = ex.getResponseBody()) {
+                        os.write(expected, (int) start, len);
+                    }
+                });
+                srv.start();
+                try {
+                    String url = "http://127.0.0.1:" + srv.getAddress().getPort() + "/trunc.bin";
+                    ParallelRangeFetcher fetcher = new ParallelRangeFetcher(url, java.util.Map.of(), 0L, -1L, 4);
+                    long opened = fetcher.open();
+                    assert opened == totalLen : "Expected " + totalLen + " got " + opened;
+                    byte[] actual = new byte[totalLen];
+                    int pos = 0;
+                    byte[] buf = new byte[32768];
+                    int n;
+                    while ((n = fetcher.read(buf, 0, buf.length)) > 0) {
+                        System.arraycopy(buf, 0, actual, pos, n);
+                        pos += n;
+                    }
+                    fetcher.close();
+                    assert pos == totalLen : "Truncated chunk skipped bytes: read " + pos + " of " + totalLen;
+                    assert java.util.Arrays.equals(expected, actual) : "Truncated chunk corrupted stream bytes";
+                    assert chunk1Hits.get() >= 2 : "Expected retry on truncated chunk 1";
+                } finally {
+                    srv.stop(0);
+                }
+            } catch (Exception e) {
+                throw new AssertionError("ParallelRangeFetcher truncated-chunk retry check failed", e);
+            }
+        }
+
+        // Fast-start 1080p + live background 4K notification during refresh before slow providers finish
+        assert BackendResolver.UPGRADE_4K_WAIT_MS <= 1000L : "1080p must not wait 10s for 4K";
+        assert BackendResolver.MAX_UPGRADE_WALL_MS <= 4000L : "Upgrade wall budget must stay fast";
+        {
+            MediaIdentity fastMovie = new MediaIdentity("movie", "tt8178634", "579974", "RRR", "2022", "", 0, 0, "Telugu", "Telugu", 187);
+            StreamSniffer.StreamInfo hd1080 = new StreamSniffer.StreamInfo(
+                "https://cdn.example/rrr-1080.mp4", null, 1920, 1080, 5000000, false,
+                java.util.List.of("Telugu"), java.util.List.of(), "FastHD", "", false, false,
+                "fast-hd", "1080p", 2_000_000_000L).withSeekable(true);
+            StreamSniffer.StreamInfo uhd4k = new StreamSniffer.StreamInfo(
+                "https://cdn.example/rrr-4k.mkv", null, 3840, 2160, 16000000, false,
+                java.util.List.of("Telugu"), java.util.List.of(), "Slow4K", "", false, false,
+                "slow-4k", "4K", 8_000_000_000L).withSeekable(true);
+            StreamBackend.Spec hdSpec = new StreamBackend.Spec("fast-hd", "FastHD", "stremio", "https://a.invalid", "1080p",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 1, 1, false, true);
+            StreamBackend.Spec uhdSpec = new StreamBackend.Spec("slow-4k", "Slow4K", "stremio", "https://b.invalid", "4K",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 2, 2, true, true);
+            StreamBackend.Spec hangSpec = new StreamBackend.Spec("very-slow", "VerySlow", "stremio", "https://c.invalid", "4K",
+                java.util.Set.of("movie"), java.util.Set.of("imdb"), 3, 2, true, true);
+            StreamBackend.Provider fastHdProv = new StreamBackend.Provider() {
+                public StreamBackend.Spec spec() { return hdSpec; }
+                public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                    return new StreamBackend.FetchResult("fast-hd", "FastHD", java.util.List.of(hd1080), java.util.List.of(), false, 10L);
+                }
+            };
+            StreamBackend.Provider slow4kProv = new StreamBackend.Provider() {
+                public StreamBackend.Spec spec() { return uhdSpec; }
+                public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                    try { Thread.sleep(150); } catch (InterruptedException ignored) {}
+                    return new StreamBackend.FetchResult("slow-4k", "Slow4K", java.util.List.of(uhd4k), java.util.List.of(), false, 150L);
+                }
+            };
+            StreamBackend.Provider verySlowProv = new StreamBackend.Provider() {
+                public StreamBackend.Spec spec() { return hangSpec; }
+                public StreamBackend.FetchResult resolve(MediaIdentity id, ProviderHealth h, java.util.concurrent.ExecutorService pool) {
+                    try { Thread.sleep(900); } catch (InterruptedException ignored) {}
+                    return new StreamBackend.FetchResult("very-slow", "VerySlow", java.util.List.of(), java.util.List.of(), false, 900L);
+                }
+            };
+            try {
+                BackendResolver r = new BackendResolver(java.util.List.of(fastHdProv, slow4kProv, verySlowProv),
+                    new ProviderHealth(), null, 50L, 20L, 60L, 2000L);
+                java.util.concurrent.CountDownLatch live4k = new java.util.concurrent.CountDownLatch(1);
+                java.util.concurrent.CountDownLatch doneAll = new java.util.concurrent.CountDownLatch(1);
+                long[] liveAt = new long[1];
+                long[] doneAt = new long[1];
+                long t0 = System.currentTimeMillis();
+                r.refresh(fastMovie, java.util.List.of(hd1080), java.util.List.of(), java.util.Set.of("fast-hd"),
+                    new BackendResolver.Listener() {
+                        public void onProgress(BackendResolver.Progress p) {
+                            if (p != null && p.streams.stream().anyMatch(s -> s.isVerified4K() && s.seekable) && liveAt[0] == 0) {
+                                liveAt[0] = System.currentTimeMillis() - t0;
+                                live4k.countDown();
+                            }
+                        }
+                        public void onComplete(BackendResolver.Outcome o) {
+                            doneAt[0] = System.currentTimeMillis() - t0;
+                            doneAll.countDown();
+                        }
+                    });
+                assert live4k.await(1, java.util.concurrent.TimeUnit.SECONDS) : "Live 4K progress must fire during background refresh";
+                assert doneAll.await(3, java.util.concurrent.TimeUnit.SECONDS);
+                assert liveAt[0] < doneAt[0] - 200L : "4K notification must arrive before slowest provider completes (" + liveAt[0] + " vs " + doneAt[0] + ")";
+                assert uhd4k.improvesPlayback(hd1080, "Telugu", "Telugu") : "Seekable 4K must qualify as upgrade over 1080p";
+            } catch (Exception e) {
+                throw new AssertionError("Background 4K progress check failed", e);
             }
         }
     }

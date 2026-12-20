@@ -27,6 +27,15 @@ final class StreamSniffer {
         "(?i)(?:\\.(?:vtt|srt)(?:[?#].*)?$|[?&](?:format|type)=(?:vtt|srt)\\b)");
     private static final Pattern SUB_NOISE = Pattern.compile(
         "(?i)(?:thumb|thumbnail|sprite|storyboard|preview|chapters?|bif|doubleclick|analytics)");
+    private static final Pattern AD_HOST_NOISE = Pattern.compile(
+        "(?i)(?:doubleclick|googlesyndication|googleadservices|adsystem|adservice|imasdk)");
+    private static final Pattern ASSET_NOISE = Pattern.compile(
+        "(?i)(?:(?:^|[/\\\\_-])(?:audio|sub|subs|subtitle|subtitles|caption|captions)(?:[_\\-.][^/]*)?\\.m3u8(?:[?#].*)?$|" +
+        "\\.(?:ts|m4s|vtt|srt|jpg|jpeg|png|webp|gif|svg|woff2?|css|js)(?:[?#].*)?$)");
+    private static final Pattern DIRECT_VIDEO_EXT = Pattern.compile(
+        "(?i)\\.(?:mkv|mp4|m4v|webm)(?:[?#].*)?$");
+    private static final Pattern DIRECT_VIDEO_DIR_NOISE = Pattern.compile(
+        "(?i)/(?:ads?|preroll|intro-ad|vast|vmap|beacon|analytics|telemetry|thumbnails?|sprites?|storyboards?|trailers?|teasers?|previews?|posters?|banners?)/");
     private static final Pattern NOISE_URL = Pattern.compile(
         "(?i)(?:doubleclick|googlesyndication|googleadservices|adsystem|adservice|analytics|telemetry|beacon|pixel|1x1|" +
         "thumb|thumbnail|sprite|storyboard|preview|trailer|teaser|poster|banner|logo|intro-ad|preroll|vast|vmap|imasdk|" +
@@ -65,6 +74,119 @@ final class StreamSniffer {
         MISMATCH
     }
 
+    /** Answers whether this device can decode an audio MIME type. Unset means every codec plays (the desktop's mpv). */
+    interface AudioDecoderSupport {
+        boolean canDecode(String mime);
+    }
+
+    private static volatile AudioDecoderSupport audioDecoderSupport;
+
+    static void setAudioDecoderSupport(AudioDecoderSupport support) {
+        audioDecoderSupport = support;
+    }
+
+    /** True unless the device is known to lack a decoder. A codec we could not identify never counts against a track. */
+    static boolean canDecodeAudio(String mime) {
+        if (mime == null || mime.isEmpty() || "audio/raw".equals(mime)) return true;
+        AudioDecoderSupport support = audioDecoderSupport;
+        return support == null || support.canDecode(mime);
+    }
+
+    /** Maps a Matroska CodecID to the MIME type ExoPlayer's MatroskaExtractor gives the track. */
+    static String matroskaAudioMime(String codecId) {
+        if (codecId == null) return null;
+        String id = codecId.trim();
+        if (id.startsWith("A_AAC")) return "audio/mp4a-latm";
+        switch (id) {
+            case "A_AC3": return "audio/ac3";
+            case "A_EAC3": return "audio/eac3";
+            case "A_DTS":
+            case "A_DTS/EXPRESS": return "audio/vnd.dts";
+            case "A_DTS/LOSSLESS": return "audio/vnd.dts.hd";
+            case "A_TRUEHD": return "audio/true-hd";
+            case "A_MPEG/L3": return "audio/mpeg";
+            case "A_MPEG/L2": return "audio/mpeg-L2";
+            case "A_OPUS": return "audio/opus";
+            case "A_VORBIS": return "audio/vorbis";
+            case "A_FLAC": return "audio/flac";
+            case "A_PCM/INT/LIT":
+            case "A_PCM/INT/BIG":
+            case "A_PCM/FLOAT/IEEE": return "audio/raw";
+            default: return null;
+        }
+    }
+
+    /** Maps an MP4 audio sample-entry type (stsd) to its MIME type. */
+    static String mp4AudioMime(String fourcc) {
+        if (fourcc == null) return null;
+        switch (fourcc) {
+            case "mp4a": return "audio/mp4a-latm";
+            case "ac-3": return "audio/ac3";
+            case "ec-3": return "audio/eac3";
+            case "ac-4": return "audio/ac4";
+            case "dtsc": return "audio/vnd.dts";
+            case "dtsh":
+            case "dtsl": return "audio/vnd.dts.hd";
+            case "dtse": return "audio/vnd.dts.hd;profile=lbr";
+            case "dtsx": return "audio/vnd.dts.uhd;profile=p2";
+            case "mlpa": return "audio/true-hd";
+            case "Opus": return "audio/opus";
+            case "fLaC": return "audio/flac";
+            case ".mp3": return "audio/mpeg";
+            case "alac": return "audio/alac";
+            case "lpcm":
+            case "sowt":
+            case "twos": return "audio/raw";
+            default: return null;
+        }
+    }
+
+    /** Short codec name for notices and source labels ("DTS", "TrueHD"). */
+    static String audioCodecName(String mime) {
+        if (mime == null) return "";
+        if (mime.startsWith("audio/vnd.dts")) return "DTS";
+        switch (mime) {
+            case "audio/true-hd": return "TrueHD";
+            case "audio/ac4": return "AC-4";
+            case "audio/eac3":
+            case "audio/eac3-joc": return "E-AC-3";
+            case "audio/ac3": return "AC-3";
+            case "audio/mp4a-latm": return "AAC";
+            case "audio/opus": return "Opus";
+            case "audio/flac": return "FLAC";
+            case "audio/mpeg": return "MP3";
+            case "audio/mpeg-L2": return "MP2";
+            case "audio/alac": return "ALAC";
+            default: return mime.startsWith("audio/") ? mime.substring(6) : mime;
+        }
+    }
+
+    /** Keeps the first codec seen per language, for languages present only on tracks this device cannot decode. */
+    private static Map<String, String> undecodableOnly(Map<String, String> undecodable, List<String> playable) {
+        if (undecodable == null || undecodable.isEmpty()) return Collections.emptyMap();
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : undecodable.entrySet()) {
+            boolean playableToo = false;
+            for (String p : playable) {
+                if (sameLanguage(p, e.getKey())) { playableToo = true; break; }
+            }
+            if (!playableToo && !out.containsKey(e.getKey())) out.put(e.getKey(), e.getValue());
+        }
+        return out;
+    }
+
+    private static String canonicalOr(String language) {
+        String canon = canonicalLanguage(language);
+        return canon != null ? canon : language;
+    }
+
+    private static boolean sameLanguage(String a, String b) {
+        if (a == null || b == null) return false;
+        String ca = canonicalLanguage(a);
+        String cb = canonicalLanguage(b);
+        return ca != null && cb != null ? ca.equals(cb) : a.equalsIgnoreCase(b);
+    }
+
     static final class RankedResult {
         final List<StreamInfo> streams;
         final boolean languageFallback;
@@ -84,6 +206,26 @@ final class StreamSniffer {
         }
     }
 
+    // Best supported track seen in a container for each language. Bitrate is
+    // often absent from file headers and is reported only by the player.
+    static final class AudioTrack {
+        final String codec;
+        final int channels;
+        final boolean secondary;
+
+        AudioTrack(String mime, int channels, boolean secondary) {
+            this.codec = audioCodecName(mime);
+            this.channels = channels;
+            this.secondary = secondary;
+        }
+
+        static AudioTrack better(AudioTrack a, AudioTrack b) {
+            return audioPreference(a.channels, 0, a.secondary) >= audioPreference(b.channels, 0, b.secondary) ? a : b;
+        }
+    }
+
+    enum SeekStatus { VERIFIED, UNKNOWN, REJECTED }
+
     static final class StreamInfo {
         final String url;
         final Map<String, String> headers;
@@ -102,6 +244,12 @@ final class StreamSniffer {
         final long fileSizeBytes;
         final boolean containerVerifiedDims;
         final boolean seekable;
+        final SeekStatus seekStatus;
+        // A provider description can help choose what to probe, but cannot confirm a spoken track.
+        final boolean audioHintOnly;
+        /** Languages the container carries only on tracks this device cannot decode (language -> codec, e.g. English -> DTS). */
+        final Map<String, String> undecodableAudio;
+        final Map<String, AudioTrack> audioTracks;
 
         StreamInfo(String url, Map<String, String> headers, int maxHeight, long maxBandwidth,
                    boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages) {
@@ -147,6 +295,39 @@ final class StreamSniffer {
                    String siteName, String pageUrl, boolean hls, boolean dash,
                    String providerId, String releaseLabel, long fileSizeBytes, boolean containerVerifiedDims,
                    boolean seekable) {
+            this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, containerVerifiedDims, seekable,
+                Collections.emptyMap());
+        }
+
+        StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
+                   boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
+                   String siteName, String pageUrl, boolean hls, boolean dash,
+                   String providerId, String releaseLabel, long fileSizeBytes, boolean containerVerifiedDims,
+                   boolean seekable, Map<String, String> undecodableAudio) {
+            this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, containerVerifiedDims,
+                seekable ? SeekStatus.VERIFIED : SeekStatus.REJECTED, undecodableAudio, false);
+        }
+
+        private StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
+                   boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
+                   String siteName, String pageUrl, boolean hls, boolean dash,
+                   String providerId, String releaseLabel, long fileSizeBytes, boolean containerVerifiedDims,
+                   SeekStatus seekStatus, Map<String, String> undecodableAudio, boolean audioHintOnly) {
+            this(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist, audioLanguages, subtitleLanguages,
+                siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes, containerVerifiedDims,
+                seekStatus, undecodableAudio, audioHintOnly, Collections.emptyMap());
+        }
+
+        private StreamInfo(String url, Map<String, String> headers, int maxWidth, int maxHeight, long maxBandwidth,
+                   boolean masterPlaylist, List<String> audioLanguages, List<String> subtitleLanguages,
+                   String siteName, String pageUrl, boolean hls, boolean dash,
+                   String providerId, String releaseLabel, long fileSizeBytes, boolean containerVerifiedDims,
+                   SeekStatus seekStatus, Map<String, String> undecodableAudio, boolean audioHintOnly,
+                   Map<String, AudioTrack> audioTracks) {
+            this.audioTracks = audioTracks;
+            this.audioHintOnly = audioHintOnly;
             this.url = url;
             this.headers = headers != null ? headers : Collections.emptyMap();
             this.maxWidth = maxWidth;
@@ -163,13 +344,15 @@ final class StreamSniffer {
             this.releaseLabel = releaseLabel != null ? releaseLabel : "";
             this.fileSizeBytes = Math.max(0L, fileSizeBytes);
             this.containerVerifiedDims = containerVerifiedDims || (maxWidth > 0 && maxHeight > 0);
-            this.seekable = seekable;
+            this.seekStatus = seekStatus;
+            this.seekable = seekStatus == SeekStatus.VERIFIED;
+            this.undecodableAudio = undecodableOnly(undecodableAudio, this.audioLanguages);
         }
 
         StreamInfo withSite(String site, String page) {
             return new StreamInfo(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist,
                 audioLanguages, subtitleLanguages, site, page, hls, dash, providerId, releaseLabel, fileSizeBytes,
-                containerVerifiedDims, seekable);
+                containerVerifiedDims, seekStatus, undecodableAudio, audioHintOnly, audioTracks);
         }
 
         StreamInfo withProvider(String nextProviderId, String nextSiteName, String nextReleaseLabel, long nextSize) {
@@ -179,15 +362,17 @@ final class StreamSniffer {
                 pageUrl, hls, dash,
                 nextProviderId != null && !nextProviderId.isEmpty() ? nextProviderId : providerId,
                 nextReleaseLabel != null && !nextReleaseLabel.isEmpty() ? nextReleaseLabel : releaseLabel,
-                nextSize > 0 ? nextSize : fileSizeBytes, containerVerifiedDims, seekable);
+                nextSize > 0 ? nextSize : fileSizeBytes, containerVerifiedDims, seekStatus, undecodableAudio, audioHintOnly, audioTracks);
         }
 
         StreamInfo withHints(String langHint, int heightHint) {
             int newH = containerVerifiedDims ? maxHeight : Math.max(maxHeight, heightHint);
             List<String> langs = new ArrayList<>(audioLanguages);
-            if (langHint != null && !langHint.isEmpty()) {
+            if ((audioHintOnly || (!hasConfirmedCanonicalAudio() && undecodableAudio.isEmpty()))
+                    && langHint != null && !langHint.isEmpty()) {
                 for (String canonical : extractLanguagesFromText(langHint)) {
-                    if (!hasAudioLanguage(canonical)) {
+                    // A page label cannot make a track this device cannot decode playable.
+                    if (!hasAudioLanguage(canonical) && !hasUndecodableAudio(canonical)) {
                         langs.add(canonical);
                     }
                 }
@@ -195,15 +380,48 @@ final class StreamSniffer {
             if (newH == maxHeight && langs.size() == audioLanguages.size()) return this;
             return new StreamInfo(url, headers, maxWidth, newH, maxBandwidth, masterPlaylist,
                 langs, subtitleLanguages, siteName, pageUrl, hls, dash, providerId, releaseLabel, fileSizeBytes,
-                containerVerifiedDims, seekable);
+                containerVerifiedDims, seekStatus, undecodableAudio, audioHintOnly || langs.size() > audioLanguages.size(), audioTracks);
+        }
+
+        StreamInfo withPlayback(int width, int height, boolean canSeek) {
+            if (width <= 0 || height <= 0) return withSeekable(canSeek);
+            return new StreamInfo(url, headers, width, height, maxBandwidth, masterPlaylist,
+                audioLanguages, subtitleLanguages, siteName, pageUrl, hls, dash, providerId, releaseLabel,
+                fileSizeBytes, true, canSeek ? SeekStatus.VERIFIED : SeekStatus.REJECTED,
+                undecodableAudio, audioHintOnly, audioTracks);
+        }
+
+        StreamInfo withSeekable(boolean value) {
+            return withSeekStatus(value ? SeekStatus.VERIFIED : SeekStatus.REJECTED);
+        }
+
+        StreamInfo withSeekStatus(SeekStatus value) {
+            if (value == seekStatus) return this;
+            return new StreamInfo(url, headers, maxWidth, maxHeight, maxBandwidth, masterPlaylist,
+                audioLanguages, subtitleLanguages, siteName, pageUrl, hls, dash, providerId, releaseLabel,
+                fileSizeBytes, containerVerifiedDims, value, undecodableAudio, audioHintOnly, audioTracks);
         }
 
         /** Merges richer evidence (late audio tags, subtitles, resolution, provider metadata) for the same URL. */
         StreamInfo merge(StreamInfo other) {
             if (other == null) return this;
-            Set<String> mergedAudio = new LinkedHashSet<>(audioLanguages);
+            // Same URL, same file: a track the container showed to be undecodable stays undecodable,
+            // whatever language a page label or late hint attached to the URL.
+            Map<String, String> mergedUndecodable = new LinkedHashMap<>(undecodableAudio);
+            for (Map.Entry<String, String> e : other.undecodableAudio.entrySet()) {
+                mergedUndecodable.putIfAbsent(e.getKey(), e.getValue());
+            }
+            boolean measuredAudio = hasConfirmedCanonicalAudio() || other.hasConfirmedCanonicalAudio()
+                || !mergedUndecodable.isEmpty();
+            Set<String> mergedAudio = new LinkedHashSet<>();
+            for (String a : audioLanguages) {
+                if (audioHintOnly && measuredAudio) continue;
+                if (!other.hasUndecodableAudio(a)) mergedAudio.add(a);
+            }
             for (String a : other.audioLanguages) {
+                if (other.audioHintOnly && measuredAudio) continue;
                 if (a == null || a.trim().isEmpty()) continue;
+                if (hasUndecodableAudio(a)) continue;
                 String canon = canonicalLanguage(a);
                 boolean dup = false;
                 if (canon != null) {
@@ -221,6 +439,8 @@ final class StreamSniffer {
                     mergedHeaders.put(e.getKey(), e.getValue());
                 }
             }
+            Map<String, AudioTrack> tracks = new LinkedHashMap<>(audioTracks);
+            other.audioTracks.forEach((lang, track) -> tracks.merge(lang, track, AudioTrack::better));
             int w = maxWidth;
             int h = maxHeight;
             boolean verified = containerVerifiedDims;
@@ -251,7 +471,10 @@ final class StreamSniffer {
                 !releaseLabel.isEmpty() ? releaseLabel : other.releaseLabel,
                 Math.max(fileSizeBytes, other.fileSizeBytes),
                 verified,
-                (hls || dash || other.hls || other.dash) || (seekable && other.seekable)
+                // An inconclusive request must not erase a successful probe of the same URL.
+                seekStatus == SeekStatus.UNKNOWN ? other.seekStatus
+                    : other.seekStatus == SeekStatus.REJECTED ? SeekStatus.REJECTED : seekStatus,
+                mergedUndecodable, !measuredAudio && (audioHintOnly || other.audioHintOnly), tracks
             );
         }
 
@@ -269,6 +492,7 @@ final class StreamSniffer {
         }
 
         boolean hasConfirmedCanonicalAudio() {
+            if (audioHintOnly) return false;
             for (String a : audioLanguages) {
                 if (canonicalLanguage(a) != null) return true;
             }
@@ -285,7 +509,27 @@ final class StreamSniffer {
             return false;
         }
 
+        /** True when the file has this language only on tracks the device cannot decode (e.g. English DTS on a TV without DTS). */
+        boolean hasUndecodableAudio(String language) {
+            if (language == null || language.isEmpty() || "Original".equalsIgnoreCase(language)) return false;
+            if (undecodableAudio.isEmpty() || hasAudioLanguage(language)) return false;
+            for (String lang : undecodableAudio.keySet()) {
+                if (matchesLanguage(lang, language)) return true;
+            }
+            return false;
+        }
+
+        /** Codec of the undecodable track in this language ("DTS"), or "" if there is none. */
+        String undecodableCodec(String language) {
+            if (!hasUndecodableAudio(language)) return "";
+            for (Map.Entry<String, String> e : undecodableAudio.entrySet()) {
+                if (matchesLanguage(e.getKey(), language)) return e.getValue();
+            }
+            return "";
+        }
+
         boolean isWrongDub(String originalLanguage) {
+            if (audioHintOnly) return false;
             String orig = canonicalLanguage(originalLanguage);
             if (orig == null) return false;
             if (hasAudioLanguage(orig)) return false;
@@ -297,16 +541,19 @@ final class StreamSniffer {
         }
 
         AudioEvidence audioEvidence(String preferredLanguage, String originalLanguage) {
+            if (audioHintOnly) return AudioEvidence.UNVERIFIED;
             boolean wantsSpecific = preferredLanguage != null && !preferredLanguage.isEmpty()
                 && !"Original".equalsIgnoreCase(preferredLanguage);
             if (wantsSpecific) {
                 if (hasAudioLanguage(preferredLanguage)) return AudioEvidence.CONFIRMED;
+                // The language is in the file but this device cannot play it: as good as absent.
+                if (hasUndecodableAudio(preferredLanguage)) return AudioEvidence.MISMATCH;
                 return hasConfirmedCanonicalAudio() ? AudioEvidence.MISMATCH : AudioEvidence.UNVERIFIED;
             }
             String orig = canonicalLanguage(originalLanguage);
             if (orig != null) {
                 if (hasAudioLanguage(orig)) return AudioEvidence.CONFIRMED;
-                return isWrongDub(orig) ? AudioEvidence.MISMATCH : AudioEvidence.UNVERIFIED;
+                return isWrongDub(orig) || hasUndecodableAudio(orig) ? AudioEvidence.MISMATCH : AudioEvidence.UNVERIFIED;
             }
             return hasConfirmedCanonicalAudio() ? AudioEvidence.CONFIRMED : AudioEvidence.UNVERIFIED;
         }
@@ -316,40 +563,78 @@ final class StreamSniffer {
         }
 
         int score(String preferredLanguage, String originalLanguage) {
-            int effH = effectiveHeight();
-            // Bound resolution points so unusual dimensions cannot defeat the audio and seek tiers.
-            int s = Math.min(2160, effH > 0 ? effH : 480) * 12;
-            if (containerVerifiedDims) s += 900;
-            // Strongly prefer true container/manifest-verified 4K over unverified filename "4K" guesses
-            if (isVerified4K()) s += 4000;
-            // A playable HD copy with seeking beats even verified non-seekable UHD.
-            // Keep the language bonus larger than the entire quality/seek spread.
-            if (seekable) s += effH >= 720 ? 25000 : 1800;
-            // Prefer a seekable R2 copy over a non-seekable verified copy at the same resolution.
-            if (seekable && !hls && !dash && ParallelRangeFetcher.isR2(url)) s += 3000;
-            if (masterPlaylist) s += 450;
-            if (hls || dash) s += 150;
-            if (maxBandwidth > 0) s += (int) Math.min(200, maxBandwidth / 100000L);
-            // Prefer reasonable TV-streamable 4K/1080p encodes over massive 40GB+ raw remuxes when quality matches
-            if (fileSizeBytes > 28_000_000_000L) s -= 400;
-            boolean wantsSpecific = preferredLanguage != null && !preferredLanguage.isEmpty()
-                && !"Original".equalsIgnoreCase(preferredLanguage);
-            if (wantsSpecific) {
-                if (hasAudioLanguage(preferredLanguage)) s += 100000;
-                else if (hasAudioLanguage(originalLanguage)) s += 30000;
-                else if (isWrongDub(originalLanguage) || hasConfirmedCanonicalAudio()) s -= 50000;
-            } else {
-                String orig = canonicalLanguage(originalLanguage);
-                if (orig != null) {
-                    if (hasAudioLanguage(orig)) s += 65000;
-                    else if (isWrongDub(orig)) s -= 50000;
-                }
-            }
-            return s;
+            String wanted = preferredLanguage == null || preferredLanguage.isEmpty()
+                    || "Original".equalsIgnoreCase(preferredLanguage) ? originalLanguage : preferredLanguage;
+            int audio;
+            if (audioLanguages.isEmpty() && !undecodableAudio.isEmpty()) audio = 0;
+            else if (wanted == null || wanted.isEmpty()) audio = 4;
+            else if (hasAudioLanguage(wanted)) audio = audioHintOnly ? 3 : 4;
+            else if (hasUndecodableAudio(wanted) || hasConfirmedCanonicalAudio()) audio = 1;
+            else audio = audioHintOnly ? 1 : 2;
+
+            // Independent ordered fields. No bandwidth, release size or provider bonus can
+            // cross a language, seeking or resolution boundary.
+            int height = Math.max(0, Math.min(2160, effectiveHeight()));
+            int quality = height >= 2000 ? 5 : height >= 1400 ? 4 : height >= 1000 ? 3
+                : height >= 700 ? 2 : height > 0 ? 1 : 0;
+            AudioTrack track = audioTracks.get(canonicalLanguage(wanted));
+            int audioTie = track == null ? 0 : track.secondary ? -500 : Math.min(8, track.channels) * 100;
+            int tie = audioTie + (containerVerifiedDims ? 4000 : 0) + (seekable && !hls && !dash ? 1000 : 0)
+                + (seekable && !hls && !dash && ParallelRangeFetcher.isR2(url) ? 3000 : 0)
+                + (masterPlaylist ? 400 : 0)
+                + (fileSizeBytes > 28_000_000_000L ? 0 : 250)
+                + (int)Math.min(200L, Math.max(0L, maxBandwidth / 100000L));
+            return audio * 1_000_000 + (seekable ? 120_000 : seekStatus == SeekStatus.UNKNOWN ? 60_000 : 0) + quality * 10_000 + tie;
+        }
+
+        boolean canPrepare(String preferred, String original) {
+            return seekable && meetsVideoMinimum(maxWidth,maxHeight)
+                && audioEvidence(preferred,original) != AudioEvidence.MISMATCH;
+        }
+
+        boolean idealFor(String preferred, String original) {
+            return canPrepare(preferred,original) && !hls && !dash && isVerified4K()
+                && audioEvidence(preferred, original) == AudioEvidence.CONFIRMED;
+        }
+
+        boolean improvesPlayback(StreamInfo current, String preferred, String original) {
+            return current != null && !url.equals(current.url) && seekable && !hls && !dash && containerVerifiedDims
+                && meetsVideoMinimum(maxWidth,maxHeight) && audioEvidence(preferred, original) == AudioEvidence.CONFIRMED
+                && (!current.seekable || (isVerified4K() && !current.isVerified4K()));
         }
 
         String qualityLabel() {
             return StreamSniffer.qualityLabel(maxWidth, maxHeight);
+        }
+
+        private String seekLabel() {
+            if (seekStatus == SeekStatus.UNKNOWN) return "Seek unverified";
+            if (!seekable) return "No seek";
+            return hls || dash ? "Seek untested" : "Seekable";
+        }
+
+        String sourceLabel(String preferred, String original) {
+            String wanted = "Original".equalsIgnoreCase(preferred) ? original : preferred;
+            String video = effectiveHeight() <= 0 ? "Unknown" : qualityLabel() + (containerVerifiedDims ? "" : " (listed)");
+            Set<String> languages = new LinkedHashSet<>();
+            if (hasAudioLanguage(wanted)) languages.add(canonicalOr(wanted));
+            for (String track : audioLanguages) {
+                String lang = canonicalLanguage(track);
+                if (lang != null) languages.add(lang);
+            }
+            String audio = languages.isEmpty() ? "Unknown" : String.join(", ", languages);
+            if (audioHintOnly) audio += " (unverified)";
+            AudioTrack selected = audioTracks.get(canonicalLanguage(wanted));
+            if (selected != null && (!selected.codec.isEmpty() || selected.channels > 0)) {
+                audio += " · " + wanted;
+                if (!selected.codec.isEmpty()) audio += " " + selected.codec;
+                if (selected.channels > 0) audio += " " + selected.channels + "ch";
+            }
+            for (Map.Entry<String, String> track : undecodableAudio.entrySet()) {
+                audio += " · " + track.getKey() + " " + track.getValue() + " unsupported";
+            }
+            return (siteName.isEmpty() ? "Source" : siteName) + "  ·  " + video + "  ·  "
+                + seekLabel() + "\nAudio  " + audio;
         }
 
         String displayBadge(String preferredLanguage) {
@@ -368,9 +653,21 @@ final class StreamSniffer {
                     sb.append(" · ").append(only);
                 }
             } else if (audioLanguages.size() > 1) {
-                sb.append(" · ").append(audioLanguages.size()).append(" audio");
+                // Name the default track so a list of dubs reads "Hindi +2", not a bare count.
+                String first = audioLanguages.get(0);
+                if (first != null && !first.isEmpty() && !"und".equalsIgnoreCase(first)) {
+                    sb.append(" · ").append(first).append(" +").append(audioLanguages.size() - 1);
+                } else {
+                    sb.append(" · ").append(audioLanguages.size()).append(" audio");
+                }
             }
-            sb.append(seekable ? " · Seekable" : " · No seek");
+            if (audioHintOnly) sb.append(" (unverified)");
+            String missingCodec = undecodableCodec(preferredLanguage);
+            if (!missingCodec.isEmpty()) {
+                sb.append(" · ").append(canonicalOr(preferredLanguage)).append(" is ").append(missingCodec)
+                    .append(" (unsupported)");
+            }
+            sb.append(" · ").append(seekLabel());
             return sb.toString();
         }
     }
@@ -378,6 +675,127 @@ final class StreamSniffer {
     static boolean isKnownUnseekableUrl(String url) {
         if (url == null) return false;
         return url.toLowerCase(Locale.ROOT).contains("video-downloads.googleusercontent.com");
+    }
+
+    // Accept cinema crops (e.g. 1920×800), but never promote 1280×960 to Full HD.
+    static boolean meetsVideoMinimum(int width, int height) {
+        // Some releases crop a few edge columns as well as the black bars.
+        return height >= 1080 || (width >= 1900 && height > 720);
+    }
+
+    static String wantedLanguage(String preferred, String original) {
+        String value = preferred == null || preferred.isEmpty() || "Original".equalsIgnoreCase(preferred)
+            ? original : preferred;
+        return value == null || value.isEmpty() ? "" : canonicalOr(value);
+    }
+
+    // A structured language tag takes precedence over a translated or misleading
+    // display name. Only use a label when it identifies one language unambiguously.
+    static String trackLanguage(String tag, String label) {
+        String code = tag == null ? "" : tag.trim().toLowerCase(Locale.ROOT);
+        if (!code.isEmpty() && !code.equals("und") && !code.equals("default") && !code.equals("original")) {
+            String primary = code.split("[-_]", 2)[0];
+            if (primary.matches("[a-z]{2,3}")) return canonicalLanguage(primary);
+            label = code;
+        }
+        if (label == null) return null;
+        String name = label.toLowerCase(Locale.ROOT).trim();
+        String found = null;
+        for (Map.Entry<String,String[]> entry : LANG_CODES.entrySet()) {
+            for (String alias : entry.getValue()) {
+                if (!name.equals(alias) && (alias.length() < 3 || !hasWord(name, alias))) continue;
+                if (found != null && !found.equals(entry.getKey())) return null;
+                found = entry.getKey();
+                break;
+            }
+        }
+        return found;
+    }
+
+    static long audioPreference(int channels, int bitrate, boolean commentary) {
+        return (commentary ? 0L : 100_000_000_000L)
+            + Math.min(32, Math.max(0, channels)) * 2_200_000_000L + Math.max(0, bitrate);
+    }
+
+    // The queue is for silent preparation. Playback must also pass the actual
+    // selected-track and timeline checks in NativePlayer.
+    static List<StreamInfo> playbackQueue(List<StreamInfo> candidates, String preferred, String original) {
+        List<StreamInfo> queue = new ArrayList<>(rankStreams(candidates,preferred,original).streams);
+        queue.removeIf(s -> !s.canPrepare(preferred,original));
+        queue.sort(java.util.Comparator.comparingInt((StreamInfo s) ->
+            (s.audioEvidence(preferred,original) == AudioEvidence.CONFIRMED ? 8 : 0)
+            + (overHostSpeedCap(s) ? 0 : 4)
+            + (s.containerVerifiedDims ? 2 : 0) + (!s.hls && !s.dash ? 1 : 0)).reversed());
+        return queue;
+    }
+
+    // PixelDrain gives anonymous users 6 GB a day per IP, then serves the whole network at
+    // speed_limit (1 MiB/s on 2026-12-20). A 4K file cannot buffer at that rate.
+    static final String PIXELDRAIN_LIMITS_URL = "https://pixeldrain.com/api/misc/rate_limits";
+    private static volatile long pixeldrainCapBytesPerSec;
+    private static volatile long pixeldrainCheckedAtMs;
+
+    static void setPixeldrainSpeedCap(long bytesPerSec) {
+        pixeldrainCapBytesPerSec = Math.max(0L, bytesPerSec);
+        pixeldrainCheckedAtMs = System.currentTimeMillis();
+    }
+
+    /** speed_limit in bytes/s once transfer_limit_used reaches transfer_limit, else 0. */
+    static long parsePixeldrainCap(String json) {
+        Map<String, Object> o;
+        try {
+            o = MiniJson.asObject(MiniJson.parse(json == null ? "" : json));
+        } catch (RuntimeException malformed) {
+            return 0L;
+        }
+        if (o == null) return 0L;
+        long limit = MiniJson.numLong(o, "transfer_limit", 0L);
+        long used = MiniJson.numLong(o, "transfer_limit_used", 0L);
+        long speed = MiniJson.numLong(o, "speed_limit", 0L);
+        return limit > 0L && used >= limit && speed > 0L ? speed : 0L;
+    }
+
+    /** Refreshes the PixelDrain quota at most every 5 minutes. Network: call off the main thread. */
+    static void refreshPixeldrainQuota() {
+        long now = System.currentTimeMillis();
+        if (now - pixeldrainCheckedAtMs < 5 * 60_000L) return;
+        pixeldrainCheckedAtMs = now;
+        try {
+            long cap = parsePixeldrainCap(StreamBackend.httpGet(PIXELDRAIN_LIMITS_URL, null, 2000, 2500, 4096));
+            if (cap > 0L && pixeldrainCapBytesPerSec == 0L) {
+                System.out.println("Freedooom PixelDrain daily transfer used up: capped at " + (cap * 8L / 1_000_000L) + " Mbps");
+            }
+            pixeldrainCapBytesPerSec = cap;
+        } catch (IOException | RuntimeException ignored) {
+            // Keep the last known state.
+        }
+    }
+
+    /** True for a capped-host copy that cannot stream at the host's current speed cap. */
+    static boolean overHostSpeedCap(StreamInfo s) {
+        long cap = pixeldrainCapBytesPerSec;
+        if (cap <= 0L || s == null || !ParallelRangeFetcher.isConnectionCappedHost(s.url)) return false;
+        if (s.is4K()) return true;
+        // Bigger than 80% of the cap sustains over a 150-minute film.
+        return s.fileSizeBytes > 0L && s.fileSizeBytes > cap * 8L / 10L * 9000L;
+    }
+
+    static String playbackFailure(String wanted, String actual, int width, int height, boolean seekable) {
+        if (!seekable) return "This source cannot seek";
+        if (!meetsVideoMinimum(width,height)) return "Video below 1080p";
+        if (wanted != null && !wanted.isEmpty() && !wanted.equalsIgnoreCase(actual))
+            return wanted + " audio could not be verified";
+        return null;
+    }
+
+    static String selectedPlaybackFailure(String wanted, String selected, String decoderLanguage,
+            int width, int height, int renderedWidth, int renderedHeight, boolean seekable) {
+        String failure = playbackFailure(wanted, decoderLanguage, width, height, seekable);
+        if (failure != null) return failure;
+        if (!wanted.isEmpty() && !wanted.equals(selected)) return wanted + " audio is not selected";
+        if (renderedWidth > 0 && renderedHeight > 0 && !meetsVideoMinimum(renderedWidth, renderedHeight))
+            return "Rendered video below 1080p";
+        return null;
     }
 
     static int effectiveHeight(int width, int height) {
@@ -408,6 +826,7 @@ final class StreamSniffer {
         List<StreamInfo> list = new ArrayList<>(dedup.values());
         Set<String> avail = new LinkedHashSet<>();
         for (StreamInfo s : list) {
+            if (s.audioHintOnly) continue;
             for (String a : s.audioLanguages) {
                 String canon = canonicalLanguage(a);
                 if (canon != null) avail.add(canon);
@@ -426,9 +845,8 @@ final class StreamSniffer {
         }
         boolean fallback = wantsSpecific && !anyMatch;
         String effectivePref = fallback ? "Original" : (preferredLanguage != null ? preferredLanguage : "Original");
-        list.sort((a, b) -> Integer.compare(
-            b.score(effectivePref, originalLanguage),
-            a.score(effectivePref, originalLanguage)));
+        list.sort(java.util.Comparator.comparingInt((StreamInfo s) -> s.score(effectivePref, originalLanguage))
+            .reversed().thenComparing(s -> s.providerId).thenComparing(s -> s.url));
         AudioEvidence topEvidence = list.isEmpty()
             ? AudioEvidence.UNVERIFIED
             : list.get(0).audioEvidence(preferredLanguage, originalLanguage);
@@ -611,6 +1029,43 @@ final class StreamSniffer {
     }
 
     /** Returns byte offset of real MPEG-TS (0x47 every 188B) or fMP4 box after a fake PNG/GIF/JPEG/BMP header, else 0. */
+    static final int SCRAMBLE_XOR_KEY = 0xA5;
+    /** Returned by {@link #findScrambledPayload} for a PNG wrapper that carries no media. */
+    static final int SCRAMBLED_EMPTY = -1;
+
+    /**
+     * LE MOVIE wraps each fMP4/TS segment in a real PNG and XORs the media after IEND
+     * with 0xA5. Returns the payload offset, {@link #SCRAMBLED_EMPTY} when the whole
+     * segment was read and nothing follows IEND (a gap in the upload), or 0 otherwise.
+     */
+    static int findScrambledPayload(byte[] data, int len, boolean complete) {
+        if (data == null || len < 20 || (data[0] & 0xFF) != 0x89 || data[1] != 'P' || data[2] != 'N' || data[3] != 'G') {
+            return 0;
+        }
+        int offset = 8;
+        while (offset + 12 <= len) {
+            long size = ((data[offset] & 0xFFL) << 24) | ((data[offset + 1] & 0xFFL) << 16)
+                | ((data[offset + 2] & 0xFFL) << 8) | (data[offset + 3] & 0xFFL);
+            if (size > len - offset - 12) return 0;
+            boolean end = data[offset + 4] == 'I' && data[offset + 5] == 'E' && data[offset + 6] == 'N' && data[offset + 7] == 'D';
+            offset += (int) size + 12;
+            if (!end) continue;
+            if (offset >= len) return complete ? SCRAMBLED_EMPTY : 0;
+            int k = SCRAMBLE_XOR_KEY;
+            if (offset + 8 <= len) {
+                int b4 = (data[offset + 4] ^ k) & 0xFF, b5 = (data[offset + 5] ^ k) & 0xFF;
+                int b6 = (data[offset + 6] ^ k) & 0xFF, b7 = (data[offset + 7] ^ k) & 0xFF;
+                String box = new String(new char[]{(char) b4, (char) b5, (char) b6, (char) b7});
+                if ("ftyp".equals(box) || "styp".equals(box) || "moof".equals(box) || "sidx".equals(box)) return offset;
+            }
+            if (((data[offset] ^ k) & 0xFF) == 0x47 && (offset + 188 >= len || ((data[offset + 188] ^ k) & 0xFF) == 0x47)) {
+                return offset;
+            }
+            return 0;
+        }
+        return 0;
+    }
+
     static int findDisguisedMediaOffset(byte[] data, int len) {
         if (data == null || len < 16) return 0;
         boolean fakeImage =
@@ -641,6 +1096,11 @@ final class StreamSniffer {
 
     static boolean isNoiseUrl(String url) {
         if (url == null || url.length() < 12) return true;
+        if (AD_HOST_NOISE.matcher(url).find() || ASSET_NOISE.matcher(url).find()) return true;
+        if (DIRECT_VIDEO_EXT.matcher(url).find()) {
+            // Direct movie files can be titled "Pixels", "Thumbelina", "The Vast of Night", etc.
+            return DIRECT_VIDEO_DIR_NOISE.matcher(url).find();
+        }
         // PixelDrain is a file host. Continue checking its path for tracking pixels and ads.
         int start = url.startsWith("https://pixeldrain.dev/") || url.startsWith("https://pixeldrain.com/")
             ? url.indexOf('/', 8) : 0;
@@ -757,14 +1217,68 @@ final class StreamSniffer {
             String combined = (!name.isEmpty() && !lang.isEmpty() && !name.equalsIgnoreCase(lang))
                     ? (name + " (" + lang + ")")
                     : (!name.isEmpty() ? name : lang);
-            if ("AUDIO".equalsIgnoreCase(type) && !combined.isEmpty()) audio.add(combined);
+            if ("AUDIO".equalsIgnoreCase(type)) {
+                String track = trackLanguage(lang,name);
+                if (track != null) audio.add(track);
+            }
             else if ("SUBTITLES".equalsIgnoreCase(type) && !combined.isEmpty()) subs.add(combined);
         }
-        if (audio.isEmpty()) {
-            String hint = inferLanguageFromUrl(url);
-            if (hint != null) audio.add(hint);
+        StreamInfo info = new StreamInfo(url, headers, maxW, maxH, maxBw, master,
+            new ArrayList<>(audio), new ArrayList<>(subs), "", "", true);
+        return audio.isEmpty() ? info.withHints(inferLanguageFromUrl(url), 0) : info;
+    }
+
+    /** Only representations of a video set contribute dimensions, never subtitle or thumbnail images. */
+    static StreamInfo parseDash(String url, Map<String,String> headers, InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while (out.size() < 512 * 1024 && (n = in.read(buf)) > 0) out.write(buf, 0, n);
+        String xml = new String(out.toByteArray(), StandardCharsets.UTF_8);
+        if (!xml.contains("<MPD") || xml.contains("<!DOCTYPE")) return null;
+        int width = 0, height = 0;
+        long bandwidth = 0;
+        Set<String> audio = new LinkedHashSet<>(), subtitles = new LinkedHashSet<>();
+        try {
+            javax.xml.parsers.DocumentBuilderFactory factory = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+            factory.setNamespaceAware(true);
+            factory.setExpandEntityReferences(false);
+            javax.xml.parsers.DocumentBuilder parser = factory.newDocumentBuilder();
+            parser.setEntityResolver((publicId, systemId) -> { throw new org.xml.sax.SAXException("External entity"); });
+            org.w3c.dom.Element root = parser.parse(new org.xml.sax.InputSource(new java.io.StringReader(xml))).getDocumentElement();
+            if (!"MPD".equals(root.getLocalName())) return null;
+            org.w3c.dom.NodeList sets = root.getElementsByTagNameNS("*", "AdaptationSet");
+            for (int i = 0; i < sets.getLength(); i++) {
+                org.w3c.dom.Element set = (org.w3c.dom.Element) sets.item(i);
+                org.w3c.dom.NodeList reps = set.getElementsByTagNameNS("*", "Representation");
+                for (int j = 0; j < reps.getLength(); j++) {
+                    org.w3c.dom.Element rep = (org.w3c.dom.Element) reps.item(j);
+                    String type = set.getAttribute("contentType");
+                    if (type.isEmpty()) type = dashAttribute(rep, set, "mimeType");
+                    String lang = trackLanguage(dashAttribute(rep, set, "lang"), null);
+                    if (type.startsWith("audio") && lang != null) audio.add(lang);
+                    if (type.startsWith("text") && lang != null) subtitles.add(lang);
+                    if (!type.startsWith("video")) continue;
+                    try {
+                        int w = Integer.parseInt(dashAttribute(rep, set, "width"));
+                        int h = Integer.parseInt(dashAttribute(rep, set, "height"));
+                        if (w <= 0 || h <= 0 || w > 8192 || h > 4320) continue;
+                        if ((long) w * h > (long) width * height) { width = w; height = h; }
+                        bandwidth = Math.max(bandwidth, Long.parseLong(rep.getAttribute("bandwidth")));
+                    } catch (NumberFormatException ignored) {}
+                }
+            }
+        } catch (javax.xml.parsers.ParserConfigurationException | org.xml.sax.SAXException incomplete) {
+            // A large manifest can exceed the inspection cap. Never promote partial track evidence.
+            if (out.size() < 512 * 1024) return null;
         }
-        return new StreamInfo(url, headers, maxW, maxH, maxBw, master, new ArrayList<>(audio), new ArrayList<>(subs), "", "", true);
+        return new StreamInfo(url, headers, width, height, bandwidth, true, new ArrayList<>(audio),
+            new ArrayList<>(subtitles), "", "", false, true, "", "", 0L)
+            .withHints(inferLanguageFromUrl(url), inferHeightFromUrl(url));
+    }
+
+    private static String dashAttribute(org.w3c.dom.Element rep, org.w3c.dom.Element set, String name) {
+        return rep.hasAttribute(name) ? rep.getAttribute(name) : set.getAttribute(name);
     }
 
     private static Map<String, String> parseAttrs(String line) {
@@ -813,9 +1327,34 @@ final class StreamSniffer {
     // A CDN can serve the header with 206 and reject every later byte range.
     // Verify one independent read well beyond the header before advertising seeking.
     static boolean canReadOffset(String url, Map<String, String> headers, long length, int timeoutMs) {
-        if (length <= 65536L || Thread.currentThread().isInterrupted()) return false;
-        long offset = length / 2;
-        long end = offset + 127;
+        return probeSeek(url, headers, length, timeoutMs) == SeekStatus.VERIFIED;
+    }
+
+    // Split the existing probe budget across two attempts. A 206 alone proves
+    // nothing until we have the exact Content-Range and all 128 requested bytes.
+    static SeekStatus probeSeek(String url, Map<String, String> headers, long length, int timeoutMs) {
+        if (length <= 65536L || timeoutMs <= 0) return SeekStatus.UNKNOWN;
+        long started = System.nanoTime();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            int left = timeoutMs - (int) ((System.nanoTime() - started) / 1_000_000L);
+            if (left <= 0 || Thread.currentThread().isInterrupted()) break;
+            int limit = attempt == 0 ? Math.max(1, left / 2) : left;
+            try {
+                return readRange(url, headers, length, length / 2, 128, limit) == null
+                    ? SeekStatus.REJECTED : SeekStatus.VERIFIED;
+            } catch (java.net.ProtocolException stop) {
+                break;
+            } catch (IOException transientFailure) {
+                // Retry a timeout, truncated body or transient upstream error once.
+            }
+        }
+        return SeekStatus.UNKNOWN;
+    }
+
+    private static byte[] readRange(String url, Map<String, String> headers, long length,
+                                    long offset, int count, int timeoutMs) throws IOException {
+        if (offset < 0 || count < 1 || offset > length - count || Thread.currentThread().isInterrupted()) return null;
+        long end = offset + count - 1;
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -828,24 +1367,125 @@ final class StreamSniffer {
             }
             conn.setRequestProperty("Accept-Encoding", "identity");
             conn.setRequestProperty("Range", "bytes=" + offset + "-" + end);
-            if (conn.getResponseCode() != 206) return false;
+            int status = conn.getResponseCode();
+            if (status == 429 || conn.getHeaderField("Retry-After") != null && status == 503)
+                throw new java.net.ProtocolException("Range probe throttled");
+            if (status == 408 || status >= 500) throw new IOException("Temporary range error");
+            if (status != 206) return null;
             String expected = "bytes " + offset + "-" + end + "/" + length;
-            if (!expected.equalsIgnoreCase(conn.getHeaderField("Content-Range"))) return false;
+            if (!expected.equalsIgnoreCase(conn.getHeaderField("Content-Range"))) return null;
             try (InputStream in = conn.getInputStream()) {
-                byte[] bytes = new byte[128];
+                byte[] bytes = new byte[count];
                 int read = 0;
                 while (read < bytes.length) {
                     int n = in.read(bytes, read, bytes.length - read);
-                    if (n <= 0) return false;
+                    if (n <= 0) throw new java.io.EOFException("Short range response");
                     read += n;
                 }
-                return true;
+                return bytes;
             }
-        } catch (IOException ignored) {
-            return false;
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    static final int MP4_TRACK_HEAD_BYTES = 16384;
+    static final int MP4_MAX_TRACKS = 16;
+
+    /**
+     * A large moov (MovieBox CDN files carry ~10MB of sample tables) runs past the 64KB read,
+     * so later tracks' language and codec are never seen. Walks moov's children with small
+     * range reads and returns a compact moov made of the first 16KB of each trak (tkhd, mdhd,
+     * hdlr and stsd all sit there), or null when the moov is already whole in buf.
+     */
+    static byte[] fetchMp4TrackHeaders(String url, Map<String, String> headers, long length,
+                                       byte[] buf, int len, long base, int timeoutMs) {
+        int pos = 0;
+        long moovSize = -1;
+        int moovHeader = 8;
+        while (pos + 8 <= len) {
+            long sz = readBigEndianUint(buf, pos, pos + 4);
+            int hl = 8;
+            if (sz == 1 && pos + 16 <= len) { sz = readBigEndianUint(buf, pos + 8, pos + 16); hl = 16; }
+            if (sz < hl) return null;
+            if (isFourCc(buf, pos + 4, 'm', 'o', 'o', 'v')) { moovSize = sz; moovHeader = hl; break; }
+            if (sz >= len - pos) return null;
+            pos += (int) sz;
+        }
+        if (moovSize < 0 || pos + moovSize <= len) return null;
+        long moovStart = base + pos;
+        long moovEnd = Math.min(length, moovStart + moovSize);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        long child = moovStart + moovHeader;
+        int fetches = 0, traks = 0;
+        long deadline = System.currentTimeMillis() + Math.max(1500, timeoutMs * 2L);
+        try {
+            while (child + 8 <= moovEnd && traks < MP4_MAX_TRACKS) {
+                byte[] box;
+                int boxLen;
+                long rel = child - base;
+                if (rel >= 0 && rel + 8 <= len) {
+                    box = buf;
+                    boxLen = len;
+                } else {
+                    if (++fetches > MP4_MAX_TRACKS + 4 || System.currentTimeMillis() > deadline) break;
+                    int count = (int) Math.min(MP4_TRACK_HEAD_BYTES, moovEnd - child);
+                    box = readRange(url, headers, length, child, count, timeoutMs);
+                    if (box == null) break;
+                    boxLen = box.length;
+                    rel = 0;
+                }
+                int r = (int) rel;
+                long sz = readBigEndianUint(box, r, r + 4);
+                if (sz == 1 && r + 16 <= boxLen) sz = readBigEndianUint(box, r + 8, r + 16);
+                if (sz < 8) break;
+                if (isFourCc(box, r + 4, 't', 'r', 'a', 'k')) {
+                    int have = (int) Math.min(sz, Math.min((long) MP4_TRACK_HEAD_BYTES, boxLen - r));
+                    if (have < (int) Math.min(sz, MP4_TRACK_HEAD_BYTES) && box == buf) {
+                        // Starts inside buf but continues past it: re-read its head on its own.
+                        if (++fetches > MP4_MAX_TRACKS + 4) break;
+                        int count = (int) Math.min(Math.min(sz, MP4_TRACK_HEAD_BYTES), moovEnd - child);
+                        byte[] more = readRange(url, headers, length, child, count, timeoutMs);
+                        if (more != null) { box = more; r = 0; have = more.length; }
+                    }
+                    if (have >= 8 && readBigEndianUint(box, r, r + 4) != 1) {
+                        byte[] chunk = java.util.Arrays.copyOfRange(box, r, r + have);
+                        chunk[0] = (byte) (have >>> 24); chunk[1] = (byte) (have >>> 16);
+                        chunk[2] = (byte) (have >>> 8); chunk[3] = (byte) have;
+                        out.write(chunk, 0, chunk.length);
+                        traks++;
+                    }
+                }
+                child += sz;
+            }
+        } catch (IOException ignored) {
+            // Use whatever tracks were read.
+        }
+        if (traks == 0) return null;
+        byte[] body = out.toByteArray();
+        byte[] moov = new byte[8 + body.length];
+        int total = moov.length;
+        moov[0] = (byte) (total >>> 24); moov[1] = (byte) (total >>> 16);
+        moov[2] = (byte) (total >>> 8); moov[3] = (byte) total;
+        moov[4] = 'm'; moov[5] = 'o'; moov[6] = 'o'; moov[7] = 'v';
+        System.arraycopy(body, 0, moov, 8, body.length);
+        return moov;
+    }
+
+    // For MP4 files written without fast-start, mdat can precede moov by many GB.
+    // Jump to the next box using the declared media length, never scan the payload.
+    static long mp4MetadataOffset(byte[] head, int size, long length) {
+        for (int pos = 0; pos + 8 <= size;) {
+            if (isFourCc(head, pos + 4, 'm', 'o', 'o', 'v')) return -1;
+            long box = readBigEndianUint(head, pos, pos + 4);
+            if (box == 1 && pos + 16 <= size) box = readBigEndianUint(head, pos + 8, pos + 16);
+            if (box < 8 || box > length - pos) return -1;
+            if (box >= size - pos) {
+                return isFourCc(head, pos + 4, 'm', 'd', 'a', 't') && length - pos - box >= 8 ? pos + box : -1;
+            }
+            pos += (int) box;
+        }
+        return -1;
     }
 
     static long parseHeaderContentLength(HttpURLConnection conn) {
@@ -876,14 +1516,24 @@ final class StreamSniffer {
         HttpURLConnection conn = null;
         try {
             String currentUrl = url;
+            String origHost = new URL(url).getHost();
+            boolean crossHost = false;
             for (int hop = 0; hop < 4; hop++) {
-                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                URL cur = new URL(currentUrl);
+                if (!crossHost && origHost != null && cur.getHost() != null
+                        && !origHost.equalsIgnoreCase(cur.getHost())) {
+                    crossHost = true;
+                }
+                conn = (HttpURLConnection) cur.openConnection();
                 conn.setRequestMethod("HEAD");
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);
                 conn.setInstanceFollowRedirects(false);
                 for (Map.Entry<String, String> entry : safeHeaders.entrySet()) {
                     if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                        if (crossHost && ("cookie".equalsIgnoreCase(entry.getKey()) || "authorization".equalsIgnoreCase(entry.getKey()))) {
+                            continue;
+                        }
                         conn.setRequestProperty(entry.getKey(), entry.getValue());
                     }
                 }
@@ -930,18 +1580,28 @@ final class StreamSniffer {
     static StreamInfo inspect(String url, Map<String, String> headers, boolean forceHls, int timeoutMs, MediaIdentity expect) {
         if (url == null || url.length() < 12 || (!forceHls && isNoiseUrl(url))) return null;
         Map<String, String> safeHeaders = headers != null ? new LinkedHashMap<>(headers) : Collections.emptyMap();
-        boolean checkHls = forceHls || isHls(url);
-        boolean checkDash = !checkHls && isDash(url);
+        boolean checkDash = isDash(url);
+        boolean checkHls = !checkDash && (forceHls || isHls(url));
         HttpURLConnection conn = null;
         try {
             String currentUrl = url;
+            String origHost = new URL(url).getHost();
+            boolean crossHost = false;
             for (int hop = 0; hop < 5; hop++) {
-                conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                URL cur = new URL(currentUrl);
+                if (!crossHost && origHost != null && cur.getHost() != null
+                        && !origHost.equalsIgnoreCase(cur.getHost())) {
+                    crossHost = true;
+                }
+                conn = (HttpURLConnection) cur.openConnection();
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);
                 conn.setInstanceFollowRedirects(false);
                 for (Map.Entry<String, String> entry : safeHeaders.entrySet()) {
                     if (entry.getValue() != null && !entry.getValue().isEmpty()) {
+                        if (crossHost && ("cookie".equalsIgnoreCase(entry.getKey()) || "authorization".equalsIgnoreCase(entry.getKey()))) {
+                            continue;
+                        }
                         conn.setRequestProperty(entry.getKey(), entry.getValue());
                     }
                 }
@@ -961,7 +1621,8 @@ final class StreamSniffer {
                 if (code != 200 && code != 206) return null;
                 String ct = conn.getContentType();
                 String ctl = ct != null ? ct.toLowerCase(Locale.ROOT) : "";
-                if (checkHls || ctl.contains("mpegurl")) {
+                boolean directVideoCt = ctl.startsWith("video/") || "application/octet-stream".equals(ctl);
+                if (ctl.contains("mpegurl") || (checkHls && !ctl.contains("dash+xml") && !directVideoCt)) {
                     try (InputStream in = conn.getInputStream()) {
                         ByteArrayOutputStream out = new ByteArrayOutputStream();
                         byte[] buf = new byte[4096];
@@ -972,17 +1633,7 @@ final class StreamSniffer {
                 }
                 if (checkDash || ctl.contains("dash+xml")) {
                     try (InputStream in = conn.getInputStream()) {
-                        byte[] buf = new byte[4096];
-                        int n = in.read(buf);
-                        if (n <= 0) return null;
-                        String head = new String(buf, 0, n, StandardCharsets.UTF_8);
-                        if (!head.contains("<MPD")) return null;
-                        int h = inferHeightFromUrl(currentUrl);
-                        List<String> audio = new ArrayList<>();
-                        String langHint = inferLanguageFromUrl(currentUrl);
-                        if (langHint != null) audio.add(langHint);
-                        return new StreamInfo(currentUrl, safeHeaders, 0, h, 0, true, audio,
-                            Collections.emptyList(), "", "", false, true, "", "", 0L);
+                        return parseDash(currentUrl, safeHeaders, in);
                     }
                 }
                 try (InputStream in = conn.getInputStream()) {
@@ -1001,12 +1652,9 @@ final class StreamSniffer {
                         while (out.size() < 65536 && (n = in.read(buf)) > 0) out.write(buf, 0, n);
                         return parsePlaylist(currentUrl, safeHeaders, new String(out.toByteArray(), StandardCharsets.UTF_8), forceHls);
                     }
-                    boolean isSeekable = (code == 206) && !isKnownUnseekableUrl(currentUrl);
+                    SeekStatus seek = SeekStatus.REJECTED;
                     String dispName = extractDispositionFilename(conn.getHeaderField("Content-Disposition"));
                     long contentLen = parseHeaderContentLength(conn);
-                    if (isSeekable) {
-                        isSeekable = canReadOffset(currentUrl, safeHeaders, contentLen, Math.min(timeoutMs, 4000));
-                    }
                     boolean isMkv = total >= 4 && head[0] == 0x1A && head[1] == 0x45
                         && head[2] == (byte) 0xDF && head[3] == (byte) 0xA3;
                     boolean isMp4 = total >= 8 && ((head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p')
@@ -1015,6 +1663,32 @@ final class StreamSniffer {
                         // Read up to 64KB (already fetched by Range: bytes=0-65535) to verify real container dims & audio
                         while (total < head.length && (n = in.read(head, total, head.length - total)) > 0) {
                             total += n;
+                        }
+                    }
+                    // Finish the header read before opening a second connection on busy hosts.
+                    if (code == 206) {
+                        seek = probeSeek(currentUrl, safeHeaders, contentLen, Math.min(timeoutMs, 4000));
+                    }
+                    if (isMkv || isMp4) {
+                        byte[] trackBoxes = null;
+                        if (isMp4 && seek == SeekStatus.VERIFIED) {
+                            long base = 0L;
+                            long offset = mp4MetadataOffset(head, total, contentLen);
+                            if (offset >= 0) {
+                                int count = (int) Math.min(65536L, contentLen - offset);
+                                try {
+                                    byte[] metadata = readRange(currentUrl, safeHeaders, contentLen, offset, count, Math.min(timeoutMs, 2000));
+                                    if (metadata != null) {
+                                        head = metadata;
+                                        total = metadata.length;
+                                        base = offset;
+                                    }
+                                } catch (IOException ignored) {
+                                    // Optional tail metadata. Keep the playable header.
+                                }
+                            }
+                            trackBoxes = fetchMp4TrackHeaders(currentUrl, safeHeaders, contentLen, head, total, base,
+                                Math.min(timeoutMs, 2000));
                         }
                         if (expect != null) {
                             ContainerInfo ci = isMkv ? parseMatroskaInfo(head, total) : parseMp4Info(head, total);
@@ -1025,21 +1699,26 @@ final class StreamSniffer {
                                 return null;
                             }
                         }
-                        MkvMeta meta = isMkv ? parseMatroskaTracks(head, total) : parseMp4Meta(head, total);
-                        if (meta != null && (meta.width > 0 || meta.height > 0 || !meta.audioLanguages.isEmpty())) {
+                        MkvMeta meta = isMkv ? parseMatroskaTracks(head, total)
+                            : trackBoxes != null ? parseMp4Meta(trackBoxes, trackBoxes.length) : parseMp4Meta(head, total);
+                        if (meta != null && (meta.width > 0 || meta.height > 0 || !meta.audioLanguages.isEmpty()
+                                || !meta.undecodableAudio.isEmpty())) {
+                            if (!meta.undecodableAudio.isEmpty()) {
+                                System.out.println("Freedooom audio check: " + meta.undecodableAudio
+                                    + " not decodable on this device, playable " + meta.audioLanguages
+                                    + " (" + new URL(currentUrl).getHost() + ")");
+                            }
                             int h = meta.height > 0 ? meta.height : inferHeightFromUrl(currentUrl);
                             return new StreamInfo(currentUrl, safeHeaders, meta.width, h, 0, false,
                                 meta.audioLanguages, meta.subtitleLanguages, "", "", false, false, "", dispName, contentLen,
-                                meta.width > 0 && meta.height > 0, isSeekable);
+                                meta.width > 0 && meta.height > 0, seek, meta.undecodableAudio, false, meta.audioTracks);
                         }
                     }
                     boolean isMpd = textHead.contains("<MPD");
                     int h = inferHeightFromUrl(currentUrl);
-                    List<String> audio = new ArrayList<>();
-                    String langHint = inferLanguageFromUrl(currentUrl);
-                    if (langHint != null) audio.add(langHint);
-                    return new StreamInfo(currentUrl, safeHeaders, 0, h, 0, isMpd, audio,
-                        Collections.emptyList(), "", "", false, isMpd, "", dispName, contentLen, false, isMpd || isSeekable);
+                    return new StreamInfo(currentUrl, safeHeaders, 0, h, 0, isMpd, Collections.emptyList(),
+                        Collections.emptyList(), "", "", false, isMpd, "", dispName, contentLen, false, isMpd ? SeekStatus.VERIFIED : seek, Collections.emptyMap(), false)
+                        .withHints(inferLanguageFromUrl(currentUrl), 0);
                 }
             }
             return null;
@@ -1053,14 +1732,42 @@ final class StreamSniffer {
     static final class MkvMeta {
         final int width;
         final int height;
+        /** Audio languages with at least one track this device can decode. */
         final List<String> audioLanguages;
         final List<String> subtitleLanguages;
+        /** Audio languages present only on undecodable tracks, mapped to the codec name ("English" -> "DTS"). */
+        final Map<String, String> undecodableAudio;
+        final Map<String, AudioTrack> audioTracks;
 
         MkvMeta(int width, int height, List<String> audioLanguages, List<String> subtitleLanguages) {
+            this(width, height, audioLanguages, subtitleLanguages, Collections.emptyMap());
+        }
+
+        MkvMeta(int width, int height, List<String> audioLanguages, List<String> subtitleLanguages,
+                Map<String, String> undecodableAudio) {
+            this(width, height, audioLanguages, subtitleLanguages, undecodableAudio, Collections.emptyMap());
+        }
+
+        MkvMeta(int width, int height, List<String> audioLanguages, List<String> subtitleLanguages,
+                Map<String, String> undecodableAudio, Map<String, AudioTrack> audioTracks) {
+            this.audioTracks = audioTracks;
             this.width = width;
             this.height = height;
             this.audioLanguages = audioLanguages;
             this.subtitleLanguages = subtitleLanguages;
+            this.undecodableAudio = undecodableOnly(undecodableAudio, audioLanguages);
+        }
+    }
+
+    /** Sorts one tagged audio track into the playable list or the undecodable map by whether its codec decodes here. */
+    private static void addAudioTrack(String label, String mime, List<String> playable, Map<String, String> undecodable,
+                                      Map<String, AudioTrack> tracks, int channels, boolean secondary) {
+        if (label == null || label.isEmpty()) return;
+        if (canDecodeAudio(mime)) {
+            if (!playable.contains(label)) playable.add(label);
+            tracks.merge(label, new AudioTrack(mime, channels, secondary), AudioTrack::better);
+        } else if (!undecodable.containsKey(label)) {
+            undecodable.put(label, audioCodecName(mime));
         }
     }
 
@@ -1180,11 +1887,18 @@ final class StreamSniffer {
             long[] sz = readEbmlVint(buf, len, idx + 4, false);
             if (sz == null || sz[0] < 8) continue;
             int pos = (int) sz[1];
-            if (pos >= len || (buf[pos] & 0xFF) != 0xAE) continue; // skip SeekHead references to Tracks ID
+            // SeekID contains a reference to Tracks, not the actual element. FFmpeg often
+            // writes a CRC-32 or Void before the first TrackEntry in the real Tracks element.
+            if (idx >= 3 && buf[idx - 3] == 0x53 && (buf[idx - 2] & 255) == 0xAB && (buf[idx - 1] & 255) == 0x84) continue;
+            if (pos >= len) continue;
+            int first = buf[pos] & 255;
+            if (first != 0xAE && first != 0xBF && first != 0xEC) continue;
             int end = (int) Math.min(len, pos + sz[0]);
             int vw = 0, vh = 0;
             List<String> audios = new ArrayList<>();
             List<String> subs = new ArrayList<>();
+            Map<String, String> undecodable = new LinkedHashMap<>();
+            Map<String, AudioTrack> tracks = new LinkedHashMap<>();
             while (pos < end) {
                 long[] eid = readEbmlVint(buf, end, pos, true);
                 if (eid == null) break;
@@ -1195,6 +1909,10 @@ final class StreamSniffer {
                 if (eid[0] == 0xAEL) { // TrackEntry
                     int trackType = 0;
                     String langRaw = "";
+                    String trackName = "";
+                    String codecId = "";
+                    int channels = 0;
+                    boolean secondary = false;
                     int tpos = bodyStart;
                     while (tpos < bodyEnd) {
                         long[] tid = readEbmlVint(buf, bodyEnd, tpos, true);
@@ -1208,6 +1926,24 @@ final class StreamSniffer {
                         } else if ((tid[0] == 0x22B59CL || tid[0] == 0x22B59DL) && (te - ts) <= 16) {
                             String v = new String(buf, ts, te - ts, StandardCharsets.US_ASCII).replace("\0", "").trim();
                             if (!v.isEmpty() && (langRaw.isEmpty() || tid[0] == 0x22B59DL)) langRaw = v;
+                        } else if (tid[0] == 0x536EL && te > ts && te - ts <= 256) {
+                            trackName = new String(buf, ts, te - ts, StandardCharsets.UTF_8);
+                        } else if (tid[0] == 0x86L && te > ts && (te - ts) <= 64) { // CodecID (A_EAC3, A_DTS, ...)
+                            codecId = new String(buf, ts, te - ts, StandardCharsets.US_ASCII).replace("\0", "").trim();
+                        } else if (tid[0] == 0x55AFL || tid[0] == 0x55ACL) { // Commentary / visual description
+                            secondary |= readBigEndianUint(buf, ts, te) != 0;
+                        } else if (tid[0] == 0xE1L) { // Audio
+                            for (int p = ts; p < te;) {
+                                long[] id = readEbmlVint(buf, te, p, true);
+                                if (id == null) break;
+                                long[] size = readEbmlVint(buf, te, (int) id[1], false);
+                                if (size == null || size[0] > te - size[1]) break;
+                                p = (int) (size[1] + size[0]);
+                                if (id[0] == 0x9FL && size[0] <= 4) {
+                                    long count = readBigEndianUint(buf, (int) size[1], p);
+                                    if (count > 0 && count <= 32) channels = (int) count;
+                                }
+                            }
                         } else if (tid[0] == 0xE0L) { // Video
                             int vpos = ts;
                             while (vpos < te) {
@@ -1224,17 +1960,18 @@ final class StreamSniffer {
                         }
                         tpos = te;
                     }
-                    if (!langRaw.isEmpty() && !"und".equalsIgnoreCase(langRaw)) {
-                        String canon = canonicalLanguage(langRaw);
-                        String label = canon != null ? canon : langRaw;
-                        if (trackType == 2 && !audios.contains(label)) audios.add(label);
+                    String label = trackLanguage(langRaw, trackName);
+                    if (label == null && !langRaw.isEmpty() && !"und".equalsIgnoreCase(langRaw)) label = langRaw;
+                    if (label != null) {
+                        if (trackType == 2) addAudioTrack(label, matroskaAudioMime(codecId), audios, undecodable,
+                            tracks, channels, secondary || trackName.toLowerCase(Locale.ROOT).contains("commentary"));
                         else if (trackType == 17 && !subs.contains(label)) subs.add(label);
                     }
                 }
                 pos = bodyEnd;
             }
-            if (vw > 0 || vh > 0 || !audios.isEmpty() || !subs.isEmpty()) {
-                return new MkvMeta(vw, vh, audios, subs);
+            if (vw > 0 || vh > 0 || !audios.isEmpty() || !subs.isEmpty() || !undecodable.isEmpty()) {
+                return new MkvMeta(vw, vh, audios, subs, undecodable, tracks);
             }
         }
         return null;
@@ -1280,6 +2017,8 @@ final class StreamSniffer {
         int vw = 0, vh = 0;
         List<String> audios = new ArrayList<>();
         List<String> subs = new ArrayList<>();
+        Map<String, String> undecodable = new LinkedHashMap<>();
+        Map<String, AudioTrack> tracks = new LinkedHashMap<>();
         int pos = 0;
         while (pos + 8 <= len) {
             long sz = readBigEndianUint(buf, pos, pos + 4);
@@ -1302,6 +2041,7 @@ final class StreamSniffer {
                         int tw = 0, th = 0;
                         String handler = "";
                         String lang = "";
+                        String sampleEntry = "";
                         int tp = p + 8;
                         while (tp + 8 <= tend) {
                             long csz = readBigEndianUint(buf, tp, tp + 4);
@@ -1334,6 +2074,8 @@ final class StreamSniffer {
                                         }
                                     } else if (isFourCc(buf, mp + 4, 'h', 'd', 'l', 'r') && mp + 20 <= mend) {
                                         handler = new String(buf, mp + 16, 4, StandardCharsets.US_ASCII);
+                                    } else if (isFourCc(buf, mp + 4, 'm', 'i', 'n', 'f')) {
+                                        sampleEntry = mp4SampleEntryType(buf, mp + 8, mend);
                                     }
                                     mp = mend;
                                 }
@@ -1349,7 +2091,7 @@ final class StreamSniffer {
                         } else if (!lang.isEmpty() && !"und".equals(lang)) {
                             String canon = canonicalLanguage(lang);
                             String label = canon != null ? canon : lang;
-                            if ("soun".equals(handler) && !audios.contains(label)) audios.add(label);
+                            if ("soun".equals(handler)) addAudioTrack(label, mp4AudioMime(sampleEntry), audios, undecodable, tracks, 0, false);
                             else if (("sbtl".equals(handler) || "text".equals(handler)) && !subs.contains(label)) subs.add(label);
                         }
                     }
@@ -1359,10 +2101,29 @@ final class StreamSniffer {
             }
             pos = boxEnd;
         }
-        if (vw > 0 || vh > 0 || !audios.isEmpty() || !subs.isEmpty()) {
-            return new MkvMeta(vw, vh, audios, subs);
+        if (vw > 0 || vh > 0 || !audios.isEmpty() || !subs.isEmpty() || !undecodable.isEmpty()) {
+            return new MkvMeta(vw, vh, audios, subs, undecodable, tracks);
         }
         return null;
+    }
+
+    /** Reads the first sample-entry type of minf/stbl/stsd ("mp4a", "ec-3", "dtsc"...), or "" when it is not in range. */
+    static String mp4SampleEntryType(byte[] buf, int start, int end) {
+        int p = start;
+        while (p + 8 <= end) {
+            long sz = readBigEndianUint(buf, p, p + 4);
+            if (sz < 8) return "";
+            int boxEnd = (int) Math.min((long) end, p + sz);
+            if (isFourCc(buf, p + 4, 's', 't', 'b', 'l')) {
+                return mp4SampleEntryType(buf, p + 8, boxEnd);
+            }
+            // stsd: header(8) + version/flags(4) + entry count(4), then the first entry's size(4) and type(4)
+            if (isFourCc(buf, p + 4, 's', 't', 's', 'd') && p + 24 <= boxEnd) {
+                return new String(buf, p + 20, 4, StandardCharsets.ISO_8859_1);
+            }
+            p = boxEnd;
+        }
+        return "";
     }
 
     private static boolean isFourCc(byte[] b, int off, char c0, char c1, char c2, char c3) {

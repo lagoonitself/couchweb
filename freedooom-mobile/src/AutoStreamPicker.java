@@ -147,7 +147,7 @@ final class AutoStreamPicker {
     }
 
     void playBestNow() {
-        if (finished || foundStreams.isEmpty()) return;
+        if (finished || eligibleStreams().isEmpty()) return;
         finishWithBest();
     }
 
@@ -176,24 +176,20 @@ final class AutoStreamPicker {
         overlay.requestFocus();
     }
 
+    private List<StreamSniffer.StreamInfo> eligibleStreams() {
+        return StreamSniffer.playbackQueue(foundStreams, preferredLanguage, effectiveOriginalLanguage());
+    }
+
     private void updateUi() {
         if (finished || statusView == null || detailView == null) return;
         String langNote = wantsSpecificLanguage() ? " · " + preferredLanguage + " audio" : "";
-        if (foundStreams.isEmpty()) {
-            statusView.setText("Scanning sites for highest quality" + langNote + "…");
+        List<StreamSniffer.StreamInfo> eligible = eligibleStreams();
+        if (eligible.isEmpty()) {
+            statusView.setText("Finding seekable 1080p or 4K" + langNote + "…");
         } else {
-            StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(
-                foundStreams, preferredLanguage, effectiveOriginalLanguage());
-            StreamSniffer.StreamInfo top = ranked.streams.get(0);
-            if (wantsSpecificLanguage() && ranked.languageFallback) {
-                statusView.setText("Best so far: " + top.displayBadge("Original")
-                    + " · checking sites for " + preferredLanguage + "…");
-            } else if (!top.is4K() && scanAllSites && (!queue.isEmpty() || !activeProbes.isEmpty())) {
-                statusView.setText("Best so far: " + top.displayBadge(preferredLanguage)
-                    + " · checking for higher quality…");
-            } else {
-                statusView.setText("Best so far: " + top.displayBadge(preferredLanguage));
-            }
+            StreamSniffer.StreamInfo top = eligible.get(0);
+            statusView.setText("Best so far · " + top.displayBadge(preferredLanguage)
+                + (!top.is4K() && scanAllSites ? " · checking for 4K…" : ""));
         }
 
         List<String> activeNames = new ArrayList<>();
@@ -203,11 +199,11 @@ final class AutoStreamPicker {
             : "Checking " + String.join(", ", activeNames);
         if (scanAllSites && totalSites > 1) {
             detailView.setText("Sites " + Math.min(completedSites + activeProbes.size(), totalSites)
-                + "/" + totalSites + " · " + foundStreams.size() + " found · " + checking);
+                + "/" + totalSites + " · " + eligible.size() + " found · " + checking);
         } else {
             detailView.setText(checking);
         }
-        if (loadingView != null) loadingView.setCanPlayNow(!foundStreams.isEmpty());
+        if (loadingView != null) loadingView.setCanPlayNow(!eligible.isEmpty());
         if (overlay != null) overlay.bringToFront();
     }
 
@@ -239,7 +235,7 @@ final class AutoStreamPicker {
         probe.destroy();
         completedSites++;
         if (singleSiteMode) {
-            if (!foundStreams.isEmpty()) {
+            if (!eligibleStreams().isEmpty()) {
                 if (pendingInspections.get() == 0) {
                     finishWithBest();
                 } else {
@@ -256,7 +252,7 @@ final class AutoStreamPicker {
     private void maybeComplete() {
         if (finished) return;
         if (singleSiteMode && activeProbes.isEmpty() && pendingInspections.get() == 0) {
-            if (!foundStreams.isEmpty()) finishWithBest();
+            if (!eligibleStreams().isEmpty()) finishWithBest();
             else {
                 singleSiteMode = false;
                 fillSlots();
@@ -264,7 +260,7 @@ final class AutoStreamPicker {
             return;
         }
         if (activeProbes.isEmpty() && queue.isEmpty() && pendingInspections.get() == 0) {
-            if (!foundStreams.isEmpty()) finishWithBest();
+            if (!eligibleStreams().isEmpty()) finishWithBest();
             else finishWithFallback();
         }
     }
@@ -272,18 +268,12 @@ final class AutoStreamPicker {
     private void onTotalTimeout() {
         if (finished) return;
         Log.i(TAG, "Scan cap reached with " + foundStreams.size() + " streams across " + completedSites + " sites");
-        if (!foundStreams.isEmpty()) finishWithBest();
+        if (!eligibleStreams().isEmpty()) finishWithBest();
         else finishWithFallback();
     }
 
     private boolean isUnbeatable(StreamSniffer.StreamInfo info) {
-        if (info == null || !info.is4K() || !info.masterPlaylist) return false;
-        if (wantsSpecificLanguage()) {
-            return info.hasAudioLanguage(preferredLanguage);
-        }
-        String orig = effectiveOriginalLanguage();
-        if (info.isWrongDub(orig)) return false;
-        return orig.isEmpty() || info.hasAudioLanguage(orig);
+        return info != null && info.idealFor(preferredLanguage, effectiveOriginalLanguage());
     }
 
     private void mergeLateHints(String mediaUrl, String langHint, int heightHint) {
@@ -324,11 +314,9 @@ final class AutoStreamPicker {
             }
         }
         if (!replaced) foundStreams.add(info);
-        if (sourceProbe != null) sourceProbe.markFound();
-
-        StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(
-            foundStreams, preferredLanguage, effectiveOriginalLanguage());
-        StreamSniffer.StreamInfo top = ranked.streams.get(0);
+        List<StreamSniffer.StreamInfo> eligible = eligibleStreams();
+        if (sourceProbe != null && info.canPrepare(preferredLanguage, effectiveOriginalLanguage())) sourceProbe.markFound();
+        StreamSniffer.StreamInfo top = eligible.isEmpty() ? null : eligible.get(0);
         Log.i(TAG, "Candidate " + info.displayBadge(preferredLanguage)
             + " (effH=" + info.effectiveHeight() + ", langs=" + info.audioLanguages
             + ", host=" + StreamBackend.safeHost(info.url) + ")");
@@ -345,29 +333,15 @@ final class AutoStreamPicker {
     private void finishWithBest() {
         if (finished) return;
         String effOrig = effectiveOriginalLanguage();
-        StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(foundStreams, preferredLanguage, effOrig);
-        if (ranked.streams.isEmpty()) {
+        List<StreamSniffer.StreamInfo> finalStreams = eligibleStreams();
+        if (finalStreams.isEmpty()) {
             finishWithFallback();
             return;
         }
         finished = true;
-        List<StreamSniffer.StreamInfo> finalStreams = ranked.streams;
         List<StreamSniffer.SubtitleTrack> finalSubs = new ArrayList<>(foundSubs);
-        StreamSniffer.StreamInfo winner = finalStreams.get(0);
-        String notice = null;
-        if (ranked.languageFallback) {
-            if (ranked.topEvidence == StreamSniffer.AudioEvidence.UNVERIFIED) {
-                notice = preferredLanguage + " audio not available · Audio unverified (" + winner.qualityLabel() + ")";
-            } else {
-                String actual = !winner.audioLanguages.isEmpty() ? winner.audioLanguages.get(0) : "alternate";
-                notice = preferredLanguage + " audio not available · Playing " + actual + " (" + winner.qualityLabel() + ")";
-            }
-        }
-        Log.i(TAG, "Picked winner: " + winner.displayBadge(preferredLanguage)
-            + " (fallback=" + ranked.languageFallback + ", evidence=" + ranked.topEvidence + ", origLang=" + effOrig + ")"
-            + " out of " + finalStreams.size() + " streams across " + completedSites + " checked sites");
         cleanup();
-        callback.onPicked(finalStreams, finalSubs, effOrig, notice);
+        callback.onPicked(finalStreams, finalSubs, effOrig, null);
     }
 
     private void finishWithFallback() {

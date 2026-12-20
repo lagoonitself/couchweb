@@ -613,15 +613,7 @@ final class RecommendationEngine {
     }
 
     private static int parseRuntimeMinutes(String rt) {
-        if (rt == null || rt.isEmpty()) return 0;
-        StringBuilder digits = new StringBuilder();
-        for (int i = 0; i < rt.length(); i++) {
-            char c = rt.charAt(i);
-            if (Character.isDigit(c)) digits.append(c);
-            else if (digits.length() > 0) break;
-        }
-        if (digits.length() == 0) return 0;
-        try { return Integer.parseInt(digits.toString()); } catch (NumberFormatException e) { return 0; }
+        return MediaIdentity.parseRuntimeMinutes(rt);
     }
 
     private static double parseRating(Object obj) {

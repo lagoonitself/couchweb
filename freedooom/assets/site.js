@@ -131,7 +131,8 @@
     try { data = JSON.parse(trimmed) } catch { return }
     if (!data || typeof data !== 'object') return
     const root = (data.meta && typeof data.meta === 'object') ? data.meta : data
-    const origLang = root.lang || root.original_language || data.original_language
+    const looksLikeMediaMeta = !!(root.imdb_id || root.moviedb_id || root.tmdb_id || root.title || root.name || data.meta)
+    const origLang = root.original_language || data.original_language || (looksLikeMediaMeta ? root.lang : '')
     if (typeof origLang === 'string' && origLang.length >= 2 && origLang.length <= 20) {
       recordMedia('', 'meta', false, '', { origLang })
     }
@@ -656,6 +657,7 @@
   let submenuDepth = 0
   let seekStreak = 0
   let lastSeekAt = 0
+  let lastSeekDir = 0
   let toolbarIdleTimer = null
   let keepAwakeTimer = null
   let wakeJitter = 2
@@ -1098,7 +1100,8 @@
       const wantPlay = action === 'Play' || (action === 'PlayPause' && (v.paused || v.ended))
       if (wantPlay) {
         const p = v.play?.()
-        if (p && p.catch) p.catch(() => {
+        if (p && p.catch) p.catch(err => {
+          if ((err && err.name === 'AbortError') || !v.paused) return
           const btn = buttons(playerRoot(v)).find(b => /^(?:play|play\/pause|play or pause)$/i.test(label(b)))
           if (btn) activate(btn)
         })
@@ -1112,8 +1115,9 @@
     if (action === 'Rewind' || action === 'Forward') {
       const sign = action === 'Forward' ? 1 : -1
       const now = Date.now()
-      seekStreak = (now - lastSeekAt < 650) ? seekStreak + 1 : 0
+      seekStreak = (now - lastSeekAt < 650 && sign === lastSeekDir) ? seekStreak + 1 : 0
       lastSeekAt = now
+      lastSeekDir = sign
       const step = seekStreak > 14 ? 60 : seekStreak > 6 ? 30 : seekStreak > 2 ? 20 : 10
       if (Number.isFinite(v.duration) && v.duration > 0) {
         const target = Math.max(0, Math.min(v.duration - 0.5, (v.currentTime || 0) + sign * step))

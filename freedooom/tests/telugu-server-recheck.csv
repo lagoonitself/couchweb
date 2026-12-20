@@ -1,0 +1,287 @@
+title,imdb_id,provider,status,elapsed_ms,verified_sources,telugu_supported,seekable_direct_telugu_hd,seekable_direct_telugu_4k
+35 - Chinna Katha Kaadu,tt32750432,archive-direct,EMPTY,1211,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,archive-index,TIMEOUT,10764,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,auto-stremio,ERROR,1044,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,hdhub-stremio,EMPTY,373,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,hungrysturdy-stremio,ERROR,106,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,kydra-stremio,OK,7031,1,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,lemovie-direct,EMPTY,429,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,nuvibox-stremio,EMPTY,30,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,plavio-stremio,OK,4009,3,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,vegaplay-direct,EMPTY,448,0,0,0,0
+35 - Chinna Katha Kaadu,tt32750432,yastream-stremio,EMPTY,526,0,0,0,0
+Attarintiki Daredi,tt3042926,archive-direct,EMPTY,1341,0,0,0,0
+Attarintiki Daredi,tt3042926,archive-index,TIMEOUT,10756,0,0,0,0
+Attarintiki Daredi,tt3042926,auto-stremio,ERROR,1039,0,0,0,0
+Attarintiki Daredi,tt3042926,hdhub-stremio,EMPTY,7966,0,0,0,0
+Attarintiki Daredi,tt3042926,hungrysturdy-stremio,ERROR,104,0,0,0,0
+Attarintiki Daredi,tt3042926,kydra-stremio,ERROR,243,0,0,0,0
+Attarintiki Daredi,tt3042926,lemovie-direct,EMPTY,436,0,0,0,0
+Attarintiki Daredi,tt3042926,nuvibox-stremio,EMPTY,21,0,0,0,0
+Attarintiki Daredi,tt3042926,plavio-stremio,OK,7550,1,0,0,0
+Attarintiki Daredi,tt3042926,vegaplay-direct,EMPTY,198,0,0,0,0
+Attarintiki Daredi,tt3042926,yastream-stremio,EMPTY,507,0,0,0,0
+Bedurulanka 2012,tt22889164,archive-direct,EMPTY,346,0,0,0,0
+Bedurulanka 2012,tt22889164,archive-index,TIMEOUT,10744,0,0,0,0
+Bedurulanka 2012,tt22889164,auto-stremio,ERROR,1052,0,0,0,0
+Bedurulanka 2012,tt22889164,hdhub-stremio,EMPTY,437,0,0,0,0
+Bedurulanka 2012,tt22889164,hungrysturdy-stremio,ERROR,37,0,0,0,0
+Bedurulanka 2012,tt22889164,kydra-stremio,ERROR,243,0,0,0,0
+Bedurulanka 2012,tt22889164,lemovie-direct,EMPTY,420,0,0,0,0
+Bedurulanka 2012,tt22889164,nuvibox-stremio,EMPTY,10,0,0,0,0
+Bedurulanka 2012,tt22889164,plavio-stremio,OK,851,4,0,0,0
+Bedurulanka 2012,tt22889164,vegaplay-direct,EMPTY,435,0,0,0,0
+Bedurulanka 2012,tt22889164,yastream-stremio,EMPTY,170,0,0,0,0
+Brochevarevarura,tt9742334,archive-direct,OK,5873,2,1,0,0
+Brochevarevarura,tt9742334,archive-index,OK,4242,2,1,0,0
+Brochevarevarura,tt9742334,auto-stremio,ERROR,1025,0,0,0,0
+Brochevarevarura,tt9742334,hdhub-stremio,OK,3159,3,1,0,0
+Brochevarevarura,tt9742334,hungrysturdy-stremio,ERROR,35,0,0,0,0
+Brochevarevarura,tt9742334,kydra-stremio,EMPTY,7175,0,0,0,0
+Brochevarevarura,tt9742334,lemovie-direct,EMPTY,421,0,0,0,0
+Brochevarevarura,tt9742334,nuvibox-stremio,EMPTY,10,0,0,0,0
+Brochevarevarura,tt9742334,plavio-stremio,OK,3765,2,1,0,0
+Brochevarevarura,tt9742334,vegaplay-direct,EMPTY,191,0,0,0,0
+Brochevarevarura,tt9742334,yastream-stremio,EMPTY,201,0,0,0,0
+C/o Kancharapalem,tt7391996,archive-direct,EMPTY,1341,0,0,0,0
+C/o Kancharapalem,tt7391996,archive-index,TIMEOUT,10748,0,0,0,0
+C/o Kancharapalem,tt7391996,auto-stremio,ERROR,1060,0,0,0,0
+C/o Kancharapalem,tt7391996,hdhub-stremio,EMPTY,7850,0,0,0,0
+C/o Kancharapalem,tt7391996,hungrysturdy-stremio,ERROR,105,0,0,0,0
+C/o Kancharapalem,tt7391996,kydra-stremio,EMPTY,6579,0,0,0,0
+C/o Kancharapalem,tt7391996,lemovie-direct,EMPTY,425,0,0,0,0
+C/o Kancharapalem,tt7391996,nuvibox-stremio,EMPTY,25,0,0,0,0
+C/o Kancharapalem,tt7391996,plavio-stremio,OK,7900,2,0,0,0
+C/o Kancharapalem,tt7391996,vegaplay-direct,EMPTY,197,0,0,0,0
+C/o Kancharapalem,tt7391996,yastream-stremio,EMPTY,174,0,0,0,0
+Committee Kurrollu,tt29959142,archive-direct,OK,5015,2,0,0,0
+Committee Kurrollu,tt29959142,archive-index,OK,4129,2,0,0,0
+Committee Kurrollu,tt29959142,auto-stremio,ERROR,1026,0,0,0,0
+Committee Kurrollu,tt29959142,hdhub-stremio,EMPTY,8257,0,0,0,0
+Committee Kurrollu,tt29959142,hungrysturdy-stremio,ERROR,100,0,0,0,0
+Committee Kurrollu,tt29959142,kydra-stremio,ERROR,214,0,0,0,0
+Committee Kurrollu,tt29959142,lemovie-direct,EMPTY,435,0,0,0,0
+Committee Kurrollu,tt29959142,nuvibox-stremio,EMPTY,29,0,0,0,0
+Committee Kurrollu,tt29959142,plavio-stremio,TIMEOUT,11374,0,0,0,0
+Committee Kurrollu,tt29959142,vegaplay-direct,EMPTY,190,0,0,0,0
+Committee Kurrollu,tt29959142,yastream-stremio,EMPTY,532,0,0,0,0
+Dasara,tt15440322,archive-direct,OK,6763,2,0,0,0
+Dasara,tt15440322,archive-index,TIMEOUT,10751,0,0,0,0
+Dasara,tt15440322,auto-stremio,ERROR,1049,0,0,0,0
+Dasara,tt15440322,hdhub-stremio,OK,2072,1,0,0,0
+Dasara,tt15440322,hungrysturdy-stremio,ERROR,104,0,0,0,0
+Dasara,tt15440322,kydra-stremio,ERROR,426,0,0,0,0
+Dasara,tt15440322,lemovie-direct,EMPTY,427,0,0,0,0
+Dasara,tt15440322,nuvibox-stremio,TIMEOUT,10733,0,0,0,0
+Dasara,tt15440322,plavio-stremio,OK,3969,6,1,0,0
+Dasara,tt15440322,vegaplay-direct,EMPTY,190,0,0,0,0
+Dasara,tt15440322,yastream-stremio,UNVERIFIED,784,0,0,0,0
+Dear Comrade,tt8388508,archive-direct,EMPTY,7248,0,0,0,0
+Dear Comrade,tt8388508,archive-index,EMPTY,251,0,0,0,0
+Dear Comrade,tt8388508,auto-stremio,ERROR,1069,0,0,0,0
+Dear Comrade,tt8388508,hdhub-stremio,OK,1638,6,6,3,0
+Dear Comrade,tt8388508,hungrysturdy-stremio,ERROR,103,0,0,0,0
+Dear Comrade,tt8388508,kydra-stremio,ERROR,267,0,0,0,0
+Dear Comrade,tt8388508,lemovie-direct,EMPTY,435,0,0,0,0
+Dear Comrade,tt8388508,nuvibox-stremio,EMPTY,26,0,0,0,0
+Dear Comrade,tt8388508,plavio-stremio,OK,3929,6,6,6,0
+Dear Comrade,tt8388508,vegaplay-direct,EMPTY,519,0,0,0,0
+Dear Comrade,tt8388508,yastream-stremio,EMPTY,168,0,0,0,0
+Fidaa,tt7159382,archive-direct,EMPTY,1010,0,0,0,0
+Fidaa,tt7159382,archive-index,EMPTY,261,0,0,0,0
+Fidaa,tt7159382,auto-stremio,ERROR,1083,0,0,0,0
+Fidaa,tt7159382,hdhub-stremio,EMPTY,768,0,0,0,0
+Fidaa,tt7159382,hungrysturdy-stremio,ERROR,110,0,0,0,0
+Fidaa,tt7159382,kydra-stremio,ERROR,247,0,0,0,0
+Fidaa,tt7159382,lemovie-direct,EMPTY,447,0,0,0,0
+Fidaa,tt7159382,nuvibox-stremio,EMPTY,36,0,0,0,0
+Fidaa,tt7159382,plavio-stremio,OK,4129,7,3,0,0
+Fidaa,tt7159382,vegaplay-direct,EMPTY,457,0,0,0,0
+Fidaa,tt7159382,yastream-stremio,EMPTY,182,0,0,0,0
+Gaami,tt27657791,archive-direct,OK,5538,2,1,1,0
+Gaami,tt27657791,archive-index,OK,3675,3,1,1,0
+Gaami,tt27657791,auto-stremio,ERROR,1069,0,0,0,0
+Gaami,tt27657791,hdhub-stremio,OK,3679,2,2,1,1
+Gaami,tt27657791,hungrysturdy-stremio,ERROR,35,0,0,0,0
+Gaami,tt27657791,kydra-stremio,ERROR,241,0,0,0,0
+Gaami,tt27657791,lemovie-direct,EMPTY,480,0,0,0,0
+Gaami,tt27657791,nuvibox-stremio,EMPTY,11,0,0,0,0
+Gaami,tt27657791,plavio-stremio,OK,4187,3,3,3,2
+Gaami,tt27657791,vegaplay-direct,EMPTY,191,0,0,0,0
+Gaami,tt27657791,yastream-stremio,EMPTY,491,0,0,0,0
+Godfather,tt13130308,archive-direct,EMPTY,1057,0,0,0,0
+Godfather,tt13130308,archive-index,EMPTY,244,0,0,0,0
+Godfather,tt13130308,auto-stremio,ERROR,1052,0,0,0,0
+Godfather,tt13130308,hdhub-stremio,OK,1138,1,0,0,0
+Godfather,tt13130308,hungrysturdy-stremio,ERROR,106,0,0,0,0
+Godfather,tt13130308,kydra-stremio,OK,6836,2,0,0,0
+Godfather,tt13130308,lemovie-direct,EMPTY,438,0,0,0,0
+Godfather,tt13130308,nuvibox-stremio,EMPTY,25,0,0,0,0
+Godfather,tt13130308,plavio-stremio,OK,4580,5,0,0,0
+Godfather,tt13130308,vegaplay-direct,EMPTY,245,0,0,0,0
+Godfather,tt13130308,yastream-stremio,EMPTY,189,0,0,0,0
+Janatha Garage,tt5946852,archive-direct,OK,6004,3,1,0,0
+Janatha Garage,tt5946852,archive-index,OK,4667,2,1,0,0
+Janatha Garage,tt5946852,auto-stremio,ERROR,1061,0,0,0,0
+Janatha Garage,tt5946852,hdhub-stremio,EMPTY,1542,0,0,0,0
+Janatha Garage,tt5946852,hungrysturdy-stremio,ERROR,100,0,0,0,0
+Janatha Garage,tt5946852,kydra-stremio,ERROR,911,0,0,0,0
+Janatha Garage,tt5946852,lemovie-direct,EMPTY,1037,0,0,0,0
+Janatha Garage,tt5946852,nuvibox-stremio,EMPTY,23,0,0,0,0
+Janatha Garage,tt5946852,plavio-stremio,TIMEOUT,11084,0,0,0,0
+Janatha Garage,tt5946852,vegaplay-direct,EMPTY,191,0,0,0,0
+Janatha Garage,tt5946852,yastream-stremio,EMPTY,175,0,0,0,0
+Jathi Ratnalu,tt11306376,archive-direct,OK,6219,2,1,0,0
+Jathi Ratnalu,tt11306376,archive-index,OK,8251,3,1,0,0
+Jathi Ratnalu,tt11306376,auto-stremio,ERROR,1026,0,0,0,0
+Jathi Ratnalu,tt11306376,hdhub-stremio,EMPTY,6807,0,0,0,0
+Jathi Ratnalu,tt11306376,hungrysturdy-stremio,ERROR,35,0,0,0,0
+Jathi Ratnalu,tt11306376,kydra-stremio,ERROR,253,0,0,0,0
+Jathi Ratnalu,tt11306376,lemovie-direct,EMPTY,419,0,0,0,0
+Jathi Ratnalu,tt11306376,nuvibox-stremio,EMPTY,20,0,0,0,0
+Jathi Ratnalu,tt11306376,plavio-stremio,OK,1922,1,1,0,0
+Jathi Ratnalu,tt11306376,vegaplay-direct,EMPTY,186,0,0,0,0
+Jathi Ratnalu,tt11306376,yastream-stremio,UNVERIFIED,288,0,0,0,0
+Kishkindhapuri,tt32175880,archive-direct,OK,4272,1,0,0,0
+Kishkindhapuri,tt32175880,archive-index,OK,3336,2,0,0,0
+Kishkindhapuri,tt32175880,auto-stremio,ERROR,1367,0,0,0,0
+Kishkindhapuri,tt32175880,hdhub-stremio,OK,1171,6,6,3,1
+Kishkindhapuri,tt32175880,hungrysturdy-stremio,ERROR,328,0,0,0,0
+Kishkindhapuri,tt32175880,kydra-stremio,ERROR,8065,0,0,0,0
+Kishkindhapuri,tt32175880,lemovie-direct,EMPTY,1318,0,0,0,0
+Kishkindhapuri,tt32175880,nuvibox-stremio,EMPTY,288,0,0,0,0
+Kishkindhapuri,tt32175880,plavio-stremio,OK,2462,5,5,3,1
+Kishkindhapuri,tt32175880,vegaplay-direct,EMPTY,932,0,0,0,0
+Kishkindhapuri,tt32175880,yastream-stremio,EMPTY,1041,0,0,0,0
+Kushi,tt15380630,archive-direct,OK,5312,2,0,0,0
+Kushi,tt15380630,archive-index,TIMEOUT,10757,0,0,0,0
+Kushi,tt15380630,auto-stremio,ERROR,1054,0,0,0,0
+Kushi,tt15380630,hdhub-stremio,OK,3549,4,0,0,0
+Kushi,tt15380630,hungrysturdy-stremio,ERROR,110,0,0,0,0
+Kushi,tt15380630,kydra-stremio,ERROR,262,0,0,0,0
+Kushi,tt15380630,lemovie-direct,EMPTY,433,0,0,0,0
+Kushi,tt15380630,nuvibox-stremio,EMPTY,29,0,0,0,0
+Kushi,tt15380630,plavio-stremio,OK,3559,10,0,0,0
+Kushi,tt15380630,vegaplay-direct,EMPTY,194,0,0,0,0
+Kushi,tt15380630,yastream-stremio,EMPTY,813,0,0,0,0
+Major,tt9851854,archive-direct,EMPTY,1361,0,0,0,0
+Major,tt9851854,archive-index,EMPTY,272,0,0,0,0
+Major,tt9851854,auto-stremio,ERROR,1050,0,0,0,0
+Major,tt9851854,hdhub-stremio,UNVERIFIED,317,0,0,0,0
+Major,tt9851854,hungrysturdy-stremio,ERROR,187,0,0,0,0
+Major,tt9851854,kydra-stremio,ERROR,272,0,0,0,0
+Major,tt9851854,lemovie-direct,EMPTY,437,0,0,0,0
+Major,tt9851854,nuvibox-stremio,EMPTY,5115,0,0,0,0
+Major,tt9851854,plavio-stremio,OK,4613,9,0,0,0
+Major,tt9851854,vegaplay-direct,EMPTY,198,0,0,0,0
+Major,tt9851854,yastream-stremio,OK,692,3,0,0,0
+Mem Famous,tt27219434,archive-direct,OK,10299,1,0,0,0
+Mem Famous,tt27219434,archive-index,OK,9328,1,0,0,0
+Mem Famous,tt27219434,auto-stremio,ERROR,1027,0,0,0,0
+Mem Famous,tt27219434,hdhub-stremio,TIMEOUT,10765,0,0,0,0
+Mem Famous,tt27219434,hungrysturdy-stremio,ERROR,101,0,0,0,0
+Mem Famous,tt27219434,kydra-stremio,ERROR,931,0,0,0,0
+Mem Famous,tt27219434,lemovie-direct,EMPTY,1029,0,0,0,0
+Mem Famous,tt27219434,nuvibox-stremio,EMPTY,22,0,0,0,0
+Mem Famous,tt27219434,plavio-stremio,OK,804,3,0,0,0
+Mem Famous,tt27219434,vegaplay-direct,EMPTY,245,0,0,0,0
+Mem Famous,tt27219434,yastream-stremio,EMPTY,193,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,archive-direct,OK,4054,1,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,archive-index,OK,4391,1,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,auto-stremio,ERROR,1040,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,hdhub-stremio,OK,2064,2,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,hungrysturdy-stremio,ERROR,106,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,kydra-stremio,ERROR,274,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,lemovie-direct,EMPTY,429,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,nuvibox-stremio,EMPTY,29,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,plavio-stremio,OK,4376,6,2,1,0
+Miss Shetty Mr Polishetty,tt15891388,vegaplay-direct,EMPTY,193,0,0,0,0
+Miss Shetty Mr Polishetty,tt15891388,yastream-stremio,EMPTY,188,0,0,0,0
+Ninnu Kori,tt6996016,archive-direct,OK,5702,3,1,0,0
+Ninnu Kori,tt6996016,archive-index,OK,7402,5,1,0,0
+Ninnu Kori,tt6996016,auto-stremio,ERROR,1052,0,0,0,0
+Ninnu Kori,tt6996016,hdhub-stremio,EMPTY,7251,0,0,0,0
+Ninnu Kori,tt6996016,hungrysturdy-stremio,ERROR,102,0,0,0,0
+Ninnu Kori,tt6996016,kydra-stremio,ERROR,269,0,0,0,0
+Ninnu Kori,tt6996016,lemovie-direct,EMPTY,434,0,0,0,0
+Ninnu Kori,tt6996016,nuvibox-stremio,EMPTY,25,0,0,0,0
+Ninnu Kori,tt6996016,plavio-stremio,OK,4423,3,0,0,0
+Ninnu Kori,tt6996016,vegaplay-direct,EMPTY,195,0,0,0,0
+Ninnu Kori,tt6996016,yastream-stremio,EMPTY,809,0,0,0,0
+O.M: Operation Mole,tt34515768,archive-direct,OK,6340,2,0,0,0
+O.M: Operation Mole,tt34515768,archive-index,OK,3380,2,0,0,0
+O.M: Operation Mole,tt34515768,auto-stremio,ERROR,1388,0,0,0,0
+O.M: Operation Mole,tt34515768,hdhub-stremio,OK,2994,2,2,2,2
+O.M: Operation Mole,tt34515768,hungrysturdy-stremio,ERROR,314,0,0,0,0
+O.M: Operation Mole,tt34515768,kydra-stremio,ERROR,8055,0,0,0,0
+O.M: Operation Mole,tt34515768,lemovie-direct,EMPTY,1318,0,0,0,0
+O.M: Operation Mole,tt34515768,nuvibox-stremio,EMPTY,292,0,0,0,0
+O.M: Operation Mole,tt34515768,plavio-stremio,OK,6349,10,7,1,0
+O.M: Operation Mole,tt34515768,vegaplay-direct,EMPTY,952,0,0,0,0
+O.M: Operation Mole,tt34515768,yastream-stremio,EMPTY,1060,0,0,0,0
+Pareshan,tt20259046,archive-direct,EMPTY,882,0,0,0,0
+Pareshan,tt20259046,archive-index,EMPTY,264,0,0,0,0
+Pareshan,tt20259046,auto-stremio,ERROR,1062,0,0,0,0
+Pareshan,tt20259046,hdhub-stremio,UNVERIFIED,667,0,0,0,0
+Pareshan,tt20259046,hungrysturdy-stremio,ERROR,109,0,0,0,0
+Pareshan,tt20259046,kydra-stremio,ERROR,279,0,0,0,0
+Pareshan,tt20259046,lemovie-direct,EMPTY,508,0,0,0,0
+Pareshan,tt20259046,nuvibox-stremio,EMPTY,25,0,0,0,0
+Pareshan,tt20259046,plavio-stremio,OK,4377,7,2,0,0
+Pareshan,tt20259046,vegaplay-direct,EMPTY,192,0,0,0,0
+Pareshan,tt20259046,yastream-stremio,OK,461,4,0,0,0
+Pelli Choopulu,tt5824826,archive-direct,OK,5265,1,0,0,0
+Pelli Choopulu,tt5824826,archive-index,TIMEOUT,10761,0,0,0,0
+Pelli Choopulu,tt5824826,auto-stremio,ERROR,1062,0,0,0,0
+Pelli Choopulu,tt5824826,hdhub-stremio,EMPTY,341,0,0,0,0
+Pelli Choopulu,tt5824826,hungrysturdy-stremio,ERROR,106,0,0,0,0
+Pelli Choopulu,tt5824826,kydra-stremio,EMPTY,6601,0,0,0,0
+Pelli Choopulu,tt5824826,lemovie-direct,EMPTY,427,0,0,0,0
+Pelli Choopulu,tt5824826,nuvibox-stremio,EMPTY,1022,0,0,0,0
+Pelli Choopulu,tt5824826,plavio-stremio,EMPTY,7766,0,0,0,0
+Pelli Choopulu,tt5824826,vegaplay-direct,EMPTY,187,0,0,0,0
+Pelli Choopulu,tt5824826,yastream-stremio,EMPTY,170,0,0,0,0
+RRR,tt8178634,archive-direct,OK,7257,3,3,3,3
+RRR,tt8178634,archive-index,OK,3703,4,3,3,2
+RRR,tt8178634,auto-stremio,ERROR,1380,0,0,0,0
+RRR,tt8178634,hdhub-stremio,OK,986,2,0,0,0
+RRR,tt8178634,hungrysturdy-stremio,ERROR,300,0,0,0,0
+RRR,tt8178634,kydra-stremio,ERROR,8050,0,0,0,0
+RRR,tt8178634,lemovie-direct,EMPTY,1408,0,0,0,0
+RRR,tt8178634,nuvibox-stremio,EMPTY,281,0,0,0,0
+RRR,tt8178634,plavio-stremio,OK,7947,10,8,5,1
+RRR,tt8178634,vegaplay-direct,EMPTY,943,0,0,0,0
+RRR,tt8178634,yastream-stremio,EMPTY,1036,0,0,0,0
+Vakeel Saab,tt8269248,archive-direct,OK,5055,1,1,0,0
+Vakeel Saab,tt8269248,archive-index,OK,3820,2,1,0,0
+Vakeel Saab,tt8269248,auto-stremio,ERROR,1069,0,0,0,0
+Vakeel Saab,tt8269248,hdhub-stremio,OK,2145,1,1,0,0
+Vakeel Saab,tt8269248,hungrysturdy-stremio,ERROR,100,0,0,0,0
+Vakeel Saab,tt8269248,kydra-stremio,EMPTY,7275,0,0,0,0
+Vakeel Saab,tt8269248,lemovie-direct,EMPTY,1012,0,0,0,0
+Vakeel Saab,tt8269248,nuvibox-stremio,EMPTY,23,0,0,0,0
+Vakeel Saab,tt8269248,plavio-stremio,OK,3687,2,2,0,0
+Vakeel Saab,tt8269248,vegaplay-direct,EMPTY,247,0,0,0,0
+Vakeel Saab,tt8269248,yastream-stremio,EMPTY,189,0,0,0,0
+Viswam,tt28630710,archive-direct,EMPTY,987,0,0,0,0
+Viswam,tt28630710,archive-index,TIMEOUT,10762,0,0,0,0
+Viswam,tt28630710,auto-stremio,ERROR,1287,0,0,0,0
+Viswam,tt28630710,hdhub-stremio,EMPTY,529,0,0,0,0
+Viswam,tt28630710,hungrysturdy-stremio,ERROR,113,0,0,0,0
+Viswam,tt28630710,kydra-stremio,EMPTY,6544,0,0,0,0
+Viswam,tt28630710,lemovie-direct,EMPTY,434,0,0,0,0
+Viswam,tt28630710,nuvibox-stremio,EMPTY,31,0,0,0,0
+Viswam,tt28630710,plavio-stremio,OK,1591,3,1,0,0
+Viswam,tt28630710,vegaplay-direct,EMPTY,432,0,0,0,0
+Viswam,tt28630710,yastream-stremio,UNVERIFIED,250,0,0,0,0
+Writer Padmabhushan,tt15341106,archive-direct,EMPTY,928,0,0,0,0
+Writer Padmabhushan,tt15341106,archive-index,TIMEOUT,10767,0,0,0,0
+Writer Padmabhushan,tt15341106,auto-stremio,ERROR,1042,0,0,0,0
+Writer Padmabhushan,tt15341106,hdhub-stremio,OK,3410,1,0,0,0
+Writer Padmabhushan,tt15341106,hungrysturdy-stremio,ERROR,117,0,0,0,0
+Writer Padmabhushan,tt15341106,kydra-stremio,EMPTY,6627,0,0,0,0
+Writer Padmabhushan,tt15341106,lemovie-direct,EMPTY,425,0,0,0,0
+Writer Padmabhushan,tt15341106,nuvibox-stremio,EMPTY,25,0,0,0,0
+Writer Padmabhushan,tt15341106,plavio-stremio,OK,4293,4,0,0,0
+Writer Padmabhushan,tt15341106,vegaplay-direct,EMPTY,202,0,0,0,0
+Writer Padmabhushan,tt15341106,yastream-stremio,EMPTY,189,0,0,0,0

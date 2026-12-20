@@ -19,7 +19,14 @@ final class MiniJson {
         MiniJson p = new MiniJson(text);
         p.skipWs();
         if (p.pos >= p.s.length()) return null;
-        return p.readValue();
+        try {
+            Object value = p.readValue();
+            p.skipWs();
+            if (p.pos != p.s.length()) return null;
+            return value;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -172,18 +179,22 @@ final class MiniJson {
         if (pos < s.length() && s.charAt(pos) == '}') { pos++; return map; }
         while (pos < s.length()) {
             skipWs();
-            if (pos >= s.length() || s.charAt(pos) != '"') break;
+            if (pos >= s.length() || s.charAt(pos) != '"') {
+                throw new IllegalArgumentException("Expected object key at " + pos);
+            }
             String key = readString();
             skipWs();
-            if (pos >= s.length() || s.charAt(pos) != ':') break;
+            if (pos >= s.length() || s.charAt(pos) != ':') {
+                throw new IllegalArgumentException("Expected ':' at " + pos);
+            }
             pos++;
             map.put(key, readValue());
             skipWs();
             if (pos < s.length() && s.charAt(pos) == ',') { pos++; continue; }
-            if (pos < s.length() && s.charAt(pos) == '}') { pos++; break; }
-            break;
+            if (pos < s.length() && s.charAt(pos) == '}') { pos++; return map; }
+            throw new IllegalArgumentException("Unterminated object at " + pos);
         }
-        return map;
+        throw new IllegalArgumentException("Unterminated object at EOF");
     }
 
     private List<Object> readArray() {
@@ -195,10 +206,10 @@ final class MiniJson {
             list.add(readValue());
             skipWs();
             if (pos < s.length() && s.charAt(pos) == ',') { pos++; continue; }
-            if (pos < s.length() && s.charAt(pos) == ']') { pos++; break; }
-            break;
+            if (pos < s.length() && s.charAt(pos) == ']') { pos++; return list; }
+            throw new IllegalArgumentException("Unterminated array at " + pos);
         }
-        return list;
+        throw new IllegalArgumentException("Unterminated array at EOF");
     }
 
     private String readString() {
@@ -207,7 +218,8 @@ final class MiniJson {
         while (pos < s.length()) {
             char c = s.charAt(pos++);
             if (c == '"') return sb.toString();
-            if (c == '\\' && pos < s.length()) {
+            if (c == '\\') {
+                if (pos >= s.length()) throw new IllegalArgumentException("Unterminated escape at EOF");
                 char e = s.charAt(pos++);
                 switch (e) {
                     case '"': sb.append('"'); break;
@@ -223,6 +235,8 @@ final class MiniJson {
                             String hex = s.substring(pos, pos + 4);
                             try { sb.append((char) Integer.parseInt(hex, 16)); } catch (NumberFormatException ignored) {}
                             pos += 4;
+                        } else {
+                            throw new IllegalArgumentException("Truncated unicode escape at " + pos);
                         }
                         break;
                     default: sb.append(e); break;
@@ -231,7 +245,7 @@ final class MiniJson {
                 sb.append(c);
             }
         }
-        return sb.toString();
+        throw new IllegalArgumentException("Unterminated string at EOF");
     }
 
     private Number readNumber() {
@@ -255,7 +269,11 @@ final class MiniJson {
             if (flt) return Double.parseDouble(raw);
             return Long.parseLong(raw);
         } catch (NumberFormatException e) {
-            return 0L;
+            try {
+                return Double.parseDouble(raw);
+            } catch (NumberFormatException e2) {
+                throw new IllegalArgumentException("Invalid JSON number: " + raw);
+            }
         }
     }
 }

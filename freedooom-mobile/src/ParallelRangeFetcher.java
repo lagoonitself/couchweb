@@ -318,6 +318,7 @@ final class ParallelRangeFetcher {
     private volatile boolean passthroughMode;
     private volatile boolean deferFanOutUntilPrologue;
     private volatile boolean fanOutStarted;
+    private volatile boolean rateLimited;
     private volatile int targetWorkers = INITIAL_WORKERS_STANDARD;
     private volatile double smoothedConnMbps = 0.0;
     private volatile double smoothedAggMbps = 0.0;
@@ -352,7 +353,49 @@ final class ParallelRangeFetcher {
         this.openOffset = Math.max(0L, offset);
         this.requestedLength = length;
         this.readPos = this.openOffset;
-        this.maxWorkersCap = Math.max(1, Math.min(SLOW_CDN_WORKERS, maxWorkersCap));
+        this.maxWorkersCap = Math.max(1, Math.min(Math.min(SLOW_CDN_WORKERS, maxWorkersCap), hostWorkerCap(url)));
+    }
+
+    /**
+     * PixelDrain refuses a 10th open connection per IP for anonymous users with HTTP 403
+     * "max_concurrent_downloads". The cap is shared by every device on the network, and a
+     * seek briefly overlaps the old fetcher's connections with the new ones.
+     */
+    static final int PIXELDRAIN_WORKERS = 6;
+
+    static boolean isConnectionCappedHost(String url) {
+        String host = StreamBackend.safeHost(url == null ? "" : url).toLowerCase(java.util.Locale.ROOT);
+        return host.equals("pixeldrain.dev") || host.endsWith(".pixeldrain.dev")
+            || host.equals("pixeldrain.com") || host.endsWith(".pixeldrain.com")
+            || host.equals("pixeldrain.net") || host.endsWith(".pixeldrain.net");
+    }
+
+    static int hostWorkerCap(String url) {
+        return isConnectionCappedHost(url) ? PIXELDRAIN_WORKERS : Integer.MAX_VALUE;
+    }
+
+    /** 429 anywhere, or 403 from a host that answers its connection cap with 403. */
+    static boolean isConnectionRefusal(int code, String url) {
+        return code == 429 || (code == 403 && isConnectionCappedHost(url));
+    }
+
+    /**
+     * Opens the first range of a fetch. Waits for a connection-cap refusal to clear, which
+     * happens when the previous fetcher's sockets are still closing after a seek.
+     */
+    private HttpURLConnection openRangeConnectionPatiently(String url, long start, long end) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            HttpURLConnection conn = openRangeConnection(url, start, end);
+            int code = conn.getResponseCode();
+            if (!isConnectionRefusal(code, url) || attempt >= 4 || closed) return conn;
+            conn.disconnect();
+            try {
+                Thread.sleep(400L * (attempt + 1));
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                throw new java.io.InterruptedIOException("Interrupted while waiting for a free connection");
+            }
+        }
     }
 
     static boolean shouldAccelerateUrl(String url, long requestedLength) {
@@ -493,7 +536,7 @@ final class ParallelRangeFetcher {
             ? Math.min(openOffset + CHUNK_SIZE - 1L, openOffset + requestedLength - 1L)
             : (openOffset + CHUNK_SIZE - 1L);
 
-        HttpURLConnection conn = openRangeConnection(originalUrl, openOffset, firstEnd);
+        HttpURLConnection conn = openRangeConnectionPatiently(originalUrl, openOffset, firstEnd);
         int code = conn.getResponseCode();
         resolvedUrl = conn.getURL().toString();
 
@@ -583,7 +626,7 @@ final class ParallelRangeFetcher {
 
     private long openPassthroughOnUrl(String url, long offset, long length) throws IOException {
         long end = length > 0 ? (offset + length - 1L) : -1L;
-        HttpURLConnection conn = openRangeConnection(url, offset, end);
+        HttpURLConnection conn = openRangeConnectionPatiently(url, offset, end);
         int code = conn.getResponseCode();
         resolvedUrl = conn.getURL().toString();
         if (code != 200 && code != 206) {
@@ -688,7 +731,11 @@ final class ParallelRangeFetcher {
             slot = slots.get(chunkIdx);
             if (slot == null) {
                 if (totalResourceLength > 0 && readPos >= totalResourceLength) return -1;
-                return -1;
+                if (requestedLength > 0 && (readPos - openOffset) >= requestedLength) return -1;
+                fanOutStarted = true;
+                scheduleMoreWorkersLocked();
+                slot = slots.get(chunkIdx);
+                if (slot == null) return -1;
             }
         }
 
@@ -837,6 +884,9 @@ final class ParallelRangeFetcher {
                     if (slot.data != null) saveHeadCache(originalUrl, resolvedUrl, totalResourceLength, slot.data, slot.filled);
                 }
             }
+            if (!closed && !drainedCleanly && totalResourceLength > 0) {
+                retryChunk(slot);
+            }
         } catch (IOException e) {
             if (!closed) {
                 retryChunk(slot);
@@ -941,6 +991,19 @@ final class ParallelRangeFetcher {
                     drainedCleanly = true;
                     return; // Past EOF
                 } else {
+                    if (code == 429) {
+                        // Slow responses usually trigger more workers. A throttled server needs fewer.
+                        synchronized (windowLock) {
+                            rateLimited = true;
+                            targetWorkers = Math.min(targetWorkers, 2);
+                        }
+                    } else if (isConnectionRefusal(code, targetUrl)) {
+                        // Connection cap reached (other devices or a seek's closing sockets): shed one worker.
+                        synchronized (windowLock) {
+                            rateLimited = true;
+                            targetWorkers = Math.max(2, targetWorkers - 1);
+                        }
+                    }
                     lastErr = new IOException("HTTP " + code + " on chunk " + slot.chunkIndex);
                 }
             } catch (IOException e) {
@@ -955,7 +1018,7 @@ final class ParallelRangeFetcher {
                 }
             }
             if (!closed && attempt < MAX_CHUNK_RETRIES) {
-                try { Thread.sleep(120L * (attempt + 1)); } catch (InterruptedException ie) {
+                try { Thread.sleep((rateLimited ? 600L : 120L) * (attempt + 1)); } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     return;
                 }
@@ -994,8 +1057,10 @@ final class ParallelRangeFetcher {
             if (!closed) recordAggregateBytes(n);
         }
         synchronized (slot) {
-            slot.complete = true;
-            slot.notifyAll();
+            if (slot.filled >= slot.expectedLen) {
+                slot.complete = true;
+                slot.notifyAll();
+            }
         }
     }
 
@@ -1056,12 +1121,10 @@ final class ParallelRangeFetcher {
             desired = SLOW_CDN_WORKERS;
         }
         int clamped = Math.max(1, Math.min(maxEffectiveWorkers(), desired));
-        if (clamped != targetWorkers) {
-            targetWorkers = clamped;
-            if (fanOutStarted) {
-                synchronized (windowLock) {
-                    scheduleMoreWorkersLocked();
-                }
+        synchronized (windowLock) {
+            if (!rateLimited && clamped != targetWorkers) {
+                targetWorkers = clamped;
+                if (fanOutStarted) scheduleMoreWorkersLocked();
             }
         }
     }
@@ -1082,8 +1145,15 @@ final class ParallelRangeFetcher {
 
     private HttpURLConnection openRangeConnection(String urlStr, long rangeStart, long rangeEnd) throws IOException {
         String current = urlStr;
+        String origHost = new URL(urlStr).getHost();
+        boolean crossHost = false;
         for (int hops = 0; hops < 5; hops++) {
-            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            URL curUrl = new URL(current);
+            if (!crossHost && origHost != null && curUrl.getHost() != null
+                    && !origHost.equalsIgnoreCase(curUrl.getHost())) {
+                crossHost = true;
+            }
+            HttpURLConnection conn = (HttpURLConnection) curUrl.openConnection();
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
@@ -1092,6 +1162,9 @@ final class ParallelRangeFetcher {
             for (Map.Entry<String, String> e : headers.entrySet()) {
                 if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) continue;
                 if ("range".equalsIgnoreCase(e.getKey())) continue;
+                if (crossHost && ("cookie".equalsIgnoreCase(e.getKey()) || "authorization".equalsIgnoreCase(e.getKey()))) {
+                    continue;
+                }
                 if ("user-agent".equalsIgnoreCase(e.getKey())) hasUa = true;
                 conn.setRequestProperty(e.getKey(), e.getValue());
             }

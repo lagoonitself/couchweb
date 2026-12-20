@@ -54,10 +54,18 @@ final class StreamBackend {
         final int stage;
         final boolean supports4K;
         final boolean enabled;
+        /** Read timeout for the stream listing. Slow indexes search their upstream on every request. */
+        final int listingTimeoutMs;
 
         Spec(String id, String name, String type, String baseUrl, String referer,
              Set<String> mediaTypes, Set<String> idSchemes, int priority, int stage,
              boolean supports4K, boolean enabled) {
+            this(id, name, type, baseUrl, referer, mediaTypes, idSchemes, priority, stage, supports4K, enabled, 0);
+        }
+
+        Spec(String id, String name, String type, String baseUrl, String referer,
+             Set<String> mediaTypes, Set<String> idSchemes, int priority, int stage,
+             boolean supports4K, boolean enabled, int listingTimeoutMs) {
             this.id = id;
             this.name = name;
             this.type = type;
@@ -69,6 +77,7 @@ final class StreamBackend {
             this.stage = stage;
             this.supports4K = supports4K;
             this.enabled = enabled;
+            this.listingTimeoutMs = Math.max(0, Math.min(listingTimeoutMs, 18000));
         }
 
         boolean supports(MediaIdentity identity) {
@@ -91,16 +100,24 @@ final class StreamBackend {
         final String providerName;
         final List<StreamSniffer.StreamInfo> streams;
         final List<StreamSniffer.SubtitleTrack> subtitles;
+        enum Status { OK, TIMEOUT, ERROR, UNVERIFIED }
+        final Status status;
         final boolean failed;
         final long elapsedMs;
 
         FetchResult(String providerId, String providerName, List<StreamSniffer.StreamInfo> streams,
                     List<StreamSniffer.SubtitleTrack> subtitles, boolean failed, long elapsedMs) {
+            this(providerId, providerName, streams, subtitles, failed ? Status.ERROR : Status.OK, elapsedMs);
+        }
+
+        FetchResult(String providerId, String providerName, List<StreamSniffer.StreamInfo> streams,
+                    List<StreamSniffer.SubtitleTrack> subtitles, Status status, long elapsedMs) {
             this.providerId = providerId;
             this.providerName = providerName;
             this.streams = streams != null ? streams : Collections.emptyList();
             this.subtitles = subtitles != null ? subtitles : Collections.emptyList();
-            this.failed = failed;
+            this.status = status;
+            this.failed = status == Status.ERROR;
             this.elapsedMs = elapsedMs;
         }
     }
@@ -148,7 +165,8 @@ final class StreamBackend {
                 MiniJson.numInt(o, "priority", 50),
                 MiniJson.numInt(o, "stage", 2),
                 is4k,
-                MiniJson.bool(o, "enabled", true)
+                MiniJson.bool(o, "enabled", true),
+                MiniJson.numInt(o, "listingTimeoutMs", 0)
             ));
         }
         out.sort((a, b) -> Integer.compare(a.priority, b.priority));
@@ -263,10 +281,17 @@ final class StreamBackend {
                 mediaHeaders.put("Referer", spec.baseUrl + "/");
                 String m3u8 = httpGet(playlistUrl, mediaHeaders, 3000, 3500, 131072);
                 StreamSniffer.StreamInfo info = StreamSniffer.parsePlaylist(playlistUrl, mediaHeaders, m3u8);
-                if (info == null || hasImageObfuscatedFmp4(playlistUrl, m3u8, mediaHeaders)) {
-                    if (info != null && health != null) health.markUrlDead(playlistUrl);
+                if (info == null) {
                     return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
                         false, System.currentTimeMillis() - start);
+                }
+                // Segments are PNG-wrapped and XOR-scrambled; StripPrefixDataSource unwraps them.
+                // Upload gaps come back as a bare PNG, so sample the timeline and refuse gapped titles.
+                if (hasImageObfuscatedFmp4(playlistUrl, m3u8, mediaHeaders)
+                        && countMissingSegments(playlistUrl, m3u8, mediaHeaders, 8) != 0) {
+                    if (health != null) health.markUrlDead(playlistUrl);
+                    return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
+                        FetchResult.Status.UNVERIFIED, System.currentTimeMillis() - start);
                 }
                 if (hintedH > info.effectiveHeight()) {
                     info = info.withHints("", hintedH);
@@ -278,6 +303,72 @@ final class StreamBackend {
             } catch (IOException e) {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
                     true, System.currentTimeMillis() - start);
+            }
+        }
+
+        /**
+         * Samples segments across the main video and audio playlists. Returns how many were
+         * bare PNG wrappers (missing media), or -1 when the playlists could not be checked.
+         */
+        static int countMissingSegments(String masterUrl, String masterM3u8, Map<String, String> headers, int samples) {
+            List<String> playlists = new ArrayList<>();
+            for (String rawLine : masterM3u8.split("\n")) {
+                String line = rawLine.trim();
+                if (line.startsWith("#EXT-X-MEDIA:") && line.contains("TYPE=AUDIO")) {
+                    Matcher m = Pattern.compile("URI=\"([^\"]+)\"").matcher(line);
+                    if (m.find() && playlists.size() < 3) playlists.add(m.group(1));
+                } else if (!line.isEmpty() && !line.startsWith("#") && playlists.stream().noneMatch(line::equals)) {
+                    playlists.add(0, line);
+                }
+            }
+            int missing = 0;
+            long deadline = System.currentTimeMillis() + 5000L;
+            try {
+                for (String ref : playlists) {
+                    if (System.currentTimeMillis() > deadline) return -1;
+                    String playlistUrl = new URL(new URL(masterUrl), ref).toString();
+                    String body = httpGet(playlistUrl, headers, 2500, 3500, 1 << 20);
+                    List<String> segments = new ArrayList<>();
+                    for (String rawLine : body.split("\n")) {
+                        String line = rawLine.trim();
+                        if (!line.isEmpty() && !line.startsWith("#")) segments.add(new URL(new URL(playlistUrl), line).toString());
+                    }
+                    if (segments.isEmpty()) return -1;
+                    int count = Math.min(samples, segments.size());
+                    for (int i = 0; i < count; i++) {
+                        String seg = segments.get((int) ((long) i * (segments.size() - 1) / Math.max(1, count - 1)));
+                        long size = remoteSize(seg, headers);
+                        if (size < 0) return -1;
+                        // One gap is enough to refuse the title; stop probing.
+                        if (size <= 4096) return ++missing;
+                    }
+                }
+            } catch (IOException e) {
+                return -1;
+            }
+            return missing;
+        }
+
+        private static long remoteSize(String url, Map<String, String> headers) {
+            HttpURLConnection conn = null;
+            try {
+                conn = (HttpURLConnection) new URL(url).openConnection();
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(3000);
+                conn.setRequestProperty("Range", "bytes=0-0");
+                for (Map.Entry<String, String> e : headers.entrySet()) conn.setRequestProperty(e.getKey(), e.getValue());
+                int code = conn.getResponseCode();
+                if (code == 206) {
+                    String range = conn.getHeaderField("Content-Range");
+                    int slash = range != null ? range.lastIndexOf('/') : -1;
+                    if (slash > 0) return Long.parseLong(range.substring(slash + 1).trim());
+                }
+                if (code == 200) return conn.getContentLengthLong();
+                return -1L;
+            } catch (Exception e) {
+                return -1L;
+            } finally {
+                if (conn != null) conn.disconnect();
             }
         }
 
@@ -479,8 +570,46 @@ final class StreamBackend {
             }
         }
 
+        private static final Pattern RATE_LIMIT_RE = Pattern.compile(
+            "(?i)(?:rate[ _-]?limit|too many requests?|demasiados[ _]pedidos|retry after)");
+
+        /** A listing whose only entries are a "Rate Limit / Retry after N minutes" placeholder. */
+        static boolean isRateLimitListing(String json) {
+            Map<String, Object> root = MiniJson.asObject(MiniJson.parse(json));
+            List<Object> streams = root == null ? null : MiniJson.asArray(root.get("streams"));
+            if (streams == null || streams.isEmpty()) return false;
+            for (Object item : streams) {
+                Map<String, Object> st = MiniJson.asObject(item);
+                if (st == null) return false;
+                String text = MiniJson.str(st, "name") + " " + MiniJson.str(st, "title") + " " + MiniJson.str(st, "description");
+                if (!RATE_LIMIT_RE.matcher(text).find()) return false;
+            }
+            return true;
+        }
+
         static boolean isMovieJunkCandidate(RawStremioCandidate c) {
-            return c != null && c.releaseLabel != null && MOVIE_JUNK_RE.matcher(c.releaseLabel).find();
+            return isMovieJunkCandidate(c, null);
+        }
+
+        private static final Pattern STATED_RUNTIME_RE = Pattern.compile(
+            "(?i)\\b(\\d{1,2})\\s*hours?\\s+(\\d{1,2})\\s*minutes?\\b");
+        private static final Pattern FIRST_EPISODE_RE = Pattern.compile("(?i)\\bs0?1\\s*e0?1\\b");
+
+        /**
+         * kisskh (via Yastream) files every film as "Title S01E01 · 1 hours 58 minutes". Keep such a
+         * label when it is episode one and its stated running time matches the film's runtime.
+         */
+        static boolean isMovieJunkCandidate(RawStremioCandidate c, MediaIdentity id) {
+            if (c == null || c.releaseLabel == null || !MOVIE_JUNK_RE.matcher(c.releaseLabel).find()) return false;
+            if (id == null || id.runtimeMinutes <= 0 || !FIRST_EPISODE_RE.matcher(c.releaseLabel).find()) return true;
+            Matcher m = STATED_RUNTIME_RE.matcher(c.releaseLabel);
+            if (!m.find()) return true;
+            int minutes = Integer.parseInt(m.group(1)) * 60 + Integer.parseInt(m.group(2));
+            if (minutes < 40) return true;
+            // Any other junk word (trailer, sample) still rejects it.
+            String rest = STATED_RUNTIME_RE.matcher(FIRST_EPISODE_RE.matcher(c.releaseLabel).replaceAll(" ")).replaceAll(" ");
+            if (MOVIE_JUNK_RE.matcher(rest).find()) return true;
+            return Math.abs(minutes - id.runtimeMinutes) > Math.max(8, id.runtimeMinutes / 10);
         }
 
         /** Returns +1 if text explicitly matches S<season>E<episode>, -1 if it names a different episode, 0 if untagged/pack. */
@@ -543,7 +672,7 @@ final class StreamBackend {
                         StreamSniffer.HeadInfo hi = (StreamSniffer.HeadInfo) pair[1];
                         if (hi == null) continue;
                         String ctl = hi.contentType.toLowerCase(Locale.ROOT);
-                        if (hi.status >= 400 || ctl.contains("zip") || ctl.contains("rar") || ctl.contains("html")) {
+                        if (hi.status == 404 || hi.status == 410 || ctl.contains("zip") || ctl.contains("rar") || ctl.contains("html")) {
                             dropUrls.add(orig.url);
                             continue;
                         }
@@ -590,6 +719,19 @@ final class StreamBackend {
             return out;
         }
 
+        // A cold listing can time out while its upstream source search finishes.
+        // Retry only that provider, once, leaving time for media verification.
+        static String fetchListing(String url, boolean movie, int readMs) throws IOException {
+            long started = System.nanoTime();
+            try {
+                return httpGet(url, null, 3500, readMs, 524288);
+            } catch (java.net.SocketTimeoutException slow) {
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+                if (!movie || Thread.currentThread().isInterrupted() || elapsed >= 10000L) throw slow;
+                return httpGet(url, null, 1500, (int) Math.min(3200L, 11000L - elapsed), 524288);
+            }
+        }
+
         @Override public FetchResult resolve(MediaIdentity id, ProviderHealth health, ExecutorService verifyPool) {
             long start = System.currentTimeMillis();
             String stremioId = id.stremioId();
@@ -597,21 +739,30 @@ final class StreamBackend {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(), false, 0L);
             }
             String url = spec.baseUrl + "/stream/" + id.mediaType + "/" + stremioId + ".json";
+            StreamSniffer.refreshPixeldrainQuota();
             try {
-                String json = httpGet(url, null, 3500, 7500, 524288);
+                String json = spec.listingTimeoutMs > 0
+                    ? httpGet(url, null, 3500, spec.listingTimeoutMs, 524288)
+                    : fetchListing(url, !id.isSeries(), 7500);
                 if (json.isEmpty()) {
                     return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
                         false, System.currentTimeMillis() - start);
                 }
                 List<RawStremioCandidate> raw = parseStremioStreams(json, spec.name);
+                if (raw.isEmpty() && isRateLimitListing(json)) {
+                    System.out.println("Freedooom provider " + spec.name + " is rate limiting this network");
+                    return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
+                        true, System.currentTimeMillis() - start);
+                }
                 if (raw.isEmpty()) {
                     return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
                         false, System.currentTimeMillis() - start);
                 }
+                refreshStaleMirrors(url, raw);
                 // Pre-rank raw candidates by requested/original audio + 4K quality so we verify the best mirrors first!
                 List<RawStremioCandidate> filtered = new ArrayList<>();
                 for (RawStremioCandidate c : raw) {
-                    if (!id.isSeries() && isMovieJunkCandidate(c)) continue;
+                    if (!id.isSeries() && isMovieJunkCandidate(c, id)) continue;
                     if ("archive-index".equals(spec.id) && !matchesArchiveFile(c.url, id)) continue;
                     if (id.isSeries() && id.hasEpisode() && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == -1) {
                         continue;
@@ -622,23 +773,22 @@ final class StreamBackend {
                     filtered.add(c);
                 }
                 filtered = disambiguateBulkSeriesCandidates(filtered, id, verifyPool);
-                filtered.sort((a, b) -> Integer.compare(preScore(b, id), preScore(a, id)));
+                filtered.sort(probeOrder(id));
 
-                // Always reserve up to 5 parallel verify slots for 4K/2160p releases whose exact dims & audio live inside MKV/MP4 headers
-                List<RawStremioCandidate> toVerify = new ArrayList<>();
-                int fourKReserved = 0;
+                List<RawStremioCandidate> toVerify = uhdMirrors(filtered, 5);
+                // Leave a slot in the first probe group for the best remaining HD
+                // candidate before reserving further slots for multi-audio mirrors.
                 for (RawStremioCandidate c : filtered) {
-                    if (fourKReserved >= 5) break;
-                    if (c.heightHint >= 2160) {
+                    if (probeTier(c) == 3 && !toVerify.contains(c)) {
                         toVerify.add(c);
-                        fourKReserved++;
+                        break;
                     }
                 }
                 // Multi-audio labels often list only the default dub. Probe the container
                 // before rejecting an HD mirror for missing the requested track.
                 for (RawStremioCandidate c : filtered) {
                     if (toVerify.size() >= 8) break;
-                    if (c.heightHint >= 1080 && c.releaseLabel.toLowerCase(Locale.ROOT).contains("multi")
+                    if (probeTier(c) == 3 && c.releaseLabel.toLowerCase(Locale.ROOT).contains("multi")
                             && !toVerify.contains(c)) toVerify.add(c);
                 }
                 if (id.isSeries() && id.hasEpisode()) {
@@ -662,28 +812,39 @@ final class StreamBackend {
                 if (verifyPool != null && toVerify.size() > 1) {
                     ExecutorCompletionService<VerifiedCandidate> ecs = new ExecutorCompletionService<>(verifyPool);
                     List<Future<VerifiedCandidate>> futures = new ArrayList<>(toVerify.size());
-                    for (RawStremioCandidate c : toVerify) {
-                        futures.add(ecs.submit(() -> new VerifiedCandidate(verifyCandidate(c, id, spec, health), c.subtitles)));
-                    }
-                    long deadline = System.currentTimeMillis() + 8000L;
+                    // R2 throttles bursts. Give the UHD mirrors and one backup a head start
+                    // before probing lower resolutions on the same storage service.
+                    int initial = initialProbeCount(toVerify);
+                    long started = System.currentTimeMillis();
+                    // Return completed probes before the outer resolver expires, even
+                    // when a slow listing consumed most of the search window.
+                    long budget = Math.max(13000L, spec.listingTimeoutMs + 4000L);
+                    long deadline = id.isSeries() ? started + 8000L : Math.min(started + 8000L, start + budget);
                     long earlyCutDeadline = 0L;
                     int done = 0;
                     try {
-                        while (done < futures.size()) {
+                        while (done < toVerify.size()) {
                             long now = System.currentTimeMillis();
-                            long target = earlyCutDeadline > 0L ? Math.min(deadline, earlyCutDeadline) : deadline;
-                            long waitMs = target - now;
-                            if (waitMs <= 0L) break;
-                            Future<VerifiedCandidate> f = ecs.poll(waitMs, TimeUnit.MILLISECONDS);
-                            if (f == null) break;
+                            if (now >= deadline || (earlyCutDeadline > 0 && now >= earlyCutDeadline)) break;
+                            boolean staging = now < started + 1800L && done < initial;
+                            int limit = staging ? initial : toVerify.size();
+                            if (earlyCutDeadline > 0) limit = futures.size();
+                            while (futures.size() < limit) {
+                                RawStremioCandidate c = toVerify.get(futures.size());
+                                futures.add(ecs.submit(() -> new VerifiedCandidate(verifyCandidate(c, id, spec, health), c.subtitles)));
+                            }
+                            if (done == futures.size()) break;
+                            long target = earlyCutDeadline > 0 ? Math.min(deadline, earlyCutDeadline)
+                                : staging && initial < toVerify.size() ? started + 1800L : deadline;
+                            Future<VerifiedCandidate> f = ecs.poll(target - now, TimeUnit.MILLISECONDS);
+                            if (f == null) continue;
                             done++;
                             try {
                                 VerifiedCandidate vc = f.get();
                                 if (vc != null && vc.info != null) {
                                     verified.add(vc.info);
                                     subs.addAll(vc.subtitles);
-                                    if (vc.info.isVerified4K() && vc.info.seekable
-                                            && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage) == StreamSniffer.AudioEvidence.CONFIRMED
+                                    if (vc.info.idealFor(id.requestedLanguage, id.originalLanguage)
                                             && earlyCutDeadline == 0L) {
                                         // Container-verified seekable 4K with confirmed audio arrived: brief 150ms sibling grace then return!
                                         earlyCutDeadline = System.currentTimeMillis() + 150L;
@@ -708,15 +869,99 @@ final class StreamBackend {
                         }
                     }
                 }
-                return new FetchResult(spec.id, spec.name, verified, subs, false, System.currentTimeMillis() - start);
+                return new FetchResult(spec.id, spec.name, verified, subs,
+                    verified.isEmpty() && !toVerify.isEmpty() ? FetchResult.Status.UNVERIFIED : FetchResult.Status.OK,
+                    System.currentTimeMillis() - start);
             } catch (java.net.SocketTimeoutException ste) {
                 // Slow per-title upstream miss should not trip global provider cooldown for healthy titles
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                    false, System.currentTimeMillis() - start);
+                    FetchResult.Status.TIMEOUT, System.currentTimeMillis() - start);
             } catch (IOException e) {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
                     true, System.currentTimeMillis() - start);
             }
+        }
+
+        private static final Pattern SIGNED_AT = Pattern.compile("[?&]X-Amz-Date=([0-9]{8}T[0-9]{6}Z)(?:&|$)");
+        private static final Pattern SIGNED_TTL = Pattern.compile("[?&]X-Amz-Expires=([0-9]{1,7})(?:&|$)");
+        private static final java.time.format.DateTimeFormatter SIGNED_TIME =
+            java.time.format.DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmssX", Locale.ROOT);
+
+        static long expirySeconds(String url) {
+            Matcher date = SIGNED_AT.matcher(url);
+            Matcher ttl = SIGNED_TTL.matcher(url);
+            if (!date.find() || !ttl.find()) return Long.MAX_VALUE;
+            try {
+                return java.time.Instant.from(SIGNED_TIME.parse(date.group(1))).getEpochSecond()
+                    + Long.parseLong(ttl.group(1));
+            } catch (java.time.DateTimeException invalid) {
+                return Long.MAX_VALUE;
+            }
+        }
+
+        // A cached listing can contain expired links at any resolution. Ask once for
+        // an updated listing, retaining the original mirrors if the refresh is incomplete.
+        private void refreshStaleMirrors(String url, List<RawStremioCandidate> raw) {
+            long now = System.currentTimeMillis() / 1000L;
+            boolean stale = false;
+            for (RawStremioCandidate c : raw) {
+                if (expirySeconds(c.url) <= now) {
+                    stale = true;
+                    break;
+                }
+            }
+            if (!stale || Thread.currentThread().isInterrupted()) return;
+            try {
+                String json = httpGet(url, Collections.singletonMap("Cache-Control", "no-cache"), 1500, 2000, 524288);
+                Set<String> seen = new LinkedHashSet<>();
+                for (RawStremioCandidate c : raw) seen.add(c.url);
+                for (RawStremioCandidate c : parseStremioStreams(json, spec.name)) {
+                    if (seen.add(c.url)) raw.add(c);
+                }
+            } catch (IOException ignored) {
+                // Keep the first response.
+            }
+            raw.removeIf(c -> expirySeconds(c.url) <= now);
+        }
+
+        // Take one UHD candidate per host before spending the remaining slots on
+        // alternate encodes. A single slow host must not crowd out other mirrors.
+        static List<RawStremioCandidate> uhdMirrors(List<RawStremioCandidate> ranked, int limit) {
+            Set<String> hosts = new LinkedHashSet<>();
+            List<RawStremioCandidate> result = new ArrayList<>();
+            for (RawStremioCandidate c : ranked) {
+                if (result.size() >= limit) break;
+                if (c.heightHint >= 2160 && probeTier(c) == 3 && hosts.add(safeHost(c.url).toLowerCase(Locale.ROOT))) result.add(c);
+            }
+            for (RawStremioCandidate c : ranked) {
+                if (result.size() >= limit) break;
+                if (c.heightHint >= 2160 && probeTier(c) == 3 && !result.contains(c)) result.add(c);
+            }
+            return result;
+        }
+
+        static int initialProbeCount(List<RawStremioCandidate> candidates) {
+            int uhd = 0;
+            boolean r2 = false;
+            for (RawStremioCandidate c : candidates) {
+                if (c.heightHint < 2160) break;
+                uhd++;
+                if (safeHost(c.url).toLowerCase(Locale.ROOT).endsWith(".r2.cloudflarestorage.com")) r2 = true;
+            }
+            return r2 ? Math.min(uhd + 1, candidates.size()) : candidates.size();
+        }
+
+        // Provider text is a hint. Reserve scarce probes for potentially usable files
+        // even when a below-minimum release explicitly advertises the right audio.
+        private static int probeTier(RawStremioCandidate candidate) {
+            if (StreamSniffer.isKnownUnseekableUrl(candidate.url)) return 0;
+            if (candidate.heightHint >= 1080) return 3;
+            return candidate.heightHint <= 0 ? 2 : 1;
+        }
+
+        static java.util.Comparator<RawStremioCandidate> probeOrder(MediaIdentity id) {
+            return java.util.Comparator.comparingInt(StremioProvider::probeTier)
+                .thenComparingInt(c -> preScore(c, id)).reversed();
         }
 
         private static int preScore(RawStremioCandidate c, MediaIdentity id) {
@@ -747,22 +992,9 @@ final class StreamBackend {
         /** Merges probed container/manifest truth with Stremio text hints without ever letting untrusted labels override verified container tracks. */
         static StreamSniffer.StreamInfo mergeVerifiedWithHints(StreamSniffer.StreamInfo probed, RawStremioCandidate c, Spec spec) {
             if (probed == null) return null;
-            boolean containerHasAudio = !probed.audioLanguages.isEmpty();
-            boolean containerHasDims = probed.maxWidth > 0 || probed.maxHeight > 0;
-            int hintHeight = containerHasDims ? 0 : c.heightHint;
-            List<String> hintLangs = containerHasAudio ? Collections.emptyList() : c.audioLanguages;
-            String bestLabel = (probed.releaseLabel != null && !probed.releaseLabel.isEmpty())
-                ? probed.releaseLabel : c.releaseLabel;
-            long bestSize = Math.max(probed.fileSizeBytes, c.fileSizeBytes);
-            StreamSniffer.StreamInfo merged = probed;
-            if (hintHeight > 0 || !hintLangs.isEmpty()) {
-                StreamSniffer.StreamInfo meta = new StreamSniffer.StreamInfo(
-                    probed.url, c.headers, 0, hintHeight, 0L, probed.masterPlaylist,
-                    hintLangs, Collections.emptyList(), spec.name, "",
-                    probed.hls, probed.dash, spec.id, bestLabel, bestSize, false, probed.seekable);
-                merged = probed.merge(meta);
-            }
-            return merged.withProvider(spec.id, spec.name, bestLabel, bestSize);
+            StreamSniffer.StreamInfo merged = probed.withHints(String.join(" ", c.audioLanguages), c.heightHint);
+            String label = probed.releaseLabel.isEmpty() ? c.releaseLabel : probed.releaseLabel;
+            return merged.withProvider(spec.id, spec.name, label, Math.max(probed.fileSizeBytes, c.fileSizeBytes));
         }
 
         private static StreamSniffer.StreamInfo verifyCandidate(RawStremioCandidate c, Spec spec, ProviderHealth health) {
@@ -830,14 +1062,7 @@ final class StreamBackend {
                         // A failed probe may just be a timeout. Only playback failures blacklist a URL.
                         continue;
                     }
-                    StreamSniffer.StreamInfo merged = probed;
-                    if (c.heightHint > 0 || !c.audioLanguages.isEmpty()) {
-                        StreamSniffer.StreamInfo meta = new StreamSniffer.StreamInfo(
-                            probed.url, headers, 0, c.heightHint, 0L, probed.masterPlaylist,
-                            c.audioLanguages, Collections.emptyList(), spec.name, "", true, false,
-                            spec.id, c.releaseLabel, 0L);
-                        merged = probed.merge(meta);
-                    }
+                    StreamSniffer.StreamInfo merged = probed.withHints(String.join(" ", c.audioLanguages), c.heightHint);
                     verified.add(merged.withProvider(spec.id, spec.name, c.releaseLabel, 0L));
                 }
                 return new FetchResult(spec.id, spec.name, verified, Collections.emptyList(),
@@ -865,6 +1090,80 @@ final class StreamBackend {
             }
         }
 
+        // Since December 2026 the page ships empty m3u8_url fields plus a "k" object.
+        // The player finds n <= m where sha256(s + n) == c, derives
+        // key = sha256(s + ":" + n + ":" + PATCH_SECRET), and XORs b with
+        // sha256(key || uint32be(counter)) blocks. The plaintext is a JSON list of
+        // [["p", field, ...], value] patches applied to window.__PA_PLAY__.
+        static final String PATCH_SECRET = "f7329be5140bfa12d1865b74cb5b39a310bf83344e86a977dce89065d549f926";
+
+        /** Decrypts the page's "k" payload into its patch list, or returns null when it cannot. */
+        static List<Object> decryptPatches(Map<String, Object> k) {
+            if (k == null || MiniJson.numInt(k, "v", 0) != 2) return null;
+            String salt = MiniJson.str(k, "s");
+            String challenge = MiniJson.str(k, "c").toLowerCase(Locale.ROOT);
+            long max = Math.min(MiniJson.numLong(k, "m", 0L), 5_000_000L);
+            String b64 = MiniJson.str(k, "b");
+            if (salt.isEmpty() || challenge.length() != 64 || b64.isEmpty() || max <= 0L) return null;
+            try {
+                java.security.MessageDigest sha = java.security.MessageDigest.getInstance("SHA-256");
+                byte[] target = new byte[32];
+                for (int i = 0; i < 32; i++) {
+                    target[i] = (byte) Integer.parseInt(challenge.substring(i * 2, i * 2 + 2), 16);
+                }
+                byte[] saltBytes = salt.getBytes(StandardCharsets.UTF_8);
+                long nonce = -1L;
+                for (long n = 0; n <= max; n++) {
+                    sha.update(saltBytes);
+                    sha.update(Long.toString(n).getBytes(StandardCharsets.US_ASCII));
+                    if (java.security.MessageDigest.isEqual(sha.digest(), target)) { nonce = n; break; }
+                }
+                if (nonce < 0L) return null;
+                byte[] key = sha.digest((salt + ":" + nonce + ":" + PATCH_SECRET).getBytes(StandardCharsets.UTF_8));
+                byte[] data = Base64.getDecoder().decode(b64);
+                byte[] block = new byte[36];
+                System.arraycopy(key, 0, block, 0, 32);
+                for (int off = 0, counter = 0; off < data.length; off += 32, counter++) {
+                    block[32] = (byte) (counter >>> 24);
+                    block[33] = (byte) (counter >>> 16);
+                    block[34] = (byte) (counter >>> 8);
+                    block[35] = (byte) counter;
+                    byte[] ks = sha.digest(block);
+                    for (int i = 0; i < 32 && off + i < data.length; i++) data[off + i] ^= ks[i];
+                }
+                return MiniJson.asArray(MiniJson.parse(new String(data, StandardCharsets.UTF_8)));
+            } catch (Exception e) {
+                return null;
+            }
+        }
+
+        /** Applies decrypted [["p", key, index...], value] patches to the page's play object. */
+        static void applySealedPatches(Map<String, Object> root) {
+            List<Object> patches = decryptPatches(MiniJson.asObject(root.get("k")));
+            if (patches == null) return;
+            for (Object item : patches) {
+                List<Object> patch = MiniJson.asArray(item);
+                List<Object> path = patch != null && patch.size() == 2 ? MiniJson.asArray(patch.get(0)) : null;
+                if (path == null || path.size() < 2 || !"p".equals(path.get(0))) continue;
+                Object node = root;
+                for (int i = 1; i < path.size() - 1 && node != null; i++) {
+                    Object step = path.get(i);
+                    if (step instanceof String && node instanceof Map) {
+                        node = ((Map<?, ?>) node).get(step);
+                    } else if (step instanceof Number && node instanceof List) {
+                        int idx = ((Number) step).intValue();
+                        List<?> list = (List<?>) node;
+                        node = idx >= 0 && idx < list.size() ? list.get(idx) : null;
+                    } else {
+                        node = null;
+                    }
+                }
+                Object last = path.get(path.size() - 1);
+                Map<String, Object> target = MiniJson.asObject(node);
+                if (target != null && last instanceof String) target.put((String) last, patch.get(1));
+            }
+        }
+
         static List<RawStremioCandidate> parseVegaPlayHtml(String html, String providerName, Map<String, String> headers) {
             List<RawStremioCandidate> out = new ArrayList<>();
             if (html == null || html.isEmpty()) return out;
@@ -873,6 +1172,7 @@ final class StreamBackend {
             Matcher pm = PLAY_JSON_RE.matcher(html);
             if (!pm.find()) return out;
             Map<String, Object> root = MiniJson.asObject(MiniJson.parse(pm.group(1)));
+            if (root != null) applySealedPatches(root);
             List<Object> streams = root != null ? MiniJson.asArray(root.get("streams")) : null;
             if (streams == null) return out;
             for (Object item : streams) {
@@ -1005,7 +1305,7 @@ final class StreamBackend {
                     }
                     eligible.add(c);
                 }
-                eligible.sort((a, b) -> Integer.compare(StremioProvider.preScore(b, id), StremioProvider.preScore(a, id)));
+                eligible.sort(StremioProvider.probeOrder(id));
                 List<RawStremioCandidate> toVerify = eligible.subList(0, Math.min(eligible.size(), 3));
                 List<StreamSniffer.StreamInfo> verified = new ArrayList<>();
                 if (verifyPool != null && toVerify.size() > 1) {
@@ -1014,7 +1314,7 @@ final class StreamBackend {
                         verifyTasks.add(() -> StremioProvider.verifyCandidate(c, id, spec, health));
                     }
                     try {
-                        for (Future<StreamSniffer.StreamInfo> f : verifyPool.invokeAll(verifyTasks, 3800L, TimeUnit.MILLISECONDS)) {
+                        for (Future<StreamSniffer.StreamInfo> f : verifyPool.invokeAll(verifyTasks, 7000L, TimeUnit.MILLISECONDS)) {
                             if (f.isDone() && !f.isCancelled()) {
                                 try {
                                     StreamSniffer.StreamInfo info = f.get();
@@ -1161,8 +1461,11 @@ final class StreamBackend {
                 if (w.length() >= 3 && !w.equals("the") && !w.equals("and") && !w.equals("part")) targetWords.add(w);
             }
             if (targetWords.isEmpty()) return false;
+            String joinedTarget = normTarget.replace(" ", "");
+            String joinedFile = normFile.replace(" ", "");
+            if (joinedTarget.length() >= 6 && joinedFile.contains(joinedTarget)) return false;
             for (String tw : targetWords) {
-                if ((" " + normFile + " ").contains(" " + tw + " ") || normFile.contains(tw)) return false;
+                if ((" " + normFile + " ").contains(" " + tw + " ")) return false;
             }
             // No target word matched: only reject if filename looks like a real titled movie (has a >= 4-letter non-tech word)
             for (String w : normFile.split(" ")) {

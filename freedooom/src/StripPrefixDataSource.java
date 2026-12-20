@@ -17,7 +17,8 @@ import java.util.Map;
  * used by some streaming CDNs so Media3 ExoPlayer plays those HLS segments natively.
  */
 final class StripPrefixDataSource implements DataSource {
-    private static final int PEEK_SIZE = 2048;
+    // Large enough to hold LE MOVIE's 2963-byte PNG wrapper plus the first media box.
+    private static final int PEEK_SIZE = 8192;
 
     static final class Factory implements DataSource.Factory {
         private final DataSource.Factory upstreamFactory;
@@ -34,6 +35,7 @@ final class StripPrefixDataSource implements DataSource {
     private int peekOffset;
     private int peekLen;
     private String overrideContentType;
+    private boolean xorPayload;
 
     StripPrefixDataSource(DataSource upstream) {
         this.upstream = upstream;
@@ -53,7 +55,9 @@ final class StripPrefixDataSource implements DataSource {
         if (offset < 0 || i + 4 > len) return false;
         return (data[i] == 'f' && data[i + 1] == 't' && data[i + 2] == 'y' && data[i + 3] == 'p')
             || (data[i] == 's' && data[i + 1] == 't' && data[i + 2] == 'y' && data[i + 3] == 'p')
-            || (data[i] == 'm' && data[i + 1] == 'o' && data[i + 2] == 'o' && data[i + 3] == 'f');
+            || (data[i] == 'm' && data[i + 1] == 'o' && data[i + 2] == 'o' && data[i + 3] == 'f')
+            // YaStream segments open with a segment index and are served as image/png.
+            || (data[i] == 's' && data[i + 1] == 'i' && data[i + 2] == 'd' && data[i + 3] == 'x');
     }
 
     private boolean isImageContentType() {
@@ -78,6 +82,7 @@ final class StripPrefixDataSource implements DataSource {
         peekOffset = 0;
         peekLen = 0;
         overrideContentType = null;
+        xorPayload = false;
 
         long length = upstream.open(dataSpec);
         // Only inspect from offset 0 (avoid disturbing mid-file byte-range seeks)
@@ -91,6 +96,22 @@ final class StripPrefixDataSource implements DataSource {
             if (n > 0) total += n;
         }
         if (total == 0) return length;
+
+        int scrambled = StreamSniffer.findScrambledPayload(buf, total, total < PEEK_SIZE);
+        if (scrambled == StreamSniffer.SCRAMBLED_EMPTY) {
+            // The provider serves a bare PNG where a segment was never uploaded.
+            // Fail the load so the player reports it instead of decoding an image.
+            throw new IOException("Segment missing from provider (empty PNG wrapper)");
+        }
+        if (scrambled > 0) {
+            for (int i = scrambled; i < total; i++) buf[i] ^= (byte) StreamSniffer.SCRAMBLE_XOR_KEY;
+            xorPayload = true;
+            overrideContentType = isTsAt(buf, scrambled, total) || (buf[scrambled] == 0x47) ? "video/mp2t" : "video/mp4";
+            peekBuf = buf;
+            peekOffset = scrambled;
+            peekLen = total;
+            return length != C.LENGTH_UNSET ? Math.max(0L, length - scrambled) : length;
+        }
 
         int skip = findMediaOffset(buf, total);
         if (skip > 0) {
@@ -117,7 +138,11 @@ final class StripPrefixDataSource implements DataSource {
             if (peekOffset >= peekLen) peekBuf = null;
             return avail;
         }
-        return upstream.read(buffer, offset, length);
+        int n = upstream.read(buffer, offset, length);
+        if (xorPayload && n > 0) {
+            for (int i = offset; i < offset + n; i++) buffer[i] ^= (byte) StreamSniffer.SCRAMBLE_XOR_KEY;
+        }
+        return n;
     }
 
     @Override public Uri getUri() {
@@ -141,6 +166,7 @@ final class StripPrefixDataSource implements DataSource {
         peekOffset = 0;
         peekLen = 0;
         overrideContentType = null;
+        xorPayload = false;
         upstream.close();
     }
 }

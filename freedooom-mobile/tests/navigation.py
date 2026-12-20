@@ -1,4 +1,4 @@
-"""Offline regression suite. Run with Playwright and Chromium installed."""
+"""Offline mobile regression suite. Run with Playwright and Chromium installed."""
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 import json, shutil
@@ -10,8 +10,10 @@ assert all((assets / m['poster']).is_file() for m in movies)
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=shutil.which('chromium'), args=['--no-sandbox'])
-    for w, scale in [(960, 2), (1280, 1), (1920, 1), (3840, 1)]:
-        page = browser.new_page(viewport=dict(width=w, height=w * 9 // 16), device_scale_factor=scale)
+    for w, h, scale, mobile in [(412, 915, 2, True), (844, 390, 2, True), (768, 1024, 1, False)]:
+        ctx = browser.new_context(viewport=dict(width=w, height=h), device_scale_factor=scale,
+                                  is_mobile=mobile, has_touch=True)
+        page = ctx.new_page()
         errors = []
         history = {}
         probes = []
@@ -43,6 +45,15 @@ with sync_playwright() as pw:
                 r.abort()
 
         page.route('**/*', route)
+
+        # 0. Corrupt localStorage must not lock the app on "Loading library…"
+        page.add_init_script("""() => {
+            if (!sessionStorage.corruptTested) {
+                sessionStorage.corruptTested = '1'
+                localStorage.saved = '{corrupt'
+                localStorage.origLangCache = '[bad'
+            }
+        }""")
         page.goto('https://movies.freedooom.invalid/')
         intercept = """() => {
             window.visits=[]
@@ -51,115 +62,86 @@ with sync_playwright() as pw:
             notifyAudio=lang=>audioChanges.push(lang)
         }"""
         page.evaluate(intercept)
-        page.wait_for_selector('.play')
+        page.wait_for_selector('.hero .play')
 
-        def keys(*seq):
-            for key in seq:
-                page.keyboard.press(key)
-
-        def focus():
-            return page.locator(':focus').inner_text()
-
-        # 1. Play-first Hero & Home rails (Watch free now, Indian cinema, Shows, Anime)
-        assert 'Play' in focus()
+        # 1. Play-first Hero, Home rails, fonts, and zero horizontal overflow
         assert page.locator('h2', has_text='Watch free now').count() == 1
         assert page.locator('h2', has_text='Shows').count() == 1
         assert page.locator('h2', has_text='Anime').count() == 1
         loaded_fonts = page.evaluate("() => document.fonts.ready.then(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family))")
         assert any('Plus Jakarta Sans' in f for f in loaded_fonts), loaded_fonts
         assert any('Inter' in f for f in loaded_fonts), loaded_fonts
+        overflow = page.evaluate("""() => [...document.querySelectorAll('body *')].filter(e => {
+            const r = e.getBoundingClientRect()
+            return r.width > 0 && r.right > innerWidth + 1 && !e.closest('.strip,.season-tabs,.row')
+        }).map(e => e.className || e.tagName).slice(0, 5)""")
+        assert not overflow, f'Horizontal overflow at {w}x{h}: {overflow}'
 
-        # The header is reachable in both directions, including the profile menu.
-        keys('ArrowUp', 'ArrowLeft', 'ArrowLeft')
-        assert page.locator('header .profile:focus').count() == 1
-        keys('Enter')
+        # 2. Profile sheet opens cleanly from topbar
+        page.locator('header .profile').click()
         assert page.get_by_role('dialog', name='My Freedooom').is_visible()
-        keys('Escape', 'ArrowRight', 'ArrowRight', 'ArrowDown', 'ArrowRight', 'Enter')
+        page.locator('.scrim:not([hidden]) footer button').click()
+
+        # 3. Hero Detail -> Preferred audio sheet (17 languages, cancel vs apply)
+        page.locator('.hero .info').click()
         assert page.locator('aside h1').inner_text() == 'RRR'
-        heights = page.evaluate("""() => ({
-            nav: document.querySelector('header button.current').getBoundingClientRect().height,
-            play: document.querySelector('aside > .row .play').getBoundingClientRect().height,
-            save: document.querySelector('aside > .row .save').getBoundingClientRect().height,
-            audio: document.querySelector('aside .tools .lang').getBoundingClientRect().height,
-        })""")
-        assert heights['play'] >= heights['save'] > heights['audio'], heights
-        assert heights['play'] > heights['nav'], heights
-        keys('ArrowDown', 'Enter')
+        page.locator('aside .lang').click()
         choices = page.get_by_role('dialog', name='Preferred audio')
         assert choices.is_visible()
-        assert choices.get_by_role('radio').count() == 11
-        assert focus() == 'Original (Telugu)'
-        keys('ArrowDown', 'ArrowDown', 'ArrowDown')
-        assert focus() == 'Hindi'
+        assert choices.get_by_role('radio').count() == 17
         assert choices.locator('[aria-checked=true]').inner_text() == 'Original (Telugu)'
-        assert page.evaluate("prefLang === 'Original' && localStorage.prefLang === 'Original'")
-        keys('Escape')
-        assert page.locator('aside .lang:focus').count() == 1
+        page.locator('.scrim:not([hidden]) footer button').click()
         assert page.evaluate("prefLang === 'Original' && audioChanges.length === 0")
-        keys('Enter', 'End')
-        assert focus() == 'French' and choices.locator('footer div').inner_text() == '11 of 11'
-        keys('Enter')
+        page.locator('aside .lang').click()
+        choices.get_by_role('radio', name='Italian').click()
         assert not choices.is_visible()
-        assert page.evaluate("prefLang === 'French' && localStorage.prefLang === 'French'")
-        keys('Enter')
-        assert focus() == 'French'
-        keys('Home', 'Enter', 'Escape')
+        assert page.evaluate("prefLang === 'Italian' && localStorage.prefLang === 'Italian'")
+        page.locator('aside .lang').click()
+        choices.get_by_role('radio', name='Original (Telugu)').click()
         assert page.evaluate("prefLang === 'Original'")
-        assert page.evaluate("audioChanges") == ['French', 'Original']
-        assert page.locator('.hero .info:focus').count() == 1
+        assert page.evaluate("audioChanges") == ['Italian', 'Original']
+        page.locator('aside .close').click()
 
-        # The focused cover gets a full-width preview and survives a visit to detail.
-        keys('ArrowDown', 'ArrowRight')
-        assert page.locator('.strip .spot:focus').count() == 1
-        selected = page.locator('.spot').get_attribute('aria-label')
-        keys('Enter', 'Escape')
-        assert page.locator('.spot:focus').get_attribute('aria-label') == selected
-        keys('ArrowDown', 'ArrowUp')
-        assert page.locator('.spot:focus').get_attribute('aria-label') == selected
-        keys('Escape')
-        assert page.locator('.hero .play:focus').count() == 1
-
-        # Open a movie from Indian cinema rail, save to My list, and check Play-first detail (no website grid shown!)
+        # 4. Open a movie from rail, save to My list, verify More options sheet
         page.get_by_role('button', name='Vikram 2022').first.click()
         assert page.locator('aside').is_visible()
         assert page.locator('aside h1').inner_text() == 'Vikram'
-        assert page.locator('aside .sources').is_hidden()
         assert page.locator('aside .change').inner_text() == 'More options'
-        keys('ArrowRight', 'Enter')
-        assert 'In my list' in focus()
+        page.locator('aside .save').click()
+        assert 'In my list' in page.locator('aside .save').inner_text()
         page.evaluate('goBack()')
 
-        # 2. Languages -> Telugu offline selection + Back focus restore
-        page.locator('header button', has_text='Languages').click()
-        assert focus() == 'Telugu', focus()
-        keys('Enter')
+        # 5. Discover -> Languages -> Telugu offline selection -> Back
+        page.locator('nav.tabs button', has_text='Discover').click()
+        page.locator('.category', has_text='Telugu').click()
         page.wait_for_selector('text=Offline selection')
         assert page.locator('.grid button').count() == 7
         page.evaluate('goBack()')
-        assert focus() == 'Telugu'
-        page.evaluate('goBack()')
-        assert page.locator('.hero').count() == 1 and not page.locator('.grid').count()
+        assert page.locator('.category', has_text='Telugu').is_visible()
 
-        # 3. My list -> Play goes directly to Auto (direct backend resolver)
-        page.locator('header button', has_text='My list').click()
+        # 6. My list -> Play goes directly to Auto
+        page.locator('nav.tabs button', has_text='My list').click()
         assert page.locator('.poster').count() == 1
-        keys('Enter', 'Enter')
+        page.locator('.poster').first.click()
+        page.locator('aside .play').click()
         assert page.evaluate('visits.length===1 && visits[0][0]==="Auto" && visits[0][2]==="Vikram"')
-        page.evaluate('restoreSource()')
-        assert 'Play' in focus()
-        page.evaluate('goBack()')
+        page.evaluate('restoreSource();goBack()')
 
-        # 4. Combined Search (Movies + Shows + Anime)
-        page.locator('header button', has_text='Search').click()
-        page.locator('input').fill('One Piece')
+        # 7. More options manual site override persists, and playing a series episode does NOT reset it to Auto!
+        page.locator('nav.tabs button', has_text='Home').click()
+        page.locator('.hero .info').click()
+        page.locator('aside .change').click()
+        page.locator('.scrim:not([hidden]) .choices button', has_text='7Movies').click()
+        assert page.evaluate('visits[visits.length-1][0]==="7Movies" && preferred==="7Movies"')
+        page.evaluate('restoreSource();goBack()')
+
+        # 8. Combined Search (Movies + Shows + Anime) + Series Detail
+        page.locator('nav.tabs button', has_text='Search').click()
+        page.locator('.page input').fill('One Piece')
         page.wait_for_selector('text=Search offline')
-        # Must show BOTH One Piece (1999 anime) AND One Piece (Live Action, 2023) without colliding!
         assert page.locator('.poster').count() == 2
-        keys('ArrowDown')
-        assert page.locator('.grid .poster:first-child:focus').count() == 1
 
-        if w == 1920:
-            # 5. Series Detail Screen: Season tabs, separate Specials tab, skipping recaps/specials/future in Next Episode
+        if w == 412:
             op_meta = {
                 'meta': {
                     'id': 'tt0388629',
@@ -181,53 +163,19 @@ with sync_playwright() as pw:
             page.locator('.season-tabs button', has_text='Specials').wait_for(timeout=3000)
             assert page.locator('.season-tabs button', has_text='Season 1').count() == 1
             assert page.locator('.season-tabs button', has_text='Specials').count() == 1
-            keys('ArrowDown', 'ArrowDown')
-            assert focus() == 'Season 1', focus()
-            keys('ArrowDown')
-            assert 'I am Luffy!' in focus()
-            keys('ArrowUp')
-            assert focus() == 'Season 1'
-            # Playing S1 E1 must compute Next Episode = S1 E3 (skipping S1 E2 Recap and S0 Specials and S2 Future!)
-            page.locator('aside .play').click()
+            # Playing episode S1 E1 must compute Next Episode = S1 E3 and MUST NOT overwrite preferred='7Movies'
+            page.locator('.ep-card').first.click()
             last_visit = page.evaluate('visits[visits.length - 1]')
             assert last_visit[0] == 'Auto' and last_visit[3]['type'] == 'series'
             assert last_visit[3]['season'] == 1 and last_visit[3]['episode'] == 1
             assert last_visit[3]['nextSeason'] == 1 and last_visit[3]['nextEpisode'] == 3, last_visit[3]
+            assert page.evaluate('preferred === "7Movies" && localStorage.movieSite === "7Movies"'), 'Episode playback overwrote movieSite!'
             page.evaluate('goBack()')
 
-            # Regional Wikipedia release batch test
-            year = page.evaluate('new Date().getFullYear()')
-            rows = ''.join(f'<tr><td><i>Film{i}</i></td></tr>' for i in range(13))
-            page.route('**/releases?*', lambda r: r.fulfill(body=rows))
+        # Reset preferred back to Auto for remaining tests
+        page.evaluate("preferred = localStorage.movieSite = 'Auto'")
 
-            def results(r):
-                name = r.request.url.split('search=')[-1].split('.')[0]
-                r.fulfill(json={'metas': [dict(name=name, id='tt1234567',
-                    releaseInfo=year if name == 'Film12' else year - 1)]})
-
-            page.route('**/search=Film*.json', results)
-            page.locator('header button', has_text='Languages').click()
-            page.get_by_role('button', name='Telugu', exact=True).click()
-            more = page.get_by_role('button', name='Load more')
-            more.wait_for(timeout=3000)
-            more.click()
-            page.get_by_role('button', name=f'Film12 {year}').wait_for(timeout=3000)
-            assert page.locator('.grid button').count() == 8
-            assert not more.is_visible()
-            page.evaluate('goBack();goBack()')
-        else:
-            page.evaluate('goBack()')
-
-        # 6. Hero Play + More options (manual override) + Back focus restore
-        page.locator('.hero .play').click()
-        assert page.evaluate('visits[visits.length-1][0]==="Auto" && visits[visits.length-1][2]==="RRR"')
-        page.evaluate('restoreSource(true)')
-        assert focus() == 'Auto' and 'Direct backends' in page.locator('aside small').inner_text()
-        page.locator('aside .sources button', has_text='7Movies').click()
-        assert page.evaluate('visits[visits.length-1][0]==="7Movies" && visits[visits.length-1][2]==="RRR"')
-        page.evaluate('restoreSource();goBack()')
-
-        # 7. Leaving details before async IMDb lookup resolves must NEVER launch playback
+        # 9. Leaving details before async IMDb lookup resolves must NEVER launch playback
         visits_before = page.evaluate('visits.length')
         page.evaluate("""() => {
           const original=get
@@ -237,8 +185,9 @@ with sync_playwright() as pw:
         }""")
         assert page.evaluate('visits.length') == visits_before and not probes
 
-        # 8. FMHY Providers directory stays manual & filterable
-        page.locator('header button', has_text='Providers').click()
+        # 10. FMHY Providers directory via Profile sheet
+        page.locator('header .profile').click()
+        page.locator('.scrim:not([hidden]) .choices button', has_text='Providers').click()
         page.locator('.entries button').first.wait_for()
         assert page.locator('.entries button').count() == 12
         page.get_by_role('button', name='Next', exact=True).click()
@@ -249,7 +198,7 @@ with sync_playwright() as pw:
         page.get_by_placeholder('Find a site').fill('not-a-provider')
         assert 'No sites' in page.locator('.directory output').inner_text()
 
-        # 9. Self-contained progress persists across restart for direct movies, search-only movies, AND isolated One Piece 1999 vs 2023 + Next Episodes!
+        # 11. Progress persistence: Continue Watching + Next Episodes rail
         history['tt1727587'] = dict(seconds=127, duration=900, updated=10)
         history['movie:tt20850406'] = dict(
             seconds=1420, duration=9600, updated=30, completed=False,
@@ -269,24 +218,18 @@ with sync_playwright() as pw:
         )
         page.reload()
         page.wait_for_selector('.watching')
-        # Search-only Sita Ramam + One Piece 2023 + Sintel all appear in Continue Watching
         assert page.locator('.watching button').count() == 3
         assert 'Sita Ramam' in page.locator('.watching button').first.get_attribute('aria-label')
-        # Completed One Piece 1999 S1 E12 produces Next Episodes rail with S1 E13 (isolated from 2023 live action!)
         assert page.locator('.next-eps button').count() == 1
         assert 'S1 E13' in page.locator('.next-eps button').first.inner_text()
-
-        # Verify Sintel resume & clearing progress restores focus cleanly
         page.locator('.watching button[aria-label="Sintel 2010"]').click()
         assert page.locator('aside .restart').is_visible()
         assert page.locator('aside .play').inner_text() == 'Resume 2:07'
-        page.evaluate('nativeProgress("tt1727587",141);goBack()')
-        assert page.locator('.watching button:focus').count() == 1
-        page.evaluate('nativeProgress("tt1727587",0);nativeProgress("movie:tt20850406",0);nativeProgress("series:tt11737520:s1e1",0)')
+        page.evaluate('nativeProgress("tt1727587",0);nativeProgress("movie:tt20850406",0);nativeProgress("series:tt11737520:s1e1",0);goBack()')
         assert page.locator('.watching').count() == 0
 
-        if w == 1920:
-            # 10. ML Recommendation Engine UI integration: Top picks, New & acclaimed, Because you watched, More like this, Not for me
+        if w == 412:
+            # 12. ML Recommendation Engine UI integration
             rec_events = []
             ml_feed = {
                 'hero': {**movies[1], '_match': 96, '_badge': '96% · ★8.5'},
@@ -310,7 +253,6 @@ with sync_playwright() as pw:
             assert page.locator('h2', has_text='New & acclaimed').count() == 1
             assert page.locator('h2', has_text='Because you watched Sita Ramam').count() == 1
             assert '96% Match' in page.locator('.hero .meta').inner_text()
-            # Open a recommended card -> verify More like this + Not for me sends dismiss signal
             page.locator('section .poster').first.click()
             page.locator('.similar-host h2', has_text='More like this').wait_for(timeout=3000)
             assert page.locator('.similar-host .poster').count() == 1
@@ -319,12 +261,11 @@ with sync_playwright() as pw:
             assert page.locator('aside h1').inner_text() == movies[6]['name']
             page.evaluate('goBack()')
             assert page.locator('aside h1').inner_text() == original_title
-            page.locator('.similar-host .poster:focus').wait_for(timeout=3000)
             page.locator('aside button', has_text='Not for me').click()
             page.wait_for_timeout(400)
             assert any('action=dismiss' in u for u in rec_events), rec_events
 
         assert not errors, errors
-        print(w, 'passed')
-        page.close()
+        print(f'{w}x{h} passed')
+        ctx.close()
     browser.close()

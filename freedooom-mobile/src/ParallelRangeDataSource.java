@@ -48,6 +48,8 @@ final class ParallelRangeDataSource extends BaseDataSource {
 
     private ParallelRangeFetcher fetcher;
     private boolean usingFallback;
+    /** transferStarted() ran, so close() owes exactly one transferEnded(). */
+    private boolean transferOpen;
     private Uri currentUri;
     private long lastReportNs;
     private long fallbackWindowBytes;
@@ -80,8 +82,21 @@ final class ParallelRangeDataSource extends BaseDataSource {
             mergedHeaders.putAll(dataSpec.httpRequestHeaders);
         }
         fetcher = new ParallelRangeFetcher(url, mergedHeaders, dataSpec.position, reqLen, maxWorkers);
-        long len = fetcher.open();
+        long len;
+        try {
+            len = fetcher.open();
+        } catch (IOException | RuntimeException e) {
+            // Close here and let the real error reach the player, which retries
+            // IOExceptions. close() must not report a transfer that never started.
+            android.util.Log.w("Freedooom", "Range open failed at " + dataSpec.position + " ("
+                + StreamBackend.safeHost(url) + "): " + e);
+            ParallelRangeFetcher failed = fetcher;
+            fetcher = null;
+            try { failed.close(); } catch (Exception ignored) {}
+            throw e;
+        }
         transferStarted(dataSpec);
+        transferOpen = true;
         lastReportNs = System.nanoTime();
         return len < 0L ? C.LENGTH_UNSET : len;
     }
@@ -131,11 +146,13 @@ final class ParallelRangeDataSource extends BaseDataSource {
             fallback.close();
             return;
         }
-        if (fetcher != null) {
-            try {
-                fetcher.close();
-            } finally {
-                fetcher = null;
+        ParallelRangeFetcher current = fetcher;
+        fetcher = null;
+        try {
+            if (current != null) current.close();
+        } finally {
+            if (transferOpen) {
+                transferOpen = false;
                 transferEnded();
             }
         }

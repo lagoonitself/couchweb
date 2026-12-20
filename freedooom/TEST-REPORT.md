@@ -1,3 +1,68 @@
+# Provider repairs · 20 December 2026
+
+Ten of the 11 providers return streams. I tested them on 41 Telugu titles (25 earlier misses, 15 passes and O.M) and five non-Telugu films. HungrySturdy's host has been taken down. LE MOVIE answers but plays with gaps.
+
+| Provider | Telugu titles with sources (41) | Telugu confirmed | Seekable direct HD / 4K | What changed |
+|---|---|---|---|---|
+| Plavio | 38 | 26 | 22 / 5 | Nothing |
+| NuviBox | 38 (was 35) | 12 (was 0) | 10 / 1 | All dubs are requested (`langs=all`), and the `movie-box.co` Referer is sent. Track headers beyond the first 64 KB of the moov are now read. |
+| Archive Direct | 28 | 18 | 13 / 3 | Nothing |
+| HdHub | 24 | 13 | 12 / 2 | Nothing |
+| Archive Index | 23 (was 21) | 17 | 11 / 2 | The listing wait went up to 16 s, so it no longer times out (was 7 timeouts). |
+| Auto | 23 (was 1) | 8 (was 1) | 7 / 1 | The listing wait went up to 18 s. Uncached scrapes take 15–17 s; cached ones take about 1 s. |
+| Kydra | 19 | 1 | 1 / 0 | Nothing. It is a Portuguese add-on, so it rarely has Telugu. |
+| VegaPlay | 9 (was 0) | 9 | HLS, 1080p | Decrypts the v2 sealed patches (proof of work, then a SHA-256 keystream). With ffmpeg, 1080p video and the Telugu track decode after a seek to the 1-hour mark. |
+| Yastream | 0 Telugu (Korean/Japanese catalogue) | – | HLS, 720p | kisskh films labelled `S01E01` with a matching running time are kept. A rate-limit placeholder is now reported as a provider error. Over IPv6 it returns 2 streams for Parasite and for Train to Busan, and both decode. |
+| LE MOVIE | 0 | – | – | Segments hidden in PNG files (XOR 0xA5) are unpacked. About 40% of segments are bare PNGs on every title tested, and LE MOVIE's own player has the same gaps. Gapped titles are rejected as unverified. |
+| HungrySturdy | – | – | – | Disabled. Vercel returns `402 DEPLOYMENT_DISABLED`, and no mirror was found. |
+
+Yastream rate-limited this network's IPv4 address for about 10 hours after the repeated audits. IPv6 requests still worked.
+
+NuviBox only confirms Telugu on dubbed files, which are tagged `tel`. Original Telugu releases such as RRR carry one audio track tagged `und`, so they stay unconfirmed under the strict audio rule.
+
+# Strict HD playback · 20 December 2026
+
+The [strict playback report](STRICT-PLAYBACK.md) covers the 150-film run, the repeat with a TV codec profile and all 11 native providers.
+
+# Telugu release retest · 20 December 2026
+
+The [release retest](TELUGU-RETEST.md) covers all 150 Telugu titles,
+O.M: Operation Mole, and the provider traces for the 49 earlier misses.
+
+# Source selection and seeking · 20 December 2026
+
+The ranking checks in `tests/RankingChecks.java` cover a slow UHD response
+from a provider marked HD, stale prefetch and refresh results, audio hints,
+duplicate URLs, independent mirror hosts, unsupported audio, DASH, and
+seekable versus non-seekable alternatives. Ten consecutive runs passed,
+each shuffling the candidate order 500 times. The TV suite in
+`tests/run.sh` also passed. The mobile Java checks and site tests passed.
+The separate mobile navigation test failed at the profile focus assertion
+on line 74, including on an unchanged checkout of b83885a.
+
+A temporary test runner on a Sony BRAVIA VU31 loaded the TV APK's resolver,
+device decoder checks and Media3 classes without replacing the running app.
+For direct files it used the app's range reader and the Media3 extractor's
+seek map, seeking first to half the duration and then to one sixth. It
+required a video sample within 30 seconds of each target. For HLS it
+parsed the highest-width variant and read segments at two positions.
+
+- Operation Mole returned 3840×2160 HEVC with a Telugu E-AC-3 six-channel
+  track. All three runs read samples at 5310 and 1770 seconds.
+- RRR, Interstellar and Parasite returned 4K direct streams. Both jumps
+  succeeded on each of two runs.
+- Sita Ramam returned 4K, 1080p and 4K in successive runs with Telugu
+  audio. Both jumps worked at each resolution.
+- The Matrix returned 3840×1600 HLS. The playlist was complete and both
+  segment requests returned HTTP 206 at 4087 and 1355 seconds.
+
+The last run used TV APK SHA-256
+`39cc5c38acc2188d8aff0249de8a4198be71533944a0702f4de130862dbc810d`
+and repeated Operation Mole, Sita Ramam and The Matrix. The other runs
+were during development. These checks test source selection, track
+metadata and random access. They do not establish uninterrupted playback,
+identify spoken dialogue, or exercise the on-screen remote controls.
+
 # TV movie sources · 19 December 2026
 
 The TV app has ten enabled movie providers. Auto Scraper, HungrySturdy,

@@ -1,0 +1,29 @@
+title,year,imdb_id,tmdb_id,original_language,originally_empty,runtime_min,resolver_ms,first_sources,first_eligible,extended,final_sources,seekable_or_adaptive,hd_seekable_or_adaptive,eligible,outcome,success_path,sampled_rank,provider,transport,audio_evidence,decoded_class,width,height,video_codec,audio_tags,telugu_codec,channels,stream_sec,start_video,start_audio,middle_video,middle_audio,back_video,back_audio,attempts
+Dasara,2023,tt15440322,885184,Telugu,yes,159,22983,12,0,true,13,13,5,0,Audio mismatch,,,,,,,,,,,,,,,,,,,,
+Miss Shetty Mr Polishetty,2023,tt15891388,1045385,Telugu,no,147,7940,10,1,false,10,9,4,1,Runtime review,,1,plavio-stremio,file,CONFIRMED,1080p class,1920,1080,h264,hin tam tel mal,eac3,6,7245.728,0.0,0.0,3622.0,3622.02,1206.0,1206.02,1 done
+Kushi,2023,tt15380630,965489,Telugu,no,163,22961,17,1,true,17,17,9,1,No Telugu verified,,1,plavio-stremio,dash,UNVERIFIED,,,,,,,,,,,,,,,1 InvalidDataError | 1 ffmpeg no_telugu
+Major,2022,tt9851854,605153,Telugu,yes,149,19238,10,1,true,11,9,7,2,No Telugu verified,,1,plavio-stremio,dash,UNVERIFIED,,,,,,,,,,,,,,,1 InvalidDataError | 2 ValueError | 1 ffmpeg no_telugu
+Jathi Ratnalu,2021,tt11306376,796368,Telugu,no,148,18871,9,0,true,11,11,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Dear Comrade,2019,tt8388508,563604,Telugu,no,122,9491,18,12,false,18,17,12,12,Runtime review,,1,hdhub-stremio,file,CONFIRMED,1080p class,1920,800,hevc,hin tel,aac,6,10038.016,0.0,0.0,5016.33,5016.34,1671.71,1671.74,1 done | 2 done | 3 done | 4 done
+Brochevarevarura,2019,tt9742334,611754,Telugu,no,122,8035,13,3,false,13,12,4,3,Runtime review,,1,plavio-stremio,file,CONFIRMED,1080p class,1920,816,h264,hin tel,eac3,6,8330.326,0.0,0.0,4164.0,4164.0,1388.0,1388.0,1 done | 2 done | 3 ContainerTimeoutError
+C/o Kancharapalem,2018,tt7391996,544795,Telugu,yes,152,22374,2,0,true,2,2,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Ninnu Kori,2017,tt6996016,465099,Telugu,yes,135,14732,12,0,true,12,12,3,0,Audio mismatch,,,,,,,,,,,,,,,,,,,,
+Pelli Choopulu,2016,tt5824826,393841,Telugu,no,124,22278,1,0,true,1,1,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Janatha Garage,2016,tt5946852,405924,Telugu,yes,165,13391,5,1,true,6,6,1,1,Open or decode failed,,1,plavio-stremio,hls,UNVERIFIED,,,,,,,,,,,,,,,1 ContainerTimeoutError
+Attarintiki Daredi,2013,tt3042926,224061,Telugu,yes,169,23618,1,0,true,1,1,1,0,Audio mismatch,,,,,,,,,,,,,,,,,,,,
+Fidaa,2017,tt7159382,467649,Telugu,yes,145,8361,7,1,true,7,7,1,1,No Telugu verified,,1,plavio-stremio,dash,UNVERIFIED,,,,,,,,,,,,,,,1 InvalidDataError | 1 ffmpeg no_telugu
+Keedaa Cola,2023,tt25376056,994333,Telugu,yes,120,12108,4,1,false,4,4,1,1,PASS,First choice,1,archive-direct,file,CONFIRMED,1080p class,1920,1080,h264,tel tel,eac3,6,7200.042,0.0,0.0,3600.0,3600.0,1200.0,1200.0,1 PASS
+Mem Famous,2023,tt27219434,1130143,Telugu,yes,150,15921,1,0,true,4,4,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Writer Padmabhushan,2023,tt15341106,1072090,Telugu,no,123,22937,1,0,true,7,7,4,2,Open or decode failed,,1,plavio-stremio,hls,UNVERIFIED,,,,,,,,,,,,,,,1 ContainerTimeoutError | 2 ContainerTimeoutError
+Bedurulanka 2012,2023,tt22889164,1055200,Telugu,yes,149,22949,4,0,true,5,5,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Pareshan,2023,tt20259046,1129654,Telugu,yes,124,14600,15,3,true,15,12,5,3,No Telugu verified,,1,yastream-stremio,file,UNVERIFIED,,,,h264,hin,,0,7500.1175,,,,,,,1 no_telugu | 2 no_telugu | 3 no_telugu
+Committee Kurrollu,2024,tt29959142,1327213,Telugu,yes,156,14817,8,1,true,10,10,1,1,No Telugu verified,,1,yastream-stremio,file,UNVERIFIED,,,,h264,und,,0,9237.52,,,,,,,1 no_telugu
+35 - Chinna Katha Kaadu,2024,tt32750432,1329287,Telugu,yes,145,22916,4,0,true,4,4,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Gaami,2024,tt27657791,886385,Telugu,no,147,3839,2,1,false,2,1,1,1,Seeks incomplete,,1,hdhub-stremio,file,CONFIRMED,4K,3840,2160,hevc,hin tel,eac3,6,8384.47,0.0,0.01,,,,,1 ContainerTimeoutError
+O.M: Operation Mole,2026,tt34515768,1384528,Tamil,no,178,2414,2,2,false,2,2,2,2,PASS,First choice,1,hdhub-stremio,file,CONFIRMED,4K,3840,2160,hevc,hin tam tel kan mal,eac3,6,10622.528,0.0,0.0,5310.0,5310.02,1770.0,1770.02,1 PASS
+Godfather,2022,tt13130308,863931,Telugu,no,157,18352,6,1,true,8,8,4,1,No Telugu verified,,1,plavio-stremio,dash,UNVERIFIED,,,,,,,,,,,,,,,1 InvalidDataError | 1 ffmpeg no_telugu
+Vakeel Saab,2021,tt8269248,673732,Telugu,no,155,13918,6,0,true,7,7,0,0,No HD with seeking,,,,,,,,,,,,,,,,,,,,
+Viswam,2024,tt28630710,1273448,Telugu,yes,153,22407,3,0,true,5,5,1,1,Open or decode failed,,1,plavio-stremio,hls,UNVERIFIED,,,,,,,,,,,,,,,1 ContainerTimeoutError
+Baahubali: The Beginning,2015,tt2631186,256040,Telugu,no,158,7359,17,4,false,17,16,6,4,PASS,First choice,1,plavio-stremio,file,CONFIRMED,1080p class,1920,816,hevc,hin tam tel mal,aac,2,9562.581,0.0,0.0,4780.83,4780.84,1593.38,1593.39,1 PASS
+Tillu Square,2024,tt22987820,1039482,Telugu,no,123,8252,19,3,false,19,14,7,3,PASS,First choice,1,plavio-stremio,file,CONFIRMED,1080p class,1920,1080,h264,hin tam tel kan mal,eac3,6,7230.752,0.0,0.0,3614.58,3614.59,1197.92,1197.92,1 PASS
+Sarileru Neekevvaru,2020,tt10773090,607313,Telugu,no,169,5360,6,6,false,6,6,6,6,PASS,First choice,1,plavio-stremio,file,CONFIRMED,4K,3840,1632,hevc,hin tel,eac3,6,10263.168,0.0,0.0,5130.0,5130.02,1710.0,1710.02,1 PASS

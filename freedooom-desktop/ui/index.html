@@ -201,6 +201,16 @@ aside>small:empty,.ep-host:empty,.similar-host:empty{display:none}
 .choices .icon:last-child{margin-left:auto}
 .choices button[aria-checked=true]:not(:focus),.choices button[data-chosen]:not(:focus){background:#242424;font-weight:600;box-shadow:inset 0 0 0 1px #ffffff16}
 .drawer footer{display:flex;justify-content:space-between;align-items:center;font-size:1.22vw;color:var(--muted);border-top:1px solid #ffffff14;padding-top:1.1vw;margin-top:auto}
+.creator-card{margin:1.2vw 0;padding:1.15vw 1.3vw;border-radius:.7vw;background:linear-gradient(135deg,#241013,#151515 65%);border:1px solid #e5091444;display:flex;flex-direction:column;gap:.45vw}
+.creator-tag{font-size:.86vw;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#ff6b72}
+.creator-meme{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:1.05vw;color:#fff;background:#00000066;padding:.45vw .7vw;border-radius:.42vw;border:1px solid #ffffff18}
+.creator-line{font-size:1.18vw;font-weight:600;color:#f4f4f4;line-height:1.35}
+.creator-sub{font-size:1.02vw;color:var(--muted);line-height:1.35}
+.creator-link{align-self:flex-start;margin-top:.3vw;display:inline-flex;align-items:center;gap:.45vw;padding:.42vw .95vw;border-radius:999px;background:#ffffff1a;color:#fff;text-decoration:none;font-size:1.08vw;font-weight:600;border:1px solid #ffffff26}
+.creator-link:focus,.creator-link:hover{background:#fff;color:#090909;outline:none}
+.creator-sig{margin:3.5vh var(--gutter) 4.5vh;padding:1.6vw 1.8vw;border-radius:.75vw;background:linear-gradient(135deg,#1d0d10,#111 70%);border:1px solid #ffffff18;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:1vw}
+.creator-sig b{display:block;font-size:1.25vw;color:#f5f5f5}
+.creator-sig small{display:block;margin-top:.28vw;font-size:1.05vw;color:var(--muted)}
 .drawer footer button{font-weight:500;padding:.5vw .85vw;margin-left:-.85vw;border-radius:.45vw;color:#e2e2e2}
 .drawer footer div{font-variant-numeric:tabular-nums}
 @media(hover:hover){button:not(:focus):hover{background-color:#ffffff24;color:#fff}.poster:not(:focus):hover,.category:hover{outline:.15vw solid #ffffffb8;outline-offset:.12vw}}
@@ -557,11 +567,32 @@ function selectAudio(trigger,original,changed){
  }
  showSheet(sheet,trigger,selected)
 }
+function buildCreatorCard(parent){
+ const card=el(parent,'div','','creator-card')
+ el(card,'span','MY FIRST SOFTWARE · CERTIFIED 3AM DELULU','creator-tag')
+ el(card,'div','(╯°□°)╯︵ ┻━┻  "works on my TV, ship it"','creator-meme')
+ el(card,'div','Made with questionable amounts of love & caffeine by Anil (lagoonitself)','creator-line')
+ el(card,'div','zero sleep · 100% vibes · if it crashes, that’s a feature · pls don’t tell Netflix','creator-sub')
+ const a=el(card,'a','github.com/lagoonitself','creator-link')
+ a.href='https://github.com/lagoonitself';a.target='_blank';a.rel='noopener'
+ return card
+}
+function appendCreatorFooter(){
+ main.querySelector('.creator-sig')?.remove()
+ const f=el(main,'footer','','creator-sig')
+ const left=el(f,'div')
+ el(left,'b','Made with questionable amounts of love & 3 AM delulu by Anil (@lagoonitself)')
+ el(left,'small','(╯°□°)╯︵ ┻━┻ "my first software btw — works on my TV, ship it" · pls don’t tell Netflix')
+ const a=el(f,'a','github.com/lagoonitself','creator-link')
+ a.href='https://github.com/lagoonitself';a.target='_blank';a.rel='noopener'
+}
 function openProfile(){
  const trigger=$('.profile')
  const sheet=makeSheet(document.body,'My Freedooom','')
  for(const name of ['My list','Providers'])button(sheet.items,name,()=>{closeSheet();select(name)})
  button(sheet.items,'Preferred audio · '+prefLang,()=>{closeSheet();selectAudio(trigger)})
+ const drawer=sheet.querySelector('.drawer')
+ drawer.insertBefore(buildCreatorCard(drawer),drawer.querySelector('footer'))
  showSheet(sheet,trigger)
 }
 function sendRecEvent(action,m){
@@ -1044,6 +1075,7 @@ function paintMlHome(feedData,key,force=false){
   if(list.length){rail(lang,list);langRails++}
  }
  watching()
+ appendCreatorFooter()
  lastMlFeedSig=sig
  if(onContinue){
   const btn=[...main.querySelectorAll('.watching button,.next-eps button')].find(b=>sameMovie(b.movie,onContinue))
@@ -1068,6 +1100,7 @@ function paintStaticHomeFallback(key,withNetwork){
  rail('Top rated',[...films].sort((a,b)=>b.imdbRating-a.imdbRating))
  languages.slice(0,6).forEach(lang=>rail(lang,films.filter(m=>m.lang===lang)))
  watching()
+ appendCreatorFooter()
 }
 function home(){
  const key=epoch

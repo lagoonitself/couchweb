@@ -198,6 +198,10 @@ public class MainActivity extends Activity {
                     browseProvider(r.getUrl().getLastPathSegment());
                 } else if ("freedooom://exit".equals(url)) {
                     finish();
+                } else if (url.startsWith("https://github.com/lagoonitself")) {
+                    try {
+                        startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, r.getUrl()));
+                    } catch (Exception ignored) {}
                 }
                 return true;
             }

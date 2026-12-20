@@ -26,12 +26,23 @@ function compareVersions(a, b) {
   return 0
 }
 
-function detectAssetKey() {
-  if (process.platform === 'win32') {
-    return process.env.PORTABLE_EXECUTABLE_FILE ? 'windows-portable' : 'windows-setup'
+function detectAssetKey(platform = process.platform, arch = process.arch, env = process.env) {
+  if (platform === 'win32') {
+    return env.PORTABLE_EXECUTABLE_FILE ? 'windows-portable' : 'windows-setup'
   }
-  if (process.platform === 'linux') return 'linux'
+  if (platform === 'linux') return 'linux'
+  if (platform === 'darwin') {
+    return arch === 'arm64' ? 'macos-arm64' : 'macos-x64'
+  }
   return ''
+}
+
+function resolveMacAppBundle(execPath = process.execPath) {
+  const match = String(execPath || '').match(/^(.+?\.app)\/Contents\/MacOS\//)
+  if (!match) return ''
+  const bundle = match[1]
+  if (bundle.startsWith('/Volumes/') || bundle.includes('/AppTranslocation/')) return ''
+  return bundle
 }
 
 function requestWithRedirects(rawUrl, hops = 0) {
@@ -156,11 +167,24 @@ class Updater {
       const manifest = await fetchJson(FEED_URL)
       const version = cleanVersion(manifest.version)
       const notes = String(manifest.notes || '')
+      if (!version) throw new Error('Invalid update manifest')
       const asset = manifest.assets && manifest.assets[this.assetKey]
-      const url = asset && typeof asset.url === 'string' ? asset.url : ''
-      const sha256 = asset && typeof asset.sha256 === 'string' ? asset.sha256.trim().toLowerCase() : ''
+      if (!asset) {
+        const isNewer = compareVersions(version, this.currentVersion) > 0
+        this.lastCheckMs = Date.now()
+        this.emit({
+          available: false,
+          version,
+          notes,
+          state: isNewer ? 'error' : 'up-to-date',
+          error: isNewer && force ? 'No automatic update package for this platform yet.' : ''
+        })
+        return this.status()
+      }
+      const url = typeof asset.url === 'string' ? asset.url : ''
+      const sha256 = typeof asset.sha256 === 'string' ? asset.sha256.trim().toLowerCase() : ''
 
-      if (!version || !url.startsWith(ALLOWED_PREFIX) || !/^[0-9a-f]{64}$/.test(sha256)) {
+      if (!url.startsWith(ALLOWED_PREFIX) || !/^[0-9a-f]{64}$/.test(sha256)) {
         throw new Error('Invalid update manifest')
       }
       const isNewer = compareVersions(version, this.currentVersion) > 0
@@ -214,6 +238,8 @@ class Updater {
         this.applyWindowsPortable(destFile)
       } else if (this.assetKey === 'linux') {
         await this.applyLinuxTarball(destFile, workDir)
+      } else if (this.assetKey === 'macos-arm64' || this.assetKey === 'macos-x64') {
+        await this.applyMacDmg(destFile, workDir)
       }
     } catch (err) {
       this.log('updater install failed: ' + err.message)
@@ -287,6 +313,88 @@ class Updater {
     }
     setTimeout(() => this.quitApp(), 400)
   }
+
+  async applyMacDmg(dmgPath, workDir) {
+    const appBundle = resolveMacAppBundle(process.execPath)
+    let canReplace = false
+    if (appBundle && fs.existsSync(appBundle)) {
+      try {
+        fs.accessSync(path.dirname(appBundle), fs.constants.W_OK)
+        canReplace = true
+      } catch {}
+    }
+    if (!canReplace) {
+      this.log('Opening verified macOS DMG for manual install: ' + dmgPath)
+      await new Promise((resolve, reject) => {
+        execFile('open', [dmgPath], (err, _out, stderr) => {
+          if (err) reject(new Error('Failed to open update DMG: ' + (stderr || err.message)))
+          else resolve()
+        })
+      })
+      this.emit({ state: 'available', progress: 0, error: '' })
+      return
+    }
+
+    const mountDir = path.join(workDir, 'mnt-' + Date.now())
+    fs.mkdirSync(mountDir, { recursive: true })
+    await new Promise((resolve, reject) => {
+      execFile('hdiutil', ['attach', '-nobrowse', '-noautoopen', '-readonly', '-mountpoint', mountDir, dmgPath], (err, _out, stderr) => {
+        if (err) reject(new Error('Failed to mount update DMG: ' + (stderr || err.message)))
+        else resolve()
+      })
+    })
+    let srcApp = path.join(mountDir, 'Lagoon Movies.app')
+    if (!fs.existsSync(srcApp)) {
+      const found = fs.readdirSync(mountDir).find(name => name.endsWith('.app'))
+      if (found) srcApp = path.join(mountDir, found)
+    }
+    if (!fs.existsSync(srcApp)) {
+      execFile('hdiutil', ['detach', mountDir, '-force'], () => {})
+      throw new Error('Update DMG missing Lagoon Movies.app')
+    }
+
+    const scriptPath = path.join(workDir, 'lagoon-mac-swap.sh')
+    const script = [
+      '#!/usr/bin/env bash',
+      'set -eu',
+      'APP_PID="$1"',
+      'SRC_APP="$2"',
+      'DST_APP="$3"',
+      'MNT_DIR="$4"',
+      'DMG_FILE="$5"',
+      'cleanup() {',
+      '  hdiutil detach "$MNT_DIR" -force >/dev/null 2>&1 || true',
+      '  rmdir "$MNT_DIR" >/dev/null 2>&1 || true',
+      '  rm -f "$0"',
+      '}',
+      'trap cleanup EXIT',
+      'for _ in $(seq 1 60); do',
+      '  kill -0 "$APP_PID" 2>/dev/null || break',
+      '  sleep 0.25',
+      'done',
+      'STAGE="${DST_APP}.new"',
+      'BACKUP="${DST_APP}.old"',
+      'rm -rf "$STAGE" "$BACKUP"',
+      'ditto "$SRC_APP" "$STAGE"',
+      'xattr -dr com.apple.quarantine "$STAGE" >/dev/null 2>&1 || true',
+      'mv "$DST_APP" "$BACKUP"',
+      'if mv "$STAGE" "$DST_APP"; then',
+      '  rm -rf "$BACKUP" "$DMG_FILE"',
+      'else',
+      '  mv "$BACKUP" "$DST_APP" || true',
+      '  exit 1',
+      'fi',
+      'open -n "$DST_APP"'
+    ].join('\n') + '\n'
+    fs.writeFileSync(scriptPath, script, { mode: 0o700 })
+    this.log('Launching macOS app bundle swapper for: ' + appBundle)
+    const child = spawn('bash', [scriptPath, String(process.pid), srcApp, appBundle, mountDir, dmgPath], {
+      detached: true,
+      stdio: 'ignore'
+    })
+    child.unref()
+    setTimeout(() => this.quitApp(), 400)
+  }
 }
 
-module.exports = { Updater, FEED_URL, cleanVersion, compareVersions }
+module.exports = { Updater, FEED_URL, cleanVersion, compareVersions, detectAssetKey, resolveMacAppBundle }

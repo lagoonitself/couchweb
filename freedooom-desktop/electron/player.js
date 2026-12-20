@@ -42,9 +42,13 @@ class Player extends EventEmitter {
     this.windowShown = false
     this.tickTimer = null
     this.connecting = null
-    this.ipcPath = process.platform === 'win32'
-      ? `\\\\.\\pipe\\freedooom-mpv-${process.pid}`
-      : path.join(os.tmpdir(), `freedooom-mpv-${process.pid}.sock`)
+    if (process.platform === 'win32') {
+      this.ipcPath = `\\\\.\\pipe\\freedooom-mpv-${process.pid}`
+    } else {
+      const sockName = `freedooom-mpv-${process.pid}.sock`
+      const candidate = path.join(os.tmpdir(), sockName)
+      this.ipcPath = Buffer.byteLength(candidate) < 96 ? candidate : path.join('/tmp', sockName)
+    }
   }
 
   get active() { return this.session !== 0 }

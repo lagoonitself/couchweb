@@ -14,7 +14,8 @@ fetch jdk-win.zip 'https://github.com/adoptium/temurin21-binaries/releases/downl
 fetch mpv-win.7z 'https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z' f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a
 bsdtar -xf vendor/dl/mpv-win.7z -C vendor/mpv-win mpv.exe d3dcompiler_43.dll
 bsdtar -xf vendor/dl/jdk-win.zip -C vendor/jdk-win '*/jmods/*' '*/release'
-if [[ ! -f build/jre/bin/java.exe ]]; then
-  jlink --module-path vendor/jdk-win/jdk-21.0.13.1+2/jmods --add-modules java.base,java.logging,java.net.http,jdk.httpserver,jdk.crypto.ec,jdk.charsets,jdk.unsupported \
+if [[ ! -f build/jre/bin/java.exe ]] || ! grep -q 'java\.xml' build/jre/release 2>/dev/null; then
+  rm -rf build/jre
+  jlink --module-path vendor/jdk-win/jdk-21.0.13.1+2/jmods --add-modules java.base,java.logging,java.net.http,java.xml,jdk.httpserver,jdk.crypto.ec,jdk.charsets,jdk.unsupported \
     --no-header-files --no-man-pages --strip-debug --compress=zip-6 --output build/jre
 fi

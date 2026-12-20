@@ -1,8 +1,9 @@
-Freedooom desktop includes the following separate programs.
-mpv (Windows x86_64 build 20261210, afd386480c), including FFmpeg and libass.
+Lagoon Movies desktop includes the following separate programs.
+mpv (Windows x86_64 build 20261210, afd386480c; macOS v0.42.0 with MoltenVK), including FFmpeg and libass.
 Source and build scripts: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210
+https://github.com/mpv-player/mpv/releases/tag/v0.42.0
 https://github.com/mpv-player/mpv/tree/afd386480c
 https://ffmpeg.org/
-Eclipse Temurin OpenJDK 21.0.13.1+2. See jre/legal for licensing.
+Eclipse Temurin OpenJDK 21. See jre/legal for licensing.
 https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2
 Electron 45.7.0. See LICENSE.electron.txt and LICENSES.chromium.html.

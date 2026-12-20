@@ -8,7 +8,7 @@
   </a>
   <img src="https://img.shields.io/badge/Android%20TV-4K%20HDR-18181B?style=for-the-badge&logo=android&logoColor=E50914" alt="Android TV" />
   <img src="https://img.shields.io/badge/Android%20Mobile-Touch%20UI-18181B?style=for-the-badge&logo=android&logoColor=E50914" alt="Android Mobile" />
-  <img src="https://img.shields.io/badge/Desktop-Windows%20%26%20Linux-18181B?style=for-the-badge&logo=electron&logoColor=E50914" alt="Desktop" />
+  <img src="https://img.shields.io/badge/Desktop-macOS%2C%20Windows%20%26%20Linux-18181B?style=for-the-badge&logo=electron&logoColor=E50914" alt="Desktop" />
   <a href="https://github.com/lagoonitself/lagoon-music">
     <img src="https://img.shields.io/badge/Sister%20App-Lagoon%20Music-FA2D48?style=for-the-badge&logo=applemusic&logoColor=white" alt="Lagoon Music" />
   </a>
@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <b>Lagoon Movies</b> is a fast, native-feeling 4K cinema suite built for <b>Android TV</b>, <b>Android Mobile</b>, <b>Windows</b>, and <b>Linux</b>.<br/>
+  <b>Lagoon Movies</b> is a fast, native-feeling 4K cinema suite built for <b>Android TV</b>, <b>Android Mobile</b>, <b>macOS</b>, <b>Windows</b>, and <b>Linux</b>.<br/>
   No bloated frameworks, no repetitive recommendation loops — just instant browsing, parallel range streaming, on-device ML discovery, and hardware-accelerated playback.
 </p>
 
@@ -30,6 +30,7 @@
 | --- | --- | --- |
 | **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-tv.apk) · Downloader code **`6376406`** | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner, in-app OTA updates |
 | **Android Phone & Tablet** | [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-mobile.apk) | Portrait, landscape & tablet responsive touch UI, PiP, in-app OTA updates |
+| **macOS (Apple Silicon / arm64)** | [**`Lagoon-Movies-arm64.dmg`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Movies-arm64.dmg) | Native Apple Silicon DMG — bundles Temurin JRE 21 + `mpv` (MoltenVK/Metal), in-app OTA updates |
 | **Windows 10 / 11 (x64)** | [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Setup.exe) | One-click installer — bundles Java 21 runtime + `mpv`, in-app OTA updates |
 | **Windows 10 / 11 Portable** | [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Portable.exe) | Run directly from anywhere without installing, self-updating |
 | **Linux Desktop (x64)** | [**`lagoon-desktop-linux.tar.gz`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-desktop-linux.tar.gz) | Includes one-command `./install.sh` + desktop entry, in-app OTA updates |
@@ -55,6 +56,18 @@
 2. Open the downloaded file from your notifications or Files app.
 3. *(First time only)* Allow **Install unknown apps** for your browser/Files app, then tap **Install**.
 
+### macOS (Apple Silicon)
+
+1. Download and open [**`Lagoon-Movies-arm64.dmg`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Movies-arm64.dmg).
+2. Drag **Lagoon Movies.app** into **Applications**.
+3. *(First time only — ad-hoc signed build)* Right-click **Lagoon Movies.app** → **Open**, or run:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Lagoon Movies.app"
+```
+
+Everything (Java 21 runtime + `mpv` with MoltenVK/Metal and VideoToolbox hardware decoding) is bundled — no extra setup needed.
+
 ### Windows 10 / 11
 
 - **Recommended (Installer):** Download and run [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Setup.exe). *(If Windows SmartScreen appears, click **More info** → **Run anyway**.)* Everything (Java 21 + `mpv`) is bundled — no extra setup needed.
@@ -76,7 +89,7 @@ Launch **Lagoon Movies** from your application menu or run `lagoon` in a termina
 
 Once installed (`v2.5.0` or newer), you never need to repeat the manual install steps:
 - Whenever a new version is released, an **Update now** button appears automatically at the top of Lagoon Movies (and anytime under **My Lagoon Movies → Check for updates**).
-- Click **Update now** — Lagoon downloads the new version, verifies its SHA-256 checksum, and installs it directly on your TV, phone, Windows PC, or Linux desktop while keeping your watch history and **My list**.
+- Click **Update now** — Lagoon downloads the new version, verifies its SHA-256 checksum, and installs it directly on your TV, phone, Mac, Windows PC, or Linux desktop while keeping your watch history and **My list**.
 
 ---
 
@@ -112,7 +125,7 @@ Once installed (`v2.5.0` or newer), you never need to repeat the manual install 
   - Verifies actual container dimensions, runtime match (rejects wrong films before playback starts), and decodable device audio tracks (rejects unplayable DTS/Atmos tracks when a playable Hindi/Telugu/Tamil/English track exists).
 - **Native Hardware Playback on Every Device**
   - **Android TV & Mobile:** Hardware-accelerated ExoPlayer (`NativePlayer`) with custom remote/touch OSD, preferred audio language auto-selection, and Picture-in-Picture.
-  - **Windows & Linux Desktop:** Electron shell + Java 21 G1GC local engine + dedicated `mpv` playback window with custom Lua OSD (`mpv/freedooom.lua`), pipelined JSON IPC, GPU-composited rail scrolling, and passive compositor wheel input.
+  - **macOS, Windows & Linux Desktop:** Electron shell + Java 21 G1GC local engine + dedicated `mpv` playback window with custom Lua OSD (`mpv/freedooom.lua`), pipelined JSON IPC, GPU-composited rail scrolling, and passive compositor wheel input.
 
 ---
 
@@ -122,7 +135,7 @@ Once installed (`v2.5.0` or newer), you never need to repeat the manual install 
 lagoon/
 ├── freedooom/           # Android TV app (Java + ExoPlayer + 4K D-pad WebView UI)
 ├── freedooom-mobile/    # Android Mobile & Tablet app (Touch UI + PiP + ExoPlayer)
-├── freedooom-desktop/   # Windows & Linux Desktop app (Electron + Java 21 Engine + mpv)
+├── freedooom-desktop/   # macOS, Windows & Linux Desktop app (Electron + Java 21 Engine + mpv)
 └── docs/assets/         # README banner & screenshots
 ```
 
@@ -153,11 +166,12 @@ bash freedooom-mobile/tests/run.sh
 bash freedooom-mobile/build.sh
 # -> freedooom-mobile/build/freedooom-mobile.apk
 
-# Desktop (Linux & Windows) — build Java engine, run smoke test, or package Windows EXEs
+# Desktop (macOS, Linux & Windows) — build Java engine, run smoke test, or package installers
 cd freedooom-desktop
 npm ci
 npm run engine
 npm start
+# npm run mac       # builds dist/Lagoon-Movies-arm64.dmg (macOS)
 # npm run windows   # builds dist/Lagoon-Setup.exe & dist/Lagoon-Portable.exe
 ```
 

@@ -32,7 +32,7 @@ class Web {
     this.byCtx = new Map()          // ctx -> entry
     this.batches = new Map()        // ctx -> [items]
     this.ses = session.fromPartition('persist:freedooom-sites')
-    this.ua = this.ses.getUserAgent().replace(/\s(Electron|freedooom|Freedooom|lagoon|Lagoon)\/\S+/g, '')
+    this.ua = this.ses.getUserAgent().replace(/\s(Electron|freedooom|Freedooom|lagoon(?:\s*movies)?)\/\S+/gi, '')
     this.ses.setUserAgent(this.ua)
     this.ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'fullscreen'))
     this.ses.setPermissionCheckHandler((_wc, permission) => permission === 'fullscreen')
@@ -98,7 +98,7 @@ class Web {
         autoplayPolicy: autoplay ? 'no-user-gesture-required' : 'user-gesture-required', spellcheck: false
       }
     })
-    win.setMenuBarVisibility(false)
+    if (process.platform !== 'darwin') win.setMenuBarVisibility(false)
     const wc = win.webContents
     const entry = { ctx, win, kind, id, host, directory, wcId: wc.id }
     this.windows.set(wc.id, entry)

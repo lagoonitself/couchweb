@@ -1,8 +1,10 @@
-# Lagoon for Windows and Linux
+# Lagoon for macOS, Windows, and Linux
 
-Desktop build **2.4.0** by Anil (`lagoonitself`).
+Desktop build **2.5.0** by Anil (`lagoonitself`).
 
 ## Install
+
+On macOS (Apple Silicon), open `Lagoon-Movies-arm64.dmg` and drag **Lagoon Movies.app** to **Applications**. It bundles Temurin JRE 21 and `mpv` (MoltenVK/Metal). Because the build is ad-hoc signed, right-click **Lagoon Movies.app** → **Open** on first launch (or run `xattr -dr com.apple.quarantine "/Applications/Lagoon Movies.app"`).
 
 On Windows 10 or 11 x64, open `Lagoon-Setup.exe`. The installer adds Lagoon to Start and the desktop for your user account. It includes Java and mpv. A separate `Lagoon-Portable.exe` can be opened without installing. Either edition saves progress and preferences in your Windows profile. A network connection is required for online content.
 
@@ -18,10 +20,10 @@ Move the pointer over a row to reveal paging arrows. Click a poster for details.
 | Left / Right | Seek 10 seconds |
 | Up / Down | Volume or menu selection |
 | Enter | Confirm selection |
-| F or F11 | Toggle fullscreen |
+| F, F11, or Cmd+F | Toggle fullscreen |
 | A / S | Audio / subtitles |
 | M | Mute |
-| Esc | Close menu, cancel next episode, or return to the library |
+| Esc or Cmd+W | Close menu, cancel next episode, or return to the library |
 
 ## Desktop streaming
 
@@ -36,6 +38,7 @@ Use Node 22.12+ with npm, JDK 21, and mpv 0.42 with Lua support. The Windows bui
 ```sh
 npm ci
 npm start
+npm run mac      # on macOS: builds dist/Lagoon-Movies-<arch>.dmg
 npm run windows
 ```
 

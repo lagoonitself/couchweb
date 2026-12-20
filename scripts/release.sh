@@ -48,26 +48,49 @@ echo "==> Building Windows Setup & Portable installers..."
 cp "$ROOT/freedooom-desktop/dist/Lagoon-Setup.exe" "$OUT/Lagoon-Setup.exe"
 cp "$ROOT/freedooom-desktop/dist/Lagoon-Portable.exe" "$OUT/Lagoon-Portable.exe"
 
+MAC_ARM64_SRC="${MAC_ARM64_DMG:-$ROOT/freedooom-desktop/dist/Lagoon-Movies-arm64.dmg}"
+MAC_X64_SRC="${MAC_X64_DMG:-$ROOT/freedooom-desktop/dist/Lagoon-Movies-x64.dmg}"
+if [[ "$(uname -s)" == "Darwin" && ! -f "$MAC_ARM64_SRC" && ! -f "$MAC_X64_SRC" ]]; then
+  echo "==> Building macOS DMG..."
+  (cd "$ROOT/freedooom-desktop" && npm run mac)
+fi
+if [[ -f "$MAC_ARM64_SRC" ]]; then
+  cp "$MAC_ARM64_SRC" "$OUT/Lagoon-Movies-arm64.dmg"
+fi
+if [[ -f "$MAC_X64_SRC" ]]; then
+  cp "$MAC_X64_SRC" "$OUT/Lagoon-Movies-x64.dmg"
+fi
+
 echo "==> Generating SHA256SUMS.txt & update.json..."
-(cd "$OUT" && sha256sum lagoon-tv.apk lagoon-mobile.apk Lagoon-Setup.exe Lagoon-Portable.exe lagoon-desktop-linux.tar.gz > SHA256SUMS.txt)
+SHA_FILES=(lagoon-tv.apk lagoon-mobile.apk Lagoon-Setup.exe Lagoon-Portable.exe lagoon-desktop-linux.tar.gz)
+[[ -f "$OUT/Lagoon-Movies-arm64.dmg" ]] && SHA_FILES+=(Lagoon-Movies-arm64.dmg)
+[[ -f "$OUT/Lagoon-Movies-x64.dmg" ]] && SHA_FILES+=(Lagoon-Movies-x64.dmg)
+(cd "$OUT" && sha256sum "${SHA_FILES[@]}" > SHA256SUMS.txt)
 
 node -e '
 const fs = require("fs"), path = require("path"), crypto = require("crypto");
 const [outDir, version, vcode, tag, repo, notes] = process.argv.slice(1);
 const base = `https://github.com/${repo}/releases/download/${tag}`;
 const sha = f => crypto.createHash("sha256").update(fs.readFileSync(path.join(outDir, f))).digest("hex");
+const assets = {
+  "android-tv": { url: `${base}/lagoon-tv.apk`, sha256: sha("lagoon-tv.apk") },
+  "android-mobile": { url: `${base}/lagoon-mobile.apk`, sha256: sha("lagoon-mobile.apk") },
+  "windows-setup": { url: `${base}/Lagoon-Setup.exe`, sha256: sha("Lagoon-Setup.exe") },
+  "windows-portable": { url: `${base}/Lagoon-Portable.exe`, sha256: sha("Lagoon-Portable.exe") },
+  "linux": { url: `${base}/lagoon-desktop-linux.tar.gz`, sha256: sha("lagoon-desktop-linux.tar.gz") }
+};
+if (fs.existsSync(path.join(outDir, "Lagoon-Movies-arm64.dmg"))) {
+  assets["macos-arm64"] = { url: `${base}/Lagoon-Movies-arm64.dmg`, sha256: sha("Lagoon-Movies-arm64.dmg") };
+}
+if (fs.existsSync(path.join(outDir, "Lagoon-Movies-x64.dmg"))) {
+  assets["macos-x64"] = { url: `${base}/Lagoon-Movies-x64.dmg`, sha256: sha("Lagoon-Movies-x64.dmg") };
+}
 const manifest = {
   version,
   versionCode: Number(vcode),
   notes,
   releaseUrl: `https://github.com/${repo}/releases/tag/${tag}`,
-  assets: {
-    "android-tv": { url: `${base}/lagoon-tv.apk`, sha256: sha("lagoon-tv.apk") },
-    "android-mobile": { url: `${base}/lagoon-mobile.apk`, sha256: sha("lagoon-mobile.apk") },
-    "windows-setup": { url: `${base}/Lagoon-Setup.exe`, sha256: sha("Lagoon-Setup.exe") },
-    "windows-portable": { url: `${base}/Lagoon-Portable.exe`, sha256: sha("Lagoon-Portable.exe") },
-    "linux": { url: `${base}/lagoon-desktop-linux.tar.gz`, sha256: sha("lagoon-desktop-linux.tar.gz") }
-  }
+  assets
 };
 fs.writeFileSync(path.join(outDir, "update.json"), JSON.stringify(manifest, null, 2) + "\n");
 ' "$OUT" "$VERSION" "$VCODE" "$TAG" "$REPO" "$NOTES"

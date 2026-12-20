@@ -15,3 +15,5 @@ Every application built in this repository (Android TV, Android Mobile, Desktop,
   - `(cd freedooom-desktop/engine/src/com/freedooom/tv && sha256sum StreamBackend.java BackendResolver.java StreamSniffer.java ParallelRangeFetcher.java MediaIdentity.java ProviderHealth.java MovieSources.java MiniJson.java RecommendationEngine.java CatalogRecommender.java > ../../../../V9-ENGINE.sha256)`
   - `bash freedooom-desktop/scripts/engine.sh` -> `freedooom-desktop/build/freedooom-engine.jar`
 - **Desktop proxy checks**: `javac -cp freedooom-desktop/build/freedooom-engine.jar -d /tmp/fd-proxy-check freedooom-desktop/tests/ProxyChecks.java && java -ea -cp /tmp/fd-proxy-check:freedooom-desktop/build/freedooom-engine.jar com.freedooom.tv.ProxyChecks`
+- **Desktop macOS DMG build (on macOS)**: `(cd freedooom-desktop && npm run mac)` -> `freedooom-desktop/dist/Lagoon-Movies-<arch>.dmg`
+- **Desktop unit checks**: `node freedooom-desktop/tests/desktop-unit.cjs`

@@ -1,0 +1,86 @@
+name: Build macOS DMG
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag (e.g. v2.5.0) to attach the built DMG and update update.json / SHA256SUMS.txt"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install desktop dependencies
+        working-directory: freedooom-desktop
+        run: npm ci
+
+      - name: Build macOS DMG (${{ matrix.arch }})
+        working-directory: freedooom-desktop
+        env:
+          MAC_ARCH: ${{ matrix.arch }}
+        run: npm run mac
+
+      - name: Compute SHA-256
+        working-directory: freedooom-desktop/dist
+        run: shasum -a 256 "Lagoon-Movies-${{ matrix.arch }}.dmg" | tee "Lagoon-Movies-${{ matrix.arch }}.dmg.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lagoon-movies-macos-${{ matrix.arch }}
+          path: |
+            freedooom-desktop/dist/Lagoon-Movies-${{ matrix.arch }}.dmg
+            freedooom-desktop/dist/Lagoon-Movies-${{ matrix.arch }}.dmg.sha256
+
+      - name: Attach DMG and update release manifest
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+          ARCH: ${{ matrix.arch }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DMG="freedooom-desktop/dist/Lagoon-Movies-${ARCH}.dmg"
+          SHA="$(shasum -a 256 "$DMG" | awk '{print $1}')"
+          gh release upload "$TAG" "$DMG" --clobber
+          WORK="$(mktemp -d)"
+          gh release download "$TAG" -p "update.json" -p "SHA256SUMS.txt" -D "$WORK" || true
+          if [[ -f "$WORK/update.json" ]]; then
+            node -e '
+              const fs = require("fs");
+              const [file, key, url, sha256] = process.argv.slice(1);
+              const m = JSON.parse(fs.readFileSync(file, "utf8"));
+              m.assets = m.assets || {};
+              m.assets[key] = { url, sha256 };
+              fs.writeFileSync(file, JSON.stringify(m, null, 2) + "\n");
+            ' "$WORK/update.json" "macos-${ARCH}" "https://github.com/${REPO}/releases/download/${TAG}/Lagoon-Movies-${ARCH}.dmg" "$SHA"
+            gh release upload "$TAG" "$WORK/update.json" --clobber
+          fi
+          if [[ -f "$WORK/SHA256SUMS.txt" ]]; then
+            grep -v "Lagoon-Movies-${ARCH}.dmg" "$WORK/SHA256SUMS.txt" > "$WORK/SHA256SUMS.new" || true
+            printf '%s  Lagoon-Movies-%s.dmg\n' "$SHA" "$ARCH" >> "$WORK/SHA256SUMS.new"
+            mv "$WORK/SHA256SUMS.new" "$WORK/SHA256SUMS.txt"
+            gh release upload "$TAG" "$WORK/SHA256SUMS.txt" --clobber
+          fi

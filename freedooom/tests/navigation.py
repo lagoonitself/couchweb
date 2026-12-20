@@ -37,6 +37,18 @@ with sync_playwright() as pw:
                 r.fulfill(json=rows)
             elif path == 'sites':
                 r.fulfill(json=['ArrowTV', 'Catflix', '7Movies', 'LE MOVIE'])
+            elif path.startswith('similar?'):
+                r.fulfill(json={
+                    'similar': [
+                        {'id': 'tt9000001', 'name': 'Kaithi', 'releaseInfo': '2019', 'type': 'movie', 'genres': ['Action', 'Thriller'], 'description': 'A recently released prisoner races against time.'},
+                        {'id': 'tt9000002', 'name': 'Leo', 'releaseInfo': '2023', 'type': 'movie', 'genres': ['Action', 'Drama'], 'description': 'A mild-mannered cafe owner is pulled back into violence.'},
+                    ],
+                    'exploreTitle': 'Explore new Action & Drama',
+                    'explore': [
+                        {'id': 'tt9000003', 'name': 'Dune: Part Two', 'releaseInfo': '2024', 'type': 'movie', 'genres': ['Sci-Fi', 'Adventure'], 'description': 'Paul Atreides unites with the Fremen on Arrakis.'},
+                        {'id': 'tt9000004', 'name': 'Past Lives', 'releaseInfo': '2023', 'type': 'movie', 'genres': ['Drama', 'Romance'], 'description': 'Two childhood sweethearts reunite after two decades apart.'},
+                    ],
+                })
             elif path.startswith(('check?', 'measure?')):
                 probes.append(path)
                 r.abort()
@@ -120,12 +132,24 @@ with sync_playwright() as pw:
         keys('Escape')
         assert page.locator('.hero .play:focus').count() == 1
 
-        # Open a movie from Indian cinema rail, save to My list, and check Play-first detail (no website grid shown!)
+        # Open a movie from Indian cinema rail, save to My list, and check Play-first detail (no source/provider picker shown!)
         page.get_by_role('button', name='Vikram 2022').first.click()
         assert page.locator('aside').is_visible()
         assert page.locator('aside h1').inner_text() == 'Vikram'
-        assert page.locator('aside .sources').is_hidden()
-        assert page.locator('aside .change').inner_text() == 'More options'
+        assert page.locator('aside .sources').count() == 0
+        assert page.locator('aside .change').count() == 0
+        # Verify "More like this" & "Explore new Action & Drama" expanded banner fits fully inside the viewport
+        page.locator('aside .similar-sub .poster').first.wait_for(timeout=3000)
+        page.locator('aside .similar-group .poster').first.focus()
+        assert page.locator('aside .similar-group .synopsis').count() == 1
+        assert page.locator('aside .similar-sub .synopsis').count() == 0
+        page.locator('aside .similar-sub .poster').first.focus()
+        spot_box = page.locator('aside .similar-sub .poster.spot').bounding_box()
+        syn_box = page.locator('aside .similar-sub .synopsis').bounding_box()
+        vh = w * 9 // 16
+        assert spot_box and spot_box['y'] >= 0 and spot_box['y'] + spot_box['height'] <= vh, (spot_box, vh)
+        assert syn_box and syn_box['y'] + syn_box['height'] <= vh, (syn_box, vh)
+        page.locator('aside .play').focus()
         keys('ArrowRight', 'Enter')
         assert 'In my list' in focus()
         page.evaluate('goBack()')
@@ -143,7 +167,7 @@ with sync_playwright() as pw:
 
         # 3. My list -> Play goes directly to Auto (direct backend resolver)
         page.locator('header button', has_text='My list').click()
-        assert page.locator('.poster').count() == 1
+        assert page.locator('main .poster').count() == 1
         keys('Enter', 'Enter')
         assert page.evaluate('visits.length===1 && visits[0][0]==="Auto" && visits[0][2]==="Vikram"')
         page.evaluate('restoreSource()')
@@ -157,7 +181,7 @@ with sync_playwright() as pw:
         page.locator('input').fill('One Piece')
         page.wait_for_selector('text=Search offline')
         # Must show BOTH One Piece (1999 anime) AND One Piece (Live Action, 2023) without colliding!
-        assert page.locator('.poster').count() == 2
+        assert page.locator('main .poster').count() == 2
         keys('ArrowDown')
         assert page.locator('.grid .poster:first-child:focus').count() == 1
 
@@ -226,13 +250,13 @@ with sync_playwright() as pw:
         else:
             page.evaluate('goBack()')
 
-        # 6. Hero Play + More options (manual override) + Back focus restore
+        # 6. Hero Play + clean retry feedback (no source/provider picker shown!) + Back focus restore
         page.locator('.hero .play').click()
         assert page.evaluate('visits[visits.length-1][0]==="Auto" && visits[visits.length-1][2]==="RRR"')
         page.evaluate('restoreSource(true)')
-        assert focus() == 'Auto' and 'Direct backends' in page.locator('aside small').inner_text()
-        page.locator('aside .sources button', has_text='7Movies').click()
-        assert page.evaluate('visits[visits.length-1][0]==="7Movies" && visits[visits.length-1][2]==="RRR"')
+        assert 'Play' in focus() and 'try again' in page.locator('aside small').inner_text()
+        assert 'Direct backends' not in page.locator('aside small').inner_text()
+        assert page.locator('aside .sources').count() == 0
         page.evaluate('restoreSource();goBack()')
 
         # 7. Leaving details before async IMDb lookup resolves must NEVER launch playback

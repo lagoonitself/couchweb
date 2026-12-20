@@ -102,11 +102,12 @@ with sync_playwright() as pw:
         assert page.evaluate("audioChanges") == ['Italian', 'Original']
         page.locator('aside .close').click()
 
-        # 4. Open a movie from rail, save to My list, verify More options sheet
+        # 4. Open a movie from rail, save to My list, verify no source/provider picker is shown
         page.get_by_role('button', name='Vikram 2022').first.click()
         assert page.locator('aside').is_visible()
         assert page.locator('aside h1').inner_text() == 'Vikram'
-        assert page.locator('aside .change').inner_text() == 'More options'
+        assert page.locator('aside .change').count() == 0
+        assert page.locator('aside .sources').count() == 0
         page.locator('aside .save').click()
         assert 'In my list' in page.locator('aside .save').inner_text()
         page.evaluate('goBack()')
@@ -127,12 +128,14 @@ with sync_playwright() as pw:
         assert page.evaluate('visits.length===1 && visits[0][0]==="Auto" && visits[0][2]==="Vikram"')
         page.evaluate('restoreSource();goBack()')
 
-        # 7. More options manual site override persists, and playing a series episode does NOT reset it to Auto!
+        # 7. Hero info -> Play goes directly to Auto and restoreSource(true) keeps clean retry message
         page.locator('nav.tabs button', has_text='Home').click()
         page.locator('.hero .info').click()
-        page.locator('aside .change').click()
-        page.locator('.scrim:not([hidden]) .choices button', has_text='7Movies').click()
-        assert page.evaluate('visits[visits.length-1][0]==="7Movies" && preferred==="7Movies"')
+        page.locator('aside .play').click()
+        assert page.evaluate('visits[visits.length-1][0]==="Auto"')
+        page.evaluate('restoreSource(true)')
+        assert 'try again' in page.locator('aside small').inner_text()
+        assert 'Direct backends' not in page.locator('aside small').inner_text()
         page.evaluate('restoreSource();goBack()')
 
         # 8. Combined Search (Movies + Shows + Anime) + Series Detail
@@ -163,13 +166,12 @@ with sync_playwright() as pw:
             page.locator('.season-tabs button', has_text='Specials').wait_for(timeout=3000)
             assert page.locator('.season-tabs button', has_text='Season 1').count() == 1
             assert page.locator('.season-tabs button', has_text='Specials').count() == 1
-            # Playing episode S1 E1 must compute Next Episode = S1 E3 and MUST NOT overwrite preferred='7Movies'
+            # Playing episode S1 E1 must compute Next Episode = S1 E3 and use Auto playback
             page.locator('.ep-card').first.click()
             last_visit = page.evaluate('visits[visits.length - 1]')
             assert last_visit[0] == 'Auto' and last_visit[3]['type'] == 'series'
             assert last_visit[3]['season'] == 1 and last_visit[3]['episode'] == 1
             assert last_visit[3]['nextSeason'] == 1 and last_visit[3]['nextEpisode'] == 3, last_visit[3]
-            assert page.evaluate('preferred === "7Movies" && localStorage.movieSite === "7Movies"'), 'Episode playback overwrote movieSite!'
             page.evaluate('goBack()')
 
         # Reset preferred back to Auto for remaining tests

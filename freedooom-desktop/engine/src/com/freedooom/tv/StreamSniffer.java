@@ -660,18 +660,12 @@ final class StreamSniffer {
             for (Map.Entry<String, String> track : undecodableAudio.entrySet()) {
                 audio += " · " + track.getKey() + " " + track.getValue() + " unsupported";
             }
-            return (siteName.isEmpty() ? "Source" : siteName) + "  ·  " + video + "  ·  "
-                + seekLabel() + "\nAudio  " + audio;
+            return video + "  ·  " + seekLabel() + "\nAudio  " + audio;
         }
 
         String displayBadge(String preferredLanguage) {
             StringBuilder sb = new StringBuilder();
-            if (!siteName.isEmpty()) sb.append(siteName);
-            String q = qualityLabel();
-            if (effectiveHeight() > 0 || sb.length() == 0) {
-                if (sb.length() > 0) sb.append(" · ");
-                sb.append(q);
-            }
+            sb.append(qualityLabel());
             if (hasAudioLanguage(preferredLanguage)) {
                 sb.append(" · ").append(preferredLanguage);
             } else if (!audioLanguages.isEmpty() && audioLanguages.size() == 1) {

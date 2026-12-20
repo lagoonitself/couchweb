@@ -7,6 +7,7 @@ const path = require('path')
 const { Engine } = require('./engine')
 const { Player } = require('./player')
 const { Web } = require('./web')
+const { Updater } = require('./updater')
 
 const isWin = process.platform === 'win32'
 const devRoot = path.join(__dirname, '..')
@@ -88,6 +89,7 @@ let library = null
 let engine = null
 let player = null
 let web = null
+let updater = null
 let libraryWanted = true      // engine's view: library page visible?
 let hideTimer = null
 let quitting = false
@@ -311,6 +313,24 @@ function registerLibraryProtocol() {
     if (url.host !== 'library') return new Response(null, { status: 403 })
     let rel = decodeURIComponent(url.pathname).replace(/^\/+/, '')
     if (!rel) rel = 'index.html'
+    if (rel === 'update/status') {
+      return new Response(JSON.stringify(updater ? updater.status() : {}), {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+      })
+    }
+    if (rel === 'update/check') {
+      const force = url.searchParams.get('force') === '1'
+      if (updater) updater.check(force)
+      return new Response(JSON.stringify(updater ? updater.status() : {}), {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+      })
+    }
+    if (rel === 'update/install') {
+      if (updater) updater.install()
+      return new Response(JSON.stringify(updater ? updater.status() : {}), {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+      })
+    }
     const file = staticIndex.get(rel)
     if (file) {
       const body = await fs.promises.readFile(file)
@@ -463,8 +483,19 @@ app.whenReady().then(() => {
     engine, preload: path.join(__dirname, 'preload-site.js'), siteScriptPath: path.join(uiDir, 'site.js'),
     icon: iconPath, log, uiDir
   })
+  updater = new Updater({
+    currentVersion: app.getVersion(),
+    log,
+    onState: state => {
+      if (library && !library.isDestroyed()) {
+        library.webContents.executeJavaScript(`window.onUpdateState&&onUpdateState(${JSON.stringify(state)})`).catch(() => {})
+      }
+    },
+    quitApp: () => { quitting = true; app.quit() }
+  })
   registerLibraryProtocol()
   createLibrary()
+  setTimeout(() => updater.check(false), 3500)
   // Warm mpv up in the background so the first Play starts instantly.
   setTimeout(() => player.ensure(libraryBounds()).catch(err => log('mpv warm-up failed: ' + err.message)), 1500)
 })

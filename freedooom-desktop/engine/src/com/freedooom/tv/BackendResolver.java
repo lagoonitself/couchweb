@@ -489,9 +489,9 @@ final class BackendResolver {
                 }));
             }
 
-            emitProgress(warmProvider != null
-                ? ("Connecting to " + warmProvider.spec().name + "…")
-                : "Finding verified 4K native stream…");
+            emitProgress(identity.wantsSpecificLanguage()
+                ? ("Finding " + identity.requestedLanguage + " stream…")
+                : "Finding best quality & audio…");
 
             for (StreamBackend.Provider p : stage1) launchProvider(p);
 
@@ -677,17 +677,17 @@ final class BackendResolver {
                 headline = overrideHeadline;
             } else if (top == null) {
                 headline = identity.wantsSpecificLanguage()
-                    ? ("Finding " + identity.requestedLanguage + " 4K stream…")
-                    : "Finding verified 4K stream…";
+                    ? ("Finding " + identity.requestedLanguage + " stream…")
+                    : "Finding best quality & audio…";
             } else if (top.audioEvidence(identity.requestedLanguage, identity.originalLanguage) == StreamSniffer.AudioEvidence.CONFIRMED) {
-                headline = "Found " + top.displayBadge(identity.requestedLanguage)
-                    + ((!top.isVerified4K() || !top.seekable) && !running4KProviders.isEmpty() ? " · finding seekable 4K…" : "");
+                headline = "Ready · " + top.displayBadge(identity.requestedLanguage)
+                    + ((!top.isVerified4K() || !top.seekable) && !running4KProviders.isEmpty() ? " · checking for 4K…" : "");
             } else {
-                headline = "Found " + top.displayBadge("Original") + " · verifying audio…";
+                headline = "Ready · " + top.displayBadge("Original") + " · verifying audio…";
             }
-            String detail = runningNames.isEmpty()
-                ? (top != null ? "Starting playback…" : "Checking free backends…")
-                : ("Querying " + String.join(", ", runningNames));
+            String detail = top != null
+                ? (runningNames.isEmpty() ? "Starting playback…" : "Checking for higher quality…")
+                : "Checking audio & video quality…";
             l.onProgress(new Progress(attemptId, headline, detail, queue.size(), top, ranked.streams));
         }
 

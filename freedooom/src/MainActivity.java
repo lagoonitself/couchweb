@@ -95,6 +95,7 @@ public class MainActivity extends Activity {
 
     private volatile BackendResolver backendResolver;
     private volatile CatalogRecommender catalogRecommender;
+    private volatile AppUpdater appUpdater;
     private volatile java.util.concurrent.Future<?> startupInitFuture;
     private final Object recEventLock = new Object();
     private FrameLayout resolverOverlay;
@@ -246,11 +247,27 @@ public class MainActivity extends Activity {
                         if (sitesJsonCache == null) sitesJsonCache = new JSONArray(MovieSources.directory()).toString();
                         return text(sitesJsonCache);
                     }
+                    if (path.equals("update/status")) {
+                        return text(appUpdater != null ? appUpdater.statusJson() : "{}");
+                    }
+                    if (path.equals("update/check")) {
+                        boolean force = "1".equals(uri.getQueryParameter("force"));
+                        if (appUpdater != null) appUpdater.checkAsync(force);
+                        return text(appUpdater != null ? appUpdater.statusJson() : "{}");
+                    }
+                    if (path.equals("update/install")) {
+                        if (appUpdater != null) main.post(() -> appUpdater.startInstall(MainActivity.this));
+                        return text(appUpdater != null ? appUpdater.statusJson() : "{}");
+                    }
                 } catch (IOException ignored) {}
                 return text("");
             }
         });
+        appUpdater = new AppUpdater(this, "android-tv", json -> {
+            if (library != null) library.evaluateJavascript("window.onUpdateState&&onUpdateState(" + json + ")", null);
+        });
         library.loadUrl(MovieSources.HOME);
+        main.postDelayed(() -> { if (appUpdater != null) appUpdater.checkAsync(false); }, 3500L);
         maybeHandleLaunchIntent(getIntent());
     }
 
@@ -662,7 +679,7 @@ public class MainActivity extends Activity {
 
     private void showResolverOverlay(String titleText) {
         hideResolverOverlay();
-        TvUi.Loading loading = new TvUi.Loading(this, titleText, "Finding a stream…");
+        TvUi.Loading loading = new TvUi.Loading(this, titleText, "Starting playback…");
         resolverOverlay = loading;
         resolverStatus = loading.status;
         resolverDetail = loading.detail;
@@ -707,8 +724,8 @@ public class MainActivity extends Activity {
                     if (outcome.attemptId != activeAttemptId) return;
                     if (outcome.needsExtendedSearch()) {
                         // One bounded pass includes providers skipped by cooldown or a slow first listing.
-                        if (resolverStatus != null) resolverStatus.setText("Checking all sources for seekable 1080p or 4K…");
-                        if (resolverDetail != null) resolverDetail.setText("Verifying video and audio tracks…");
+                        if (resolverStatus != null) resolverStatus.setText("Checking audio & video quality…");
+                        if (resolverDetail != null) resolverDetail.setText("Checking for best quality & audio…");
                         if (resolverHint != null) resolverHint.setText("Back to cancel");
                         backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
                             @Override public void onProgress(BackendResolver.Progress p) {}
@@ -752,7 +769,7 @@ public class MainActivity extends Activity {
                     break;
                 }
             }
-            returnToLibraryWithAlternatives(reason + outcome.searchDetails, outcome.availableLanguages, false);
+            returnToLibraryWithAlternatives(reason, outcome.availableLanguages, false);
             return;
         }
         sniffedStreams.clear();
@@ -770,8 +787,8 @@ public class MainActivity extends Activity {
 
     private String noMatchingSource() {
         String language = StreamSniffer.wantedLanguage(playbackLanguage(), currentOriginalLanguage);
-        return "No seekable 1080p or 4K source with "
-            + (language.isEmpty() ? "playable" : language) + " audio was verified.";
+        return "No playable 1080p or 4K stream with "
+            + (language.isEmpty() ? "matching" : language) + " audio is ready right now.";
     }
 
     private void returnToLibraryWithAlternatives(String reason, List<String> availableLangs, boolean isMidPlaybackFailure) {
@@ -781,22 +798,18 @@ public class MainActivity extends Activity {
         List<String> options = new ArrayList<>();
         options.add("Retry playback");
         if (currentIdentity != null && !currentIdentity.isSeries() && !currentTmdbId.isEmpty()) {
-            options.add("Try deeper web search (slower)");
-            options.add("Open manual websites list");
+            options.add("Try extended search");
         }
         options.add("Back to details");
 
-        if (!availableLangs.isEmpty()) reason += "\nAudio found across sources · " + String.join(", ", availableLangs);
-        String title = isMidPlaybackFailure ? "Playback interrupted" : "No stream available";
+        if (!availableLangs.isEmpty()) reason += "\nAvailable audio · " + String.join(", ", availableLangs);
+        String title = isMidPlaybackFailure ? "Playback interrupted" : "Unable to play right now";
         activeDialog = TvUi.choices(this, title, reason, options.toArray(new String[0]), -1, which -> {
                 String choice = options.get(which);
                 if (choice.startsWith("Retry")) {
                     if (currentIdentity != null) startDirectBackendResolve(currentIdentity);
-                } else if (choice.startsWith("Try deeper")) {
+                } else if (choice.startsWith("Try extended")) {
                     startOptInWebSearch(null);
-                } else if (choice.startsWith("Open manual")) {
-                    resumeLibraryWebView();
-                    library.evaluateJavascript("restoreSource(true)", null);
                 } else {
                     resumeLibraryWebView();
                     library.evaluateJavascript("restoreSource(false)", null);
@@ -897,12 +910,9 @@ public class MainActivity extends Activity {
             String nextUrl = MovieSources.watchUrl(nextSite, currentTmdbId, currentMovieTitle);
             if (!MovieSources.allowed(nextUrl)) continue;
             autoFallbackCount++;
-            String prev = currentSiteName;
             currentSiteName = nextSite;
             currentSiteUrl = nextUrl;
-            android.widget.Toast.makeText(this,
-                (prev.isEmpty() ? "Site" : prev) + " " + reason + " · Switching to " + nextSite,
-                android.widget.Toast.LENGTH_SHORT).show();
+            android.widget.Toast.makeText(this, "Trying another stream…", android.widget.Toast.LENGTH_SHORT).show();
             openSite(nextUrl, false, false);
             return true;
         }
@@ -921,12 +931,8 @@ public class MainActivity extends Activity {
             }
             arr.put(s.sourceLabel(playbackLanguage(), currentOriginalLanguage));
         }
-        arr.put("Refresh sources");
-        arr.put("Flag wrong audio label (try next)");
-        if (currentIdentity == null || !currentIdentity.isSeries()) {
-            arr.put("Try deeper web search");
-            arr.put("Website player (manual)");
-        }
+        arr.put("Check for higher quality");
+        arr.put("Wrong audio? Try next stream");
         return arr;
     }
 
@@ -940,7 +946,7 @@ public class MainActivity extends Activity {
         long attempt = activeAttemptId;
         long version = ++refreshVersion;
         refreshPending = true;
-        if (manual) nativePlayer.showNotice("Checking sources…", 2500L);
+        if (manual) nativePlayer.showNotice("Checking audio & quality…", 2500L);
         backendResolver.refresh(identity, sniffedStreams, sniffedSubs, completed, new BackendResolver.Listener() {
             @Override public void onProgress(BackendResolver.Progress progress) {
                 if (progress == null || progress.streams.isEmpty()) return;
@@ -1006,14 +1012,14 @@ public class MainActivity extends Activity {
         if (!best.improvesPlayback(playing, playbackLanguage(), currentOriginalLanguage)
                 || (best.isVerified4K() && deviceFailed4kDecode)
                 || !isAudioCompatibleForFailover(best)) {
-            if (manual && !liveProgress) nativePlayer.showNotice("Sources checked · " + sniffedStreams.size() + " available", 3500L);
+            if (manual && !liveProgress) nativePlayer.showNotice("Checked · " + sniffedStreams.size() + " streams ready", 3500L);
             return;
         }
         if (best.url.equals(notifiedUpgradeUrl) && !manual) return;
         notifiedUpgradeUrl = best.url;
         String msg = (!playing.isVerified4K() && best.isVerified4K() && best.seekable)
-            ? ("4K seekable source ready · Down → Sources to switch (" + best.displayBadge(playbackLanguage()) + ")")
-            : ("Better source ready · Down → Sources (" + best.displayBadge(playbackLanguage()) + ")");
+            ? ("4K seekable ready · Down → Streams (" + best.displayBadge(playbackLanguage()) + ")")
+            : ("Better quality ready · Down → Streams (" + best.displayBadge(playbackLanguage()) + ")");
         nativePlayer.showNotice(msg, 9000L);
     }
 
@@ -1035,7 +1041,7 @@ public class MainActivity extends Activity {
                     return;
                 }
             }
-            owner.showNotice("That source is no longer available", 3500L);
+            owner.showNotice("That stream is no longer available", 3500L);
         };
     }
 
@@ -1065,7 +1071,7 @@ public class MainActivity extends Activity {
             sourcePinned = true;
             if (index != activeStreamIndex) {
                 if (isAudioCompatibleForFailover(sniffedStreams.get(index))) switchSource(index, null);
-                else if (nativePlayer != null) nativePlayer.showNotice("Source unavailable · Refresh sources", 3000L);
+                else if (nativePlayer != null) nativePlayer.showNotice("Stream unavailable · Check for higher quality", 3000L);
             }
             return;
         }
@@ -1095,7 +1101,7 @@ public class MainActivity extends Activity {
                 currentAudioNotice = "Flagged audio mismatch · Switched to " + next.displayBadge(playbackLanguage());
                 startNativeFromSniffed(next);
             } else {
-                android.widget.Toast.makeText(this, "Flagged · Trying deeper search", android.widget.Toast.LENGTH_SHORT).show();
+                android.widget.Toast.makeText(this, "Trying another stream…", android.widget.Toast.LENGTH_SHORT).show();
                 startOptInWebSearch(null);
             }
             return;
@@ -1561,7 +1567,7 @@ public class MainActivity extends Activity {
         // A quick first match can fail Media3 checks before the other servers respond.
         if (refreshPending) {
             waitingForAlternatives = true;
-            showResolverOverlay("Checking remaining sources…");
+            showResolverOverlay("Checking playback options…");
             return;
         }
         sniffedNativeActive = false;
@@ -1940,6 +1946,7 @@ public class MainActivity extends Activity {
 
     protected void onResume() {
         super.onResume();
+        if (appUpdater != null) appUpdater.onActivityResume(this);
         if (player != null) {
             player.onResume();
             if (nativePlayer == null && !preferWebPlayer) player.postDelayed(mediaPoll, 1100L);
@@ -1949,6 +1956,7 @@ public class MainActivity extends Activity {
     }
 
     protected void onDestroy() {
+        if (appUpdater != null) appUpdater.shutdown();
         if (backendResolver != null) backendResolver.cancelActive();
         snifferExec.shutdownNow();
         stopPlayer();

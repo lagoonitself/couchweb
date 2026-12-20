@@ -881,7 +881,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                     if (activity.nativeUnsupportedAudioCodec(this, unsupportedMime)) {
                         return;
                     }
-                    showNotice("Audio codec unsupported on this device (" + unsupportedMime + ") · Down → Sources", 8000L);
+                    showNotice("Audio codec unsupported on this device (" + unsupportedMime + ") · Down → Streams", 8000L);
                 }
             }
 
@@ -928,7 +928,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                             reportedAudioNotice = true;
                             if (activeAudioUnverified) {
                                 if (expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
-                                    showNotice(preferredLanguage + " audio unverified · Down → Audio / Sources", 8000L);
+                                    showNotice(preferredLanguage + " audio unverified · Down → Audio / Streams", 8000L);
                                 }
                             } else if (!activeAudioLabel.isEmpty()
                                     && !StreamSniffer.matchesLanguage(activeAudioLabel, preferredLanguage)) {
@@ -955,12 +955,12 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                         if (!reportedAudioNotice && activeAudioUnverified
                                 && expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
                             reportedAudioNotice = true;
-                            showNotice("Audio unverified · Down → Audio or Sources to verify", 7000L);
+                            showNotice("Audio unverified · Down → Audio or Streams", 7000L);
                         }
                     } else if (!reportedAudioNotice && activeAudioUnverified
                             && expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
                         reportedAudioNotice = true;
-                        showNotice("Audio unverified · Down → Audio or Sources", 6500L);
+                        showNotice("Audio unverified · Down → Audio or Streams", 6500L);
                     }
                 }
             }
@@ -1099,7 +1099,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 break;
             case "seek":
                 if (!engine.isCurrentMediaItemSeekable()) {
-                    showNotice("Seeking unavailable on this server · Down → Sources for seekable mirror", 6000L);
+                    showNotice("Seeking unavailable on this stream · Down → Streams to switch", 6000L);
                     break;
                 }
                 seekFromSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
@@ -1111,7 +1111,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 break;
             case "forward":
                 if (!engine.isCurrentMediaItemSeekable()) {
-                    showNotice("Seeking unavailable on this server · Down → Sources for seekable mirror", 6000L);
+                    showNotice("Seeking unavailable on this stream · Down → Streams to switch", 6000L);
                     break;
                 }
                 seekFromSec = Math.max(0L, engine.getCurrentPosition() / 1000L);
@@ -1122,7 +1122,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 break;
             case "rewind":
                 if (!engine.isCurrentMediaItemSeekable()) {
-                    showNotice("Seeking unavailable on this server · Down → Sources for seekable mirror", 6000L);
+                    showNotice("Seeking unavailable on this stream · Down → Streams to switch", 6000L);
                     break;
                 }
                 seekFromSec = Math.max(0L, engine.getCurrentPosition() / 1000L);

@@ -595,7 +595,7 @@ final class DesktopController {
     private void showResolverOverlay(String titleText) {
         hideResolverOverlay();
         resolverOverlay = true;
-        updateResolver(titleText, "Finding a stream…", "", "Esc to cancel");
+        updateResolver(titleText, "Starting playback…", "", "Esc to cancel");
     }
 
     private void updateResolver(String title, String status, String detail, String hint) {
@@ -800,8 +800,8 @@ final class DesktopController {
                 post(() -> {
                     if (outcome.attemptId != activeAttemptId) return;
                     if (outcome.needsExtendedSearch()) {
-                        updateResolver(null, "Checking all sources for seekable 1080p or 4K…",
-                            "Verifying video and audio tracks…", "Esc to cancel");
+                        updateResolver(null, "Checking audio & video quality…",
+                            "Checking for best quality & audio…", "Esc to cancel");
                         backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
                             @Override public void onProgress(BackendResolver.Progress p) {}
                             @Override public void onComplete(BackendResolver.Outcome extended) {
@@ -843,7 +843,7 @@ final class DesktopController {
                 return;
             }
             returnToLibraryWithAlternatives(
-                "No seekable 1080p or 4K source was verified for " + outcome.identity.displayTitle() + " right now." + outcome.searchDetails,
+                "No playable 1080p or 4K stream is ready for " + outcome.identity.displayTitle() + " right now.",
                 outcome.availableLanguages, false);
             return;
         }
@@ -861,7 +861,7 @@ final class DesktopController {
     private void playResolvedSource(BackendResolver.Outcome outcome, StreamSniffer.StreamInfo top, boolean extended) {
         currentAudioEvidence = top.audioEvidence(preferredLanguage, currentOriginalLanguage);
         currentAudioNotice = currentAudioEvidence == StreamSniffer.AudioEvidence.UNVERIFIED
-            ? ("Audio unverified · Use Audio or Sources (" + top.qualityLabel() + ")")
+            ? ("Audio unverified · Use Audio or Streams (" + top.qualityLabel() + ")")
             : null;
         if (!top.siteName.isEmpty()) currentSiteName = top.siteName;
         startNativeFromSniffed(top);
@@ -884,7 +884,7 @@ final class DesktopController {
         List<String> options = new ArrayList<>();
         options.add("Play " + topBadge + " (" + avail + ")");
         if (!outcome.identity.isSeries() && !currentTmdbId.isEmpty()) {
-            options.add("Try deeper web search for " + wanted + " audio");
+            options.add("Try extended search for " + wanted + " audio");
         }
         options.add("Back to details");
 
@@ -894,7 +894,7 @@ final class DesktopController {
                 currentAudioEvidence = outcome.topEvidence;
                 currentAudioNotice = wanted + " audio unavailable · Playing " + avail;
                 startNativeFromSniffed(top);
-            } else if (picked.startsWith("Try deeper")) {
+            } else if (picked.startsWith("Try extended")) {
                 startOptInWebSearch(null);
             } else {
                 resumeLibraryWebView();
@@ -913,21 +913,18 @@ final class DesktopController {
         List<String> options = new ArrayList<>();
         options.add("Retry playback");
         if (currentIdentity != null && !currentIdentity.isSeries() && !currentTmdbId.isEmpty()) {
-            options.add("Try deeper web search (slower)");
-            options.add("Open manual websites list");
+            options.add("Try extended search");
         }
         options.add("Back to details");
 
-        String title = isMidPlaybackFailure ? "Playback interrupted" : "No stream available";
+        if (!availableLangs.isEmpty()) reason += "\nAvailable audio · " + String.join(", ", availableLangs);
+        String title = isMidPlaybackFailure ? "Playback interrupted" : "Unable to play right now";
         showChoices(title, reason, options, which -> {
             String choice = options.get(which);
             if (choice.startsWith("Retry")) {
                 if (currentIdentity != null) startDirectBackendResolve(currentIdentity);
-            } else if (choice.startsWith("Try deeper")) {
+            } else if (choice.startsWith("Try extended")) {
                 startOptInWebSearch(null);
-            } else if (choice.startsWith("Open manual")) {
-                resumeLibraryWebView();
-                jsLibrary("restoreSource(true)");
             } else {
                 resumeLibraryWebView();
                 jsLibrary("restoreSource(false)");
@@ -1004,7 +1001,7 @@ final class DesktopController {
                 @Override public void onFallback(String siteName, String siteUrl) {
                     if (autoPicker == null) return;
                     autoPicker = null;
-                    returnToLibraryWithAlternatives("No direct native stream found on " + siteName + ".",
+                    returnToLibraryWithAlternatives("Unable to find a playable stream right now.",
                         Collections.emptyList(), false);
                 }
             }
@@ -1020,10 +1017,9 @@ final class DesktopController {
             String nextUrl = MovieSources.watchUrl(nextSite, currentTmdbId, currentMovieTitle);
             if (!MovieSources.allowed(nextUrl)) continue;
             autoFallbackCount++;
-            String prev = currentSiteName;
             currentSiteName = nextSite;
             currentSiteUrl = nextUrl;
-            toast((prev.isEmpty() ? "Site" : prev) + " " + reason + " · Switching to " + nextSite);
+            toast("Trying another stream…");
             openSite(nextUrl, false, false);
             return true;
         }
@@ -1035,15 +1031,11 @@ final class DesktopController {
         for (int i = 0; i < sniffedStreams.size(); i++) {
             StreamSniffer.StreamInfo s = sniffedStreams.get(i);
             String base = s.displayBadge(preferredLanguage);
-            if (base.isEmpty()) base = (currentSiteName.isEmpty() ? "Stream" : currentSiteName) + " · " + s.qualityLabel();
+            if (base.isEmpty()) base = s.qualityLabel();
             arr.add(base + (sniffedStreams.size() > 1 ? (" (#" + (i + 1) + ")") : ""));
         }
-        arr.add("Refresh sources");
-        arr.add("Flag wrong audio label (try next)");
-        if (currentIdentity == null || !currentIdentity.isSeries()) {
-            arr.add("Try deeper web search");
-            arr.add("Website player (manual)");
-        }
+        arr.add("Check for higher quality");
+        arr.add("Wrong audio? Try next stream");
         return arr;
     }
 
@@ -1056,7 +1048,7 @@ final class DesktopController {
         MediaIdentity identity = currentIdentity;
         long attempt = activeAttemptId;
         long version = ++refreshVersion;
-        if (manual) nativePlayer.showNotice("Checking sources…", 2500L);
+        if (manual) nativePlayer.showNotice("Checking audio & quality…", 2500L);
         backendResolver.refresh(identity, sniffedStreams, sniffedSubs, completed, new BackendResolver.Listener() {
             @Override public void onProgress(BackendResolver.Progress progress) {
                 if (progress == null || progress.streams.isEmpty()) return;
@@ -1099,14 +1091,14 @@ final class DesktopController {
         if (!best.improvesPlayback(playing, preferredLanguage, currentOriginalLanguage)
                 || (best.isVerified4K() && deviceFailed4kDecode)
                 || !isAudioCompatibleForFailover(best)) {
-            if (manual && !liveProgress) nativePlayer.showNotice("Sources checked · " + sniffedStreams.size() + " available", 3500L);
+            if (manual && !liveProgress) nativePlayer.showNotice("Checked · " + sniffedStreams.size() + " streams ready", 3500L);
             return;
         }
         if (best.url.equals(notifiedUpgradeUrl) && !manual) return;
         notifiedUpgradeUrl = best.url;
         String msg = (!playing.isVerified4K() && best.isVerified4K() && best.seekable)
-            ? ("4K seekable source ready · Open Sources to switch (" + best.displayBadge(preferredLanguage) + ")")
-            : ("Better source ready · Open Sources (" + best.displayBadge(preferredLanguage) + ")");
+            ? ("4K seekable ready · Open Streams (" + best.displayBadge(preferredLanguage) + ")")
+            : ("Better quality ready · Open Streams (" + best.displayBadge(preferredLanguage) + ")");
         nativePlayer.showNotice(msg, 9000L);
     }
 
@@ -1161,7 +1153,7 @@ final class DesktopController {
                 currentAudioNotice = "Flagged audio mismatch · Switched to " + next.displayBadge(preferredLanguage);
                 startNativeFromSniffed(next);
             } else {
-                toast("Flagged · Trying deeper search");
+                toast("Trying another stream…");
                 startOptInWebSearch(null);
             }
             return;
@@ -1630,7 +1622,7 @@ final class DesktopController {
             return;
         }
         returnToLibraryWithAlternatives(
-            "The active stream stopped and no other compatible native source was available.",
+            "Playback stopped and no other compatible stream is available right now.",
             Collections.emptyList(), true);
     }
 

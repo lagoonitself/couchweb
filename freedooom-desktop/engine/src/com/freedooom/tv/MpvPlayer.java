@@ -650,7 +650,7 @@ final class MpvPlayer {
                         reportedAudioNotice = true;
                         if (activeAudioUnverified) {
                             if (expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
-                                showNotice(preferredLanguage + " audio unverified · Use Audio or Sources", 8000L);
+                                showNotice(preferredLanguage + " audio unverified · Use Audio or Streams", 8000L);
                             }
                         } else if (!activeAudioLabel.isEmpty()
                                 && !StreamSniffer.matchesLanguage(activeAudioLabel, preferredLanguage)) {
@@ -668,12 +668,12 @@ final class MpvPlayer {
                     if (!reportedAudioNotice && activeAudioUnverified
                             && expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
                         reportedAudioNotice = true;
-                        showNotice("Audio unverified · Use Audio or Sources to verify", 7000L);
+                        showNotice("Audio unverified · Use Audio or Streams", 7000L);
                     }
                 } else if (!reportedAudioNotice && activeAudioUnverified
                         && expectedAudioEvidence != StreamSniffer.AudioEvidence.CONFIRMED) {
                     reportedAudioNotice = true;
-                    showNotice("Audio unverified · Use Audio or Sources", 6500L);
+                    showNotice("Audio unverified · Use Audio or Streams", 6500L);
                 }
             }
         }
@@ -763,7 +763,7 @@ final class MpvPlayer {
                 break;
             case "seek":
                 if (!isSeekable()) {
-                    showNotice("Seeking unavailable · Try Refresh sources", 6000L);
+                    showNotice("Seeking unavailable · Open Streams to switch", 6000L);
                     break;
                 }
                 beginSeek(Math.max(0L, index));
@@ -771,7 +771,7 @@ final class MpvPlayer {
                 break;
             case "forward":
                 if (!isSeekable()) {
-                    showNotice("Seeking unavailable · Try Refresh sources", 6000L);
+                    showNotice("Seeking unavailable · Open Streams to switch", 6000L);
                     break;
                 }
                 beginSeek(Math.max(0L, currentPositionMs() / 1000L) + 10L);
@@ -779,7 +779,7 @@ final class MpvPlayer {
                 break;
             case "rewind":
                 if (!isSeekable()) {
-                    showNotice("Seeking unavailable · Try Refresh sources", 6000L);
+                    showNotice("Seeking unavailable · Open Streams to switch", 6000L);
                     break;
                 }
                 beginSeek(Math.max(0L, currentPositionMs() / 1000L - 10L));

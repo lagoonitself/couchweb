@@ -1,15 +1,16 @@
 {
   "name": "lagoon-movies",
   "productName": "Lagoon Movies",
-  "version": "2.4.0",
-  "description": "Lagoon Movies Desktop · v2.4.0 by Anil (lagoonitself)",
+  "version": "2.5.0",
+  "description": "Lagoon Movies Desktop · v2.5.0 by Anil (lagoonitself)",
   "author": "Anil (lagoonitself) <https://github.com/lagoonitself>",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
     "engine": "bash scripts/engine.sh",
     "start": "npm run engine && env -u ELECTRON_RUN_AS_NODE electron .",
-    "windows": "npm run engine && bash scripts/windows.sh && ELECTRON_BUILDER_COMPRESSION_LEVEL=5 electron-builder --win nsis portable --x64 --publish never"
+    "linux": "npm run engine && bash scripts/linux.sh",
+    "windows": "npm run engine && bash scripts/windows.sh && node scripts/build-win.js"
   },
   "devDependencies": {
     "electron": "45.7.0",
@@ -17,24 +18,56 @@
   },
   "build": {
     "appId": "app.lagoon.desktop",
-    "files": ["electron/**", "package.json"],
-    "directories": { "buildResources": "build-res" },
-    "extraResources": [
-      "ui/**", "mpv/*.lua",
-      { "from": "build-res/icon.png", "to": "icon.png" },
-      { "from": "build/freedooom-engine.jar", "to": "engine/freedooom-engine.jar" },
-      { "from": "build/jre", "to": "jre" },
-      { "from": "vendor/mpv-win/mpv.exe", "to": "mpv/Lagoon Player.exe" },
-      { "from": "vendor/mpv-win/d3dcompiler_43.dll", "to": "mpv/d3dcompiler_43.dll" },
-      { "from": "build-res/licenses", "to": "licenses" }
+    "files": [
+      "electron/**",
+      "package.json"
     ],
-    "win": { "icon": "build-res/icon.ico", "signExecutable": false },
+    "directories": {
+      "buildResources": "build-res"
+    },
+    "extraResources": [
+      "ui/**",
+      "mpv/*.lua",
+      {
+        "from": "build-res/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "build/freedooom-engine.jar",
+        "to": "engine/freedooom-engine.jar"
+      },
+      {
+        "from": "build/jre",
+        "to": "jre"
+      },
+      {
+        "from": "vendor/mpv-win/mpv.exe",
+        "to": "mpv/Lagoon Player.exe"
+      },
+      {
+        "from": "vendor/mpv-win/d3dcompiler_43.dll",
+        "to": "mpv/d3dcompiler_43.dll"
+      },
+      {
+        "from": "build-res/licenses",
+        "to": "licenses"
+      }
+    ],
+    "win": {
+      "icon": "build-res/icon.ico",
+      "signExecutable": false
+    },
     "nsis": {
-      "artifactName": "Lagoon-Movies-Setup.exe",
-      "oneClick": true, "perMachine": false, "createStartMenuShortcut": true,
-      "createDesktopShortcut": true, "shortcutName": "Lagoon Movies",
+      "artifactName": "Lagoon-Setup.exe",
+      "oneClick": true,
+      "perMachine": false,
+      "createStartMenuShortcut": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Lagoon Movies",
       "differentialPackage": false
     },
-    "portable": { "artifactName": "Lagoon-Movies-Portable.exe" }
+    "portable": {
+      "artifactName": "Lagoon-Portable.exe"
+    }
   }
 }

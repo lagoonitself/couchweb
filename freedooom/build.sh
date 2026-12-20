@@ -65,13 +65,17 @@ PY
 
 "$BT/zipalign" -f -p 4 "$work/unaligned.apk" "$work/aligned.apk"
 
-KEYSTORE="build/debug.keystore"
+KEYSTORE="${LAGOON_TV_KEYSTORE:-build/debug.keystore}"
+KS_PASS="${LAGOON_KEYSTORE_PASS:-android}"
+KEY_ALIAS="${LAGOON_KEY_ALIAS:-freedooom}"
+KEY_PASS="${LAGOON_KEY_PASS:-$KS_PASS}"
 if [ ! -f "$KEYSTORE" ]; then
+  mkdir -p "$(dirname "$KEYSTORE")"
   keytool -genkeypair -v \
     -keystore "$KEYSTORE" \
-    -storepass android \
-    -alias freedooom \
-    -keypass android \
+    -storepass "$KS_PASS" \
+    -alias "$KEY_ALIAS" \
+    -keypass "$KEY_PASS" \
     -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=Freedooom,O=Local,C=US" >/dev/null 2>&1
 fi
@@ -79,9 +83,9 @@ fi
 echo "[6/6] Signing APK..."
 "$BT/apksigner" sign \
   --ks "$KEYSTORE" \
-  --ks-pass pass:android \
-  --ks-key-alias freedooom \
-  --key-pass pass:android \
+  --ks-pass "pass:$KS_PASS" \
+  --ks-key-alias "$KEY_ALIAS" \
+  --key-pass "pass:$KEY_PASS" \
   --out "$work/$apk.apk" \
   "$work/aligned.apk"
 

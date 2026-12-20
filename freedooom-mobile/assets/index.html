@@ -203,6 +203,10 @@ aside>small:empty,.ep-host:empty,.similar-host:empty{display:none}
 .creator-sub{font-size:12px;color:var(--muted);line-height:1.35}
 .creator-link{align-self:flex-start;margin-top:4px;display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;background:#ffffff1a;color:#fff;text-decoration:none;font-size:12.5px;font-weight:600;border:1px solid #ffffff26}
 .creator-link:active,.creator-link:focus{background:#fff;color:#090909}
+.update-pill{margin-left:auto;margin-right:8px;height:32px;padding:0 12px;border-radius:999px;background:var(--red);color:#fff;font-size:12px;font-weight:700;white-space:nowrap}
+.update-pill[hidden]{display:none}
+.update-pill:active,.update-pill:focus{background:#fff;color:#090909}
+.choices button.update-ready{background:#e50914;color:#fff;font-weight:700}
 .creator-sig{margin:20px var(--gutter) 28px;padding:14px 16px;border-radius:12px;background:linear-gradient(135deg,#1d0d10,#111 70%);border:1px solid #ffffff18;display:flex;flex-direction:column;gap:6px}
 .creator-sig b{font-size:13.5px;color:#f5f5f5;line-height:1.35}
 .creator-sig small{font-size:12px;color:var(--muted);line-height:1.35;overflow-wrap:anywhere}
@@ -244,6 +248,7 @@ aside>small:empty,.ep-host:empty,.similar-host:empty{display:none}
 <template id="letter"><svg class="mark" viewBox="0 0 42 63" aria-hidden="true"><path fill="#b20710" d="M2 0H15.5V63H2Z"/><path fill="#e50914" d="M2 42L15.5 50.5H41V63H2Z"/></svg></template>
 <header aria-label="Browse">
  <svg class="wordmark" role="img" aria-label="Lagoon Movies" viewBox="0 0 156 46"><defs><clipPath id="wm-arc"><path d="M0 0H156V46Q78 39.8 0 46Z"/></clipPath></defs><g clip-path="url(#wm-arc)" fill-rule="evenodd"><path d="M0 0H6.8V38.8H18.5V46H0Z"/><path d="M29.5 0H38.5L46.8 46H39.8L38.2 35.4H29.8L28.2 46H21.2ZM30.8 29.2H37.2L34 8.8Z"/><path d="M50 11.5C50 3.6 54.1 0 61.5 0C68.6 0 72.8 3.6 72.8 11.2V15.4H66.2V11.6C66.2 8 64.6 6.2 61.5 6.2C58.3 6.2 56.6 8 56.6 11.8V33.6C56.6 37.2 58.3 39 61.6 39C64.8 39 66.4 37.2 66.4 33.6V27.6H61.2V21.6H73V34.5C73 42.4 68.7 46 61.5 46C54.1 46 50 42.4 50 34.5Z"/><path d="M77.5 11.5C77.5 3.6 81.6 0 88.8 0C96 0 100.1 3.6 100.1 11.5V34.5C100.1 42.4 96 46 88.8 46C81.6 46 77.5 42.4 77.5 34.5ZM84.1 11.8V33C84.1 36.6 85.7 38.2 88.8 38.2C91.9 38.2 93.5 36.6 93.5 33V11.8C93.5 8 91.9 6.2 88.8 6.2C85.7 6.2 84.1 8 84.1 11.8Z"/><path d="M104.5 11.5C104.5 3.6 108.6 0 115.8 0C123 0 127.1 3.6 127.1 11.5V34.5C127.1 42.4 123 46 115.8 46C108.6 46 104.5 42.4 104.5 34.5ZM111.1 11.8V33.6C111.1 37.2 112.7 38.8 115.8 38.8C118.9 38.8 120.5 37.2 120.5 33.6V11.8C120.5 8 118.9 6.2 115.8 6.2C112.7 6.2 111.1 8 111.1 11.8Z"/><path d="M131.5 0H138.3L148.9 28.4V0H155.5V46H148.7L138.1 17.6V46H131.5Z"/></g></svg>
+ <button class="update-pill" hidden></button>
  <button class="profile" aria-label="My Lagoon Movies" aria-haspopup="dialog" aria-expanded="false">
   <svg class="face" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="pf" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#e50914"/><stop offset="100%" stop-color="#a80710"/></linearGradient></defs><rect width="40" height="40" fill="url(#pf)"/><g fill="#fff"><circle cx="11.5" cy="15.5" r="2.2"/><circle cx="28.5" cy="15.5" r="2.2"/></g><path d="M11 25.5Q20 31.5 29 24.5" stroke="#fff" stroke-width="2.5" stroke-linecap="round" fill="none"/></svg>
  </button>
@@ -606,12 +611,51 @@ function appendCreatorFooter(){
  const a=el(f,'a','github.com/lagoonitself','creator-link')
  a.href='https://github.com/lagoonitself';a.target='_blank';a.rel='noopener'
 }
+let updateState={currentVersion:'2.5.0',state:'idle',available:false,version:'',notes:'',progress:0,error:''}
+let profileUpdateButton=null
+function updateActionLabel(s){
+ const ver=s.version?'v'+s.version:''
+ const cur=s.currentVersion?'v'+s.currentVersion:''
+ if(s.state==='downloading')return 'Downloading update · '+(s.progress||0)+'%'
+ if(s.state==='verifying')return 'Verifying update…'
+ if(s.state==='installing')return 'Opening installer…'
+ if(s.state==='permission')return 'Allow install in Settings'
+ if(s.state==='checking')return 'Checking for updates…'
+ if(s.available)return 'Update now'+(ver?' · '+ver:'')
+ if(s.state==='up-to-date')return 'Up to date'+(cur?' · '+cur:'')
+ if(s.state==='error'&&s.error)return s.error+' · Retry'
+ return 'Check for updates'+(cur?' · '+cur:'')
+}
+function triggerAppUpdate(){
+ if(updateState.available||updateState.state==='permission'){
+  fetch('/update/install').then(r=>r.ok?r.json():null).then(s=>{if(s)onUpdateState(s)}).catch(()=>{})
+ }else{
+  fetch('/update/check?force=1').then(r=>r.ok?r.json():null).then(s=>{if(s)onUpdateState(s)}).catch(()=>{})
+ }
+}
+function onUpdateState(next){
+ if(!next||typeof next!=='object')return
+ updateState={...updateState,...next}
+ const pill=$('.update-pill')
+ if(pill){
+  const show=Boolean(updateState.available||['downloading','verifying','installing','permission'].includes(updateState.state))
+  pill.hidden=!show
+  if(show)pill.textContent=updateActionLabel(updateState)
+ }
+ if(profileUpdateButton&&profileUpdateButton.isConnected){
+  profileUpdateButton.textContent=updateActionLabel(updateState)
+  profileUpdateButton.classList.toggle('update-ready',Boolean(updateState.available))
+ }
+}
+window.onUpdateState=onUpdateState
 function openProfile(){
  const trigger=$('.profile')
  const sheet=makeSheet(document.body,'My Lagoon Movies','')
  button(sheet.items,'Preferred audio · '+prefLang,()=>{closeSheet();selectAudio(trigger)})
  button(sheet.items,'My list',()=>{closeSheet();select('My list')})
  button(sheet.items,'Providers · browse websites',()=>{closeSheet();select('Providers')})
+ profileUpdateButton=button(sheet.items,updateActionLabel(updateState),()=>triggerAppUpdate())
+ profileUpdateButton.classList.toggle('update-ready',Boolean(updateState.available))
  buildCreatorCard(sheet.items)
  showSheet(sheet,trigger)
 }
@@ -1005,7 +1049,7 @@ function nativeProgress(id,seconds,rec){
  if(!detail.hidden&&activeDetailContext?.currentProgressKey()===id)activeDetailContext.syncPlayButton()
 }
 function playLabel(){
- return preferred==='Auto'?'Play':'Play ('+preferred+')'
+ return 'Play'
 }
 let lastMlFeedSig=''
 function mlRailSig(r){
@@ -1597,7 +1641,7 @@ function openMovie(m,play=false,returning=false){
  }
 
  const action=button(row,'',start,'play')
- const restartBtn=button(row,'',()=>nativeMovie?launch(0):visit(preferred,0),'restart')
+ const restartBtn=button(row,'',()=>nativeMovie?launch(0):visit('Auto',0),'restart')
  label(restartBtn,'restart','Start over')
  restartBtn.hidden=true
  saveButton(row,m)
@@ -1612,12 +1656,8 @@ function openMovie(m,play=false,returning=false){
   icon(langBtn,'down')
  }
  updateAudio()
- const moreBtn=button(tools,'',()=>showSites(sources.hidden),'change')
- label(moreBtn,'more','More options')
- for(const b of [moreBtn,langBtn]){
-  b.setAttribute('aria-haspopup','dialog')
-  b.setAttribute('aria-expanded','false')
- }
+ langBtn.setAttribute('aria-haspopup','dialog')
+ langBtn.setAttribute('aria-expanded','false')
  const dismiss=button(tools,'',()=>{
   sendRecEvent('dismiss',m)
   recDirty=true
@@ -1630,7 +1670,6 @@ function openMovie(m,play=false,returning=false){
  action.focus({preventScroll:true})
 
  const status=el(detail,'small')
- const sources=makeSheet(detail,'Playback sources','Choose where to play this title.','sources')
  const epHost=el(detail,'div','','ep-host')
  const simHost=el(detail,'div','','similar-host')
  if(!nativeMovie){
@@ -1655,7 +1694,8 @@ function openMovie(m,play=false,returning=false){
     const expTitle=(!Array.isArray(res)&&res.exploreTitle)?res.exploreTitle:'Discover something new'
     if(!simItems.length&&!expItems.length)return
     simHost.replaceChildren()
-    const head=el(simHost,'div','','similar-head')
+    const group=el(simHost,'div','','similar-group')
+    const head=el(group,'div','','similar-head')
     el(head,'h2','More like this')
     const refreshBtn=button(head,'Fresh picks',()=>{
      if(refreshBtn.getAttribute('aria-busy')==='true')return
@@ -1666,7 +1706,7 @@ function openMovie(m,play=false,returning=false){
       if(refreshBtn.isConnected){refreshBtn.removeAttribute('aria-busy');refreshBtn.textContent='Fresh picks'}
      })
     },'sim-refresh')
-    const strip=el(simHost,'div','','strip')
+    const strip=el(group,'div','','strip')
     simItems.slice(0,12).forEach((item,idx)=>{
      poster(strip,item,item._badge||'')
      const k=getImdb(item)||getTmdb(item)||canonicalId(item)
@@ -1822,23 +1862,6 @@ function openMovie(m,play=false,returning=false){
   paintSeason(selectedSeason,Math.floor(idx/CHUNK)*CHUNK)
  }
 
- function showSites(show){
-  if(!show){closeSheet();return}
-  if(pendingVisit)return
-  if(!sources.items.childElementCount){
-   for(const site of ['DeepSearch',...movieSites]){
-    const b=button(sources.items,site==='DeepSearch'?'Deeper web search':site,()=>visit(site))
-    b.dataset.site=site
-   }
-  }
-  for(const b of sources.items.children){
-   b.querySelector('svg')?.remove()
-   b.toggleAttribute('data-chosen',b.dataset.site===preferred)
-   if(b.dataset.site===preferred)icon(b,'check')
-  }
-  showSheet(sources,moreBtn,sources.querySelector('[data-chosen]'))
- }
-
  function launch(seconds){
   location.href='freedooom://native/'+nativeMovie.id+'?seconds='+seconds
  }
@@ -1847,7 +1870,7 @@ function openMovie(m,play=false,returning=false){
   const rec=progress[currentProgressKey()]
   const pos=rec?.completed?0:rec?.seconds||0
   if(nativeMovie)launch(pos)
-  else visit(preferred,pos)
+  else visit('Auto',pos)
  }
 
  activeDetailContext.playEpisode=(ns,ne,sec=0)=>{
@@ -1859,7 +1882,6 @@ function openMovie(m,play=false,returning=false){
 
  async function visit(site,seconds){
   if(pendingVisit)return
-  if(openedSheet===sources)closeSheet()
   if(!id&&String(m.id).startsWith('tt')&&(!imdb||type==='movie')){
    const visitToken=pendingVisit={}
    status.textContent='Preparing your title…'
@@ -1875,17 +1897,13 @@ function openMovie(m,play=false,returning=false){
   }
   const hasAnyId=(id&&/^[1-9]\d{0,9}$/.test(id))||(imdb&&/^tt\d+$/.test(imdb))
   if(!hasAnyId){
-   status.textContent='No stream identifier found for this title. Try searching in Providers.'
+   status.textContent='Unable to play this title right now.'
    return
   }
   const pk=currentProgressKey()
   const resumeSec=seconds===undefined?(progress[pk]?.seconds||0):seconds
-  if(site!=='DeepSearch'&&type!=='series'){
-   preferred=localStorage.movieSite=site
-  }
   syncPlayButton()
   status.textContent=''
-  sources.querySelector('p').textContent='Choose where to play this title.'
   action.focus({preventScroll:true})
   const nextEp=type==='series'?nextRegularEpisode(allVideos,curSeason,curEpisode):null
   const extra={
@@ -1916,17 +1934,15 @@ function openMovie(m,play=false,returning=false){
 
 function nativeFailed(){
  if(detail.hidden)return
- $('aside small').textContent='Could not play this stream. Press Play to retry or open More options.'
+ $('aside small').textContent='Could not play this title right now. Press Play to retry.'
  detail.querySelector('.play').focus()
 }
 function restoreSource(failed=false){
  if(detail.hidden)return
  if(failed){
-  const ch=detail.querySelector('.change')
-  if(ch&&detail.querySelector('.sources').hidden)ch.click()
-  $('aside small').textContent='Direct backends could not start playback. Try another source.'
-  $('aside .sources p').textContent='Playback couldn’t start automatically. Try another source.'
- }else detail.querySelector('.play').focus()
+  $('aside small').textContent='Couldn’t start playback right now. Press Play to try again.'
+ }
+ detail.querySelector('.play').focus()
 }
 function goBack(){
  if(openedSheet){closeSheet();return}
@@ -2049,8 +2065,9 @@ function previewTile(b){
  for(let p=b.previousElementSibling;p;p=p.previousElementSibling)idx++
  strip.scrollLeft=Math.round(idx*cachedStepPx)
  if(!sameRow){
-  const top=host.offsetTop-innerHeight*.175
-  root.scrollTop=Math.max(0,top)
+  const topRatio=root===detail?.12:.175
+  const hostTop=host.getBoundingClientRect().top-root.getBoundingClientRect().top+root.scrollTop
+  root.scrollTop=Math.max(0,Math.round(hostTop-innerHeight*topRatio))
  }
 }
 let bodyScrolled=false
@@ -2081,7 +2098,7 @@ function focusControl(b){
 }
 function nextInRow(b,forward){
  let sib=forward?b.nextElementSibling:b.previousElementSibling
- while(sib&&sib.tagName!=='BUTTON')sib=forward?sib.nextElementSibling:sib.previousElementSibling
+ while(sib&&(sib.tagName!=='BUTTON'||sib.hidden))sib=forward?sib.nextElementSibling:sib.previousElementSibling
  if(sib)focusControl(sib)
 }
 let lastTouch=0
@@ -2175,13 +2192,15 @@ Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress'
  providers=sites.map((site,index)=>({...site,index,host:new URL(site.url).hostname}))
  movieSites=['Auto',...links]
  if(!localStorage.autoDefaultV2){localStorage.autoDefaultV2='1';localStorage.movieSite='Auto'}
- preferred=movieSites.includes(localStorage.movieSite)?localStorage.movieSite:'Auto'
+ preferred='Auto'
  progress=history
  direct=streams.map(({stream,...movie})=>({...movie,type:'movie'}))
  films=data.map(m=>({...m,type:'movie'}))
  for(const m of films)if(m.poster?.startsWith('art/'))bundledPosters.add(getImdb(m).slice(2))
  icon($('.profile'),'down')
  $('.profile').onclick=openProfile
+ const upPill=$('.update-pill');if(upPill)upPill.onclick=triggerAppUpdate
+ fetch('/update/status').then(r=>r.ok?r.json():null).then(s=>{if(s)onUpdateState(s)}).catch(()=>{})
  for(const [name,key] of [['Home','home'],['Search','search'],['Discover','discover'],['My list','list']]){
   const b=button(nav,'',()=>{if(tab===name&&name==='Home'&&main.scrollTop>0){main.scrollTo({top:0,behavior:'smooth'});return}select(name)})
   b.dataset.tab=name

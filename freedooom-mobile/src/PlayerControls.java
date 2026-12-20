@@ -40,7 +40,7 @@ final class PlayerControls extends FrameLayout {
     private final Timeline timeline;
     private final TextView[] tabs;
     private final String[] keys = {"audio", "subs", "quality", "speed", "fit", "sources"};
-    private final String[] names = {"Audio", "Subtitles", "Quality", "Speed", "Screen", "Sources"};
+    private final String[] names = {"Audio", "Subtitles", "Quality", "Speed", "Screen", "Streams"};
     private final TextView seekLeft, seekRight;
     private final GestureDetector gestures;
     private final ScaleGestureDetector pinch;
@@ -453,14 +453,13 @@ final class PlayerControls extends FrameLayout {
         if ("sources".equals(key) && active >= 0 && active < count && state.optBoolean("rendered")) {
             String[] lines = labels[active].split("\n", 2);
             if (lines.length == 2) {
-                String provider = lines[0].split("  ·  ", 2)[0];
                 String actual = state.optString("qualityTag", "");
                 if (actual.isEmpty()) actual = "Unknown";
                 String languages = state.optString("currentLanguages", "");
                 if (!languages.isEmpty()) lines[1] = "Audio  " + languages;
                 int w = state.optInt("width"), h = state.optInt("height");
                 if (w > 0 && h > 0) actual += " (" + w + "×" + h + ")";
-                labels[active] = provider + "  ·  " + actual + (state.optBoolean("seekable") ? "  ·  Seekable" : "  ·  No seek")
+                labels[active] = actual + (state.optBoolean("seekable") ? "  ·  Seekable" : "  ·  No seek")
                     + "\n" + lines[1];
             }
         }
@@ -470,7 +469,7 @@ final class PlayerControls extends FrameLayout {
             String audio = state.optString("activeAudio", "");
             String languages = state.optString("sourceLanguages", "");
             if (!audio.isEmpty()) note = "Playing · " + audio;
-            if (!languages.isEmpty()) note = (note == null ? "" : note + "\n") + "Audio across sources · " + languages;
+            if (!languages.isEmpty()) note = (note == null ? "" : note + "\n") + "Available audio · " + languages;
         }
         removeCallbacks(hide);
         if (dialog != null) dialog.dismiss();

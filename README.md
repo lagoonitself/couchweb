@@ -24,16 +24,16 @@
 
 ---
 
-## Downloads — [Latest Release (`v2.4.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
+## Downloads — [Latest Release (`v2.5.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/lagoon-tv.apk) | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner |
-| **Android Phone & Tablet** | [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/lagoon-mobile.apk) | Portrait, landscape & tablet responsive touch UI, PiP |
-| **Windows 10 / 11 (x64)** | [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/Lagoon-Setup.exe) | One-click installer — bundles Java 21 runtime + `mpv` |
-| **Windows 10 / 11 Portable** | [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/Lagoon-Portable.exe) | Run directly from anywhere without installing |
-| **Linux Desktop (x64)** | [**`lagoon-desktop-linux.tar.gz`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/lagoon-desktop-linux.tar.gz) | Includes one-command `./install.sh` + desktop entry |
-| **Checksums** | [**`SHA256SUMS.txt`**](https://github.com/lagoonitself/lagoon-movies/releases/download/v2.4.0/SHA256SUMS.txt) | SHA-256 verification hashes for all binaries |
+| **Android TV / Google TV** | [**`lagoon-tv.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-tv.apk) | D-pad first, 4K UI, hardware ExoPlayer, Leanback banner, in-app OTA updates |
+| **Android Phone & Tablet** | [**`lagoon-mobile.apk`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-mobile.apk) | Portrait, landscape & tablet responsive touch UI, PiP, in-app OTA updates |
+| **Windows 10 / 11 (x64)** | [**`Lagoon-Setup.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Setup.exe) | One-click installer — bundles Java 21 runtime + `mpv`, in-app OTA updates |
+| **Windows 10 / 11 Portable** | [**`Lagoon-Portable.exe`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Portable.exe) | Run directly from anywhere without installing, self-updating |
+| **Linux Desktop (x64)** | [**`lagoon-desktop-linux.tar.gz`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-desktop-linux.tar.gz) | Includes one-command `./install.sh` + desktop entry, in-app OTA updates |
+| **Update Feed & Checksums** | [**`update.json`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/update.json) · [**`SHA256SUMS.txt`**](https://github.com/lagoonitself/lagoon-movies/releases/latest/download/SHA256SUMS.txt) | Signed OTA update manifest & SHA-256 verification hashes |
 
 ---
 

@@ -32,7 +32,7 @@ local MENUS = {
   { key = 'quality', label = 'Quality' },
   { key = 'speed', label = 'Speed' },
   { key = 'fit', label = 'Fit' },
-  { key = 'sources', label = 'Sources' },
+  { key = 'sources', label = 'Streams' },
 }
 
 local function now() return mp.get_time() end

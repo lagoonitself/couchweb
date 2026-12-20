@@ -83,7 +83,7 @@ final class WebProbePicker {
 
     void start() {
         long gen = ++generation;
-        main.showPickerOverlay(movieTitle, "Checking available sources…", "", "Esc to cancel");
+        main.showPickerOverlay(movieTitle, "Preparing playback…", "", "Esc to cancel");
         fillSlots();
         main.postDelayed(() -> poll(gen), 900L);
         main.postDelayed(() -> { if (gen == generation) onTotalTimeout(); }, MAX_TOTAL_SCAN_MS);
@@ -126,32 +126,23 @@ final class WebProbePicker {
         String status;
         String langNote = wantsSpecificLanguage() ? " · " + preferredLanguage + " audio" : "";
         if (foundStreams.isEmpty()) {
-            status = "Scanning sites for highest quality" + langNote + "…";
+            status = "Finding best quality" + langNote + "…";
         } else {
             StreamSniffer.RankedResult ranked = StreamSniffer.rankStreams(
                 foundStreams, preferredLanguage, effectiveOriginalLanguage());
             StreamSniffer.StreamInfo top = ranked.streams.get(0);
             if (wantsSpecificLanguage() && ranked.languageFallback) {
-                status = "Best so far: " + top.displayBadge("Original") + " · checking sites for " + preferredLanguage + "…";
+                status = "Ready · " + top.displayBadge("Original") + " · checking for " + preferredLanguage + " audio…";
             } else if (!top.is4K() && scanAllSites && (!queue.isEmpty() || !activeProbes.isEmpty())) {
-                status = "Best so far: " + top.displayBadge(preferredLanguage) + " · checking for higher quality…";
+                status = "Ready · " + top.displayBadge(preferredLanguage) + " · checking for higher quality…";
             } else {
-                status = "Best so far: " + top.displayBadge(preferredLanguage);
+                status = "Ready · " + top.displayBadge(preferredLanguage);
             }
         }
-        List<String> activeNames = new ArrayList<>();
-        for (Probe p : activeProbes) activeNames.add(p.siteName);
-        String checking = activeNames.isEmpty()
-            ? (pendingInspections.get() > 0 ? "Inspecting streams…" : "Starting the player…")
-            : "Checking " + String.join(", ", activeNames);
-        String detail;
-        if (scanAllSites && totalSites > 1) {
-            detail = "Sites " + Math.min(completedSites + activeProbes.size(), totalSites)
-                + "/" + totalSites + " · " + foundStreams.size() + " found · " + checking;
-        } else {
-            detail = checking;
-        }
-        String hint = foundStreams.isEmpty() ? "Esc to cancel" : "Enter to play best so far   ·   Esc to cancel";
+        String detail = foundStreams.isEmpty()
+            ? "Checking audio & video quality…"
+            : (activeProbes.isEmpty() && pendingInspections.get() == 0 ? "Starting playback…" : "Checking for higher quality…");
+        String hint = foundStreams.isEmpty() ? "Esc to cancel" : "Enter to play now   ·   Esc to cancel";
         main.showPickerOverlay(movieTitle, status, detail, hint);
     }
 

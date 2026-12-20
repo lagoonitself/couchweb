@@ -102,7 +102,8 @@ public class Checks {
         var variant4k = StreamSniffer.parsePlaylist("https://totallyacdn.fun/aws/hls/257752/video_2160p.m3u8?sign=x", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
         assert variant4k != null && variant4k.is4K() && "4K".equals(variant4k.qualityLabel());
         var tagged = infoTa.withSite("Catflix", "https://catflix.mov/media/tmdb-movie-603-the-matrix");
-        assert "Catflix · 4K · Tamil · Seek untested".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
+        assert "4K · Tamil · Seek untested".equals(tagged.displayBadge("Original")) : tagged.displayBadge("Original");
+        assert !tagged.displayBadge("Original").contains("Catflix") && !tagged.sourceLabel("Tamil", "Tamil").contains("Catflix");
         var hindiUrlInfo = StreamSniffer.parsePlaylist("https://img1.fcxmb.com/myhls/6yue/The_Matrix_Hindi/index_266.m3u8", norm, "#EXTM3U\n#EXT-X-TARGETDURATION:6\nseg0.ts\n");
         assert hindiUrlInfo != null && hindiUrlInfo.hasAudioLanguage("Hindi");
         assert StreamSniffer.isStreamCandidate("https://sinya.st/api/c?t=Qsef8RQIcmPSWNxM9U_whxRB2BSsF_bPs&one=1");

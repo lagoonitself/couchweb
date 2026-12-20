@@ -53,7 +53,7 @@ final class PlayerControls extends FrameLayout {
     PlayerControls(Activity a, String site, Consumer<String> control){
         super(a);
         activity=a;send=control;
-        names=new String[]{"Audio","Subtitles","Quality","Speed","Screen","Sources"};
+        names=new String[]{"Audio","Subtitles","Quality","Speed","Screen","Streams"};
         tabs=new TextView[names.length];
         focusedTabBg=new GradientDrawable();
         focusedTabBg.setColor(0xffffffff);
@@ -209,7 +209,7 @@ final class PlayerControls extends FrameLayout {
         hint.setText(tab>=0?"Left / Right to choose  ·  OK to open  ·  Up for timeline":
             target>=0?"Hold Left / Right to scrub  ·  OK to seek  ·  Back to cancel":
             state.optBoolean("ended")?"OK to replay  ·  Back to return":
-            !state.optBoolean("seekable",true)?"Seeking unavailable on this server  ·  OK to play or pause  ·  Down for Sources":
+            !state.optBoolean("seekable",true)?"Seeking unavailable on this stream  ·  OK to play or pause  ·  Down for Streams":
             "Left / Right to scrub  ·  OK to play or pause  ·  Down for settings");
     }
     void ended(){target=tab=-1;showPanel();removeCallbacks(hide);}
@@ -249,10 +249,10 @@ final class PlayerControls extends FrameLayout {
             tab=Math.max(0,Math.min(visibleTabCount()-1,tab+dx));
         }else{
             int duration=state.optInt("duration");
-            if(duration<=0){showPanel();hint.setText("Timeline unavailable on this source");return true;}
+            if(duration<=0){showPanel();hint.setText("Timeline unavailable");return true;}
             if(!state.optBoolean("seekable",true)){
                 showPanel();
-                hint.setText("Seeking unavailable on this server  ·  Down → Sources for seekable mirror");
+                hint.setText("Seeking unavailable on this stream  ·  Down → Streams to switch");
                 return true;
             }
             long now=SystemClock.uptimeMillis();
@@ -278,14 +278,13 @@ final class PlayerControls extends FrameLayout {
         if("sources".equals(key) && active>=0 && active<count && state.optBoolean("rendered")){
             String[] lines = labels[active].split("\n", 2);
             if (lines.length == 2) {
-                String provider = lines[0].split("  ·  ", 2)[0];
                 String actual = state.optString("qualityTag", "");
                 if (actual.isEmpty()) actual = "Unknown";
                 String languages = state.optString("currentLanguages", "");
                 if (!languages.isEmpty()) lines[1] = "Audio  " + languages;
                 int w = state.optInt("width"), h = state.optInt("height");
                 if (w > 0 && h > 0) actual += " (" + w + "×" + h + ")";
-                labels[active] = provider + "  ·  " + actual + (state.optBoolean("seekable") ? "  ·  Seekable" : "  ·  No seek")
+                labels[active] = actual + (state.optBoolean("seekable") ? "  ·  Seekable" : "  ·  No seek")
                     + "\n" + lines[1];
             }
         }
@@ -295,7 +294,7 @@ final class PlayerControls extends FrameLayout {
             String audio = state.optString("activeAudio", "");
             String languages = state.optString("sourceLanguages", "");
             if (!audio.isEmpty()) note = "Playing · " + audio;
-            if (!languages.isEmpty()) note = (note == null ? "" : note + "\n") + "Audio across sources · " + languages;
+            if (!languages.isEmpty()) note = (note == null ? "" : note + "\n") + "Available audio · " + languages;
         }
         panel.setAlpha(0.32f);
         dialog=TvUi.choices(activity,title,note,labels,active,i->{

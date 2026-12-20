@@ -162,7 +162,7 @@ final class AutoStreamPicker {
     private TvUi.Loading loadingView;
 
     private void buildOverlay() {
-        TvUi.Loading loading = new TvUi.Loading(context, movieTitle, "Checking available sources…");
+        TvUi.Loading loading = new TvUi.Loading(context, movieTitle, "Preparing playback…");
         overlay = loading;
         statusView = loading.status;
         detailView = loading.detail;
@@ -185,24 +185,16 @@ final class AutoStreamPicker {
         String langNote = wantsSpecificLanguage() ? " · " + preferredLanguage + " audio" : "";
         List<StreamSniffer.StreamInfo> eligible = eligibleStreams();
         if (eligible.isEmpty()) {
-            statusView.setText("Finding seekable 1080p or 4K" + langNote + "…");
+            statusView.setText("Finding best quality" + langNote + "…");
         } else {
             StreamSniffer.StreamInfo top = eligible.get(0);
-            statusView.setText("Best so far · " + top.displayBadge(preferredLanguage)
+            statusView.setText("Ready · " + top.displayBadge(preferredLanguage)
                 + (!top.is4K() && scanAllSites ? " · checking for 4K…" : ""));
         }
 
-        List<String> activeNames = new ArrayList<>();
-        for (Probe p : activeProbes) activeNames.add(p.siteName);
-        String checking = activeNames.isEmpty()
-            ? (pendingInspections.get() > 0 ? "Inspecting streams…" : "Starting the player…")
-            : "Checking " + String.join(", ", activeNames);
-        if (scanAllSites && totalSites > 1) {
-            detailView.setText("Sites " + Math.min(completedSites + activeProbes.size(), totalSites)
-                + "/" + totalSites + " · " + eligible.size() + " found · " + checking);
-        } else {
-            detailView.setText(checking);
-        }
+        detailView.setText(eligible.isEmpty()
+            ? "Checking audio & video quality…"
+            : (activeProbes.isEmpty() && pendingInspections.get() == 0 ? "Starting playback…" : "Checking for higher quality…"));
         if (loadingView != null) loadingView.setCanPlayNow(!eligible.isEmpty());
         if (overlay != null) overlay.bringToFront();
     }

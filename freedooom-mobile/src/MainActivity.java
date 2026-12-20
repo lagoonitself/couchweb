@@ -377,12 +377,22 @@ public class MainActivity extends Activity {
         String rating = uri.getQueryParameter("rating");
         String poster = uri.getQueryParameter("poster");
         String background = uri.getQueryParameter("background");
-        recordRecSignal(action, type, imdb, tmdb, rawId, title, year, lang, genres, rating, poster, background);
+        String country = uri.getQueryParameter("country");
+        String director = uri.getQueryParameter("director");
+        String cast = uri.getQueryParameter("cast");
+        recordRecSignal(action, type, imdb, tmdb, rawId, title, year, lang, genres, rating, poster, background, country, director, cast);
     }
 
     private void recordRecSignal(String action, String type, String imdb, String tmdb, String rawId,
                                  String title, String year, String lang, String genres,
                                  String rating, String poster, String background) {
+        recordRecSignal(action, type, imdb, tmdb, rawId, title, year, lang, genres, rating, poster, background, "", "", "");
+    }
+
+    private void recordRecSignal(String action, String type, String imdb, String tmdb, String rawId,
+                                 String title, String year, String lang, String genres,
+                                 String rating, String poster, String background,
+                                 String country, String director, String cast) {
         String cleanImdb = MediaIdentity.cleanImdb(imdb);
         String cleanTmdb = MediaIdentity.cleanTmdb(tmdb);
         String key = !cleanImdb.isEmpty() ? cleanImdb : (!cleanTmdb.isEmpty() ? ("tmdb:" + cleanTmdb) : (rawId != null ? rawId : ""));
@@ -427,6 +437,9 @@ public class MainActivity extends Activity {
                         if (rating != null && !rating.isEmpty()) meta.put("imdbRating", rating);
                         if (poster != null && !poster.isEmpty()) meta.put("poster", poster);
                         if (background != null && !background.isEmpty()) meta.put("background", background);
+                        if (country != null && !country.isEmpty()) meta.put("country", country);
+                        if (director != null && !director.isEmpty()) meta.put("director", director);
+                        if (cast != null && !cast.isEmpty()) meta.put("cast", cast);
                         rec.put("meta", meta);
                     }
                     next.put(rec);

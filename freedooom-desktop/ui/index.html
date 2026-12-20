@@ -112,8 +112,8 @@ main>section h2,.similar-host h2{margin-inline:var(--gutter)}
 .synopsis p{max-width:none;font-size:1.42vw;color:#dcdcdc}
 .synopsis .meta{margin:.15vw 0 .5vw;max-width:none}
 main.has-spot .hero{opacity:0}
-main.has-spot>section:not(.spot-row) h2,main.has-spot>section:not(.spot-row) .rail-sub{color:#5e5e5e}
-main.has-spot>section:not(.spot-row) .poster img,main.has-spot>section:not(.spot-row) .poster .fallback{opacity:.42}
+main.has-spot>section:not(.spot-row):not(.page) h2,main.has-spot>section:not(.spot-row):not(.page) .rail-sub{color:#5e5e5e}
+main.has-spot>section:not(.spot-row):not(.page) .poster img,main.has-spot>section:not(.spot-row):not(.page) .poster .fallback{opacity:.42}
 main.has-spot{padding-bottom:19vh;background:#000}
 .page{padding:2.2vh var(--gutter) 6vh}
 .page>section .strip{margin-inline:calc(-1 * var(--gutter))}
@@ -451,8 +451,8 @@ function poster(parent,m,badgeText='',progFrac=0){
   openMovie(m)
  },'poster')
  b._idx=idx
- // Expanding on pointer down moves the target before the click is delivered.
- if(parent.classList.contains('strip'))b.onmousedown=e=>e.preventDefault()
+ // Expanding or collapsing a spotlight preview on pointer down moves the target before the click is delivered.
+ if(parent.classList.contains('strip')||parent.classList.contains('grid'))b.onmousedown=e=>e.preventDefault()
  b.movie=m
  b.setAttribute('aria-label',m.name+' '+(m.releaseInfo||''))
  el(el(b,'div','','fallback'),'span',m.name)
@@ -641,6 +641,7 @@ function openProfile(){
 }
 function sendRecEvent(action,m){
  if(!m)return
+ const toCsv=(v,lim)=>Array.isArray(v)?v.slice(0,lim).filter(Boolean).join(','):(typeof v==='string'?v:'')
  const q=new URLSearchParams({
   action,
   type:mediaType(m),
@@ -650,10 +651,13 @@ function sendRecEvent(action,m){
   title:m.name||'',
   year:String(m.releaseInfo||m.year||'').slice(0,4),
   lang:m.lang||'',
-  genres:(m.genre||m.genres||[]).join(','),
+  genres:toCsv(m.genre||m.genres,6),
   rating:String(m.imdbRating||''),
   poster:m.poster||'',
-  background:m.background||''
+  background:m.background||'',
+  country:String(m.country||''),
+  director:toCsv(m.director||m.directors,3),
+  cast:toCsv(m.cast,5)
  })
  fetch('/rec/event?'+q).catch(()=>{})
 }
@@ -1263,17 +1267,116 @@ function select(name){
  if(name==='Providers')return directory(p)
  if(name==='Search'){
   const q=el(p,'input');q.type='search';q.placeholder='Search movies, shows & anime';q.setAttribute('aria-label',q.placeholder)
-  const status=el(p,'div','','meta'),grid=el(p,'div','','grid')
+  const status=el(p,'div','','meta'),grid=el(p,'div','','grid'),relHost=el(p,'div','','similar-host')
   status.setAttribute('role','status')
+  let timer,sigTimer,lastSearchSeedKey=''
+  function pickSearchSeed(items,query){
+   if(!items||!items.length)return null
+   const ql=String(query||'').trim().toLowerCase()
+   let best=items[0],bestScore=-1e9
+   for(let i=0;i<Math.min(items.length,12);i++){
+    const m=items[i];if(!m||!m.name)continue
+    const nl=m.name.trim().toLowerCase()
+    let sc=-i*0.25
+    if(nl===ql)sc+=12
+    else if(nl.startsWith(ql))sc+=6
+    else if(nl.includes(' '+ql))sc+=3
+    if(getImdb(m))sc+=2
+    const gList=Array.isArray(m.genres)?m.genres:(Array.isArray(m.genre)?m.genre:[])
+    if(gList.length||m.lang)sc+=2
+    const r=parseFloat(m.imdbRating)
+    if(r>0)sc+=Math.min(3,r/3)
+    if(sc>bestScore){bestScore=sc;best=m}
+   }
+   return best
+  }
+  function recordSearchSeed(m){
+   if(!m)return
+   clearTimeout(sigTimer)
+   const sk=getImdb(m)||getTmdb(m)||canonicalId(m)
+   if(!sk||sk===lastSearchSeedKey)return
+   lastSearchSeedKey=sk
+   sendRecEvent('search',m);recDirty=true;recFeed=null
+  }
+  function scheduleSearchSignal(seed,query,key){
+   clearTimeout(sigTimer)
+   if(!seed||String(query||'').trim().length<3)return
+   sigTimer=setTimeout(()=>{
+    if(epoch!==key||!q.isConnected)return
+    recordSearchSeed(seed)
+   },900)
+  }
+  grid.addEventListener('click',e=>{
+   const tile=e.target.closest('.poster')
+   if(tile&&tile.movie&&q.value.trim().length>=2)recordSearchSeed(tile.movie)
+  },true)
   function suggestions(){
    status.textContent='Popular searches'
+   relHost.replaceChildren()
    films.slice(0,12).forEach(m=>poster(grid,m))
   }
+  function loadSearchRelated(seed,shownItems,key){
+   if(!seed||epoch!==key)return
+   const stype=mediaType(seed)
+   const simdb=getImdb(seed),sid=getTmdb(seed)
+   let relRefresh=0
+   const baseExcl=shownItems.slice(0,24).map(x=>getImdb(x)||getTmdb(x)||canonicalId(x)).filter(Boolean)
+   const relExcl=[...baseExcl]
+   const fetchRel=(isRefresh=false)=>{
+    const sq=new URLSearchParams({type:stype,title:seed.name||'',sections:'1',limit:'14',refresh:String(relRefresh)})
+    if(simdb)sq.set('imdb',simdb)
+    if(sid)sq.set('id',sid)
+    const gList=Array.isArray(seed.genres)?seed.genres:(Array.isArray(seed.genre)?seed.genre:[])
+    if(gList.length)sq.set('genres',gList.slice(0,4).join(','))
+    const yr=String(seed.releaseInfo||seed.year||'').slice(0,4)
+    if(yr)sq.set('year',yr)
+    if(seed.lang)sq.set('lang',seed.lang)
+    const excl=[...new Set(relExcl)].slice(-56)
+    if(excl.length)sq.set('exclude',excl.join(','))
+    return get('/similar?'+sq,6500).then(res=>{
+     if(epoch!==key||!res)return
+     const simItems=Array.isArray(res)?res:(Array.isArray(res.similar)?res.similar:[])
+     const expItems=Array.isArray(res)?[]:(Array.isArray(res.explore)?res.explore:[])
+     const expTitle=(!Array.isArray(res)&&res.exploreTitle)?res.exploreTitle:'More to explore'
+     if(!simItems.length&&!expItems.length)return
+     relHost.replaceChildren()
+     const group=el(relHost,'div','','similar-group')
+     const head=el(group,'div','','similar-head')
+     el(head,'h2','Related to '+seed.name)
+     const refreshBtn=button(head,'Fresh picks',()=>{
+      if(refreshBtn.getAttribute('aria-busy')==='true')return
+      refreshBtn.setAttribute('aria-busy','true')
+      refreshBtn.textContent='Finding…'
+      relRefresh++
+      fetchRel(true).finally(()=>{
+       if(refreshBtn.isConnected){refreshBtn.removeAttribute('aria-busy');refreshBtn.textContent='Fresh picks'}
+      })
+     },'sim-refresh')
+     const strip=el(group,'div','','strip')
+     simItems.slice(0,14).forEach(item=>{
+      poster(strip,item,item._badge||'')
+      const k=getImdb(item)||getTmdb(item)||canonicalId(item)
+      if(k&&!relExcl.includes(k))relExcl.push(k)
+     })
+     if(expItems.length){
+      const sub=el(relHost,'div','','similar-sub')
+      el(sub,'h2',expTitle)
+      const expStrip=el(sub,'div','','strip')
+      expItems.slice(0,14).forEach(item=>{
+       poster(expStrip,item,item._badge||'')
+       const k=getImdb(item)||getTmdb(item)||canonicalId(item)
+       if(k&&!relExcl.includes(k))relExcl.push(k)
+      })
+     }
+     if(isRefresh)(strip.firstChild||refreshBtn)?.focus({preventScroll:true})
+    }).catch(()=>{})
+   }
+   fetchRel(false)
+  }
   suggestions()
-  let timer
   q.oninput=()=>{
-   clearTimeout(timer);const key=++epoch,v=q.value.trim()
-   grid.replaceChildren();status.textContent=v?'Searching…':''
+   clearTimeout(timer);clearTimeout(sigTimer);const key=++epoch,v=q.value.trim()
+   grid.replaceChildren();relHost.replaceChildren();status.textContent=v?'Searching…':''
    if(!v){suggestions();return}
    const local=[...direct,...films,...starterShows,...starterAnime].filter(m=>m.name.toLowerCase().includes(v.toLowerCase()))
    // Both films share the same Cinemeta record. Keep Part 2 independently selectable.
@@ -1281,8 +1384,8 @@ function select(name){
     local.push({id:'tt1954470',imdb_id:'tt1954470',edition:'part2',type:'movie',
      name:'Gangs of Wasseypur: Part 2',releaseInfo:'2012',lang:'Hindi',runtime:'159 min'})
    }
-   const seen=new Set()
-   for(const m of local){if(!hasMovieKey(seen,m)){addMovieKey(seen,m);poster(grid,m,mediaType(m)==='series'?('Series · '+(m.releaseInfo||'')):'')}}
+   const seen=new Set(),shown=[]
+   for(const m of local){if(!hasMovieKey(seen,m)){addMovieKey(seen,m);shown.push(m);poster(grid,m,mediaType(m)==='series'?('Series · '+(m.releaseInfo||'')):'')}}
    timer=setTimeout(async()=>{
     const encoded=encodeURIComponent(v)
     const [mRes,sRes]=await Promise.allSettled([
@@ -1292,16 +1395,26 @@ function select(name){
     if(epoch!==key)return
     if(mRes.status==='rejected'&&sRes.status==='rejected'){
      status.textContent='Search offline · showing saved catalog only'
+     if(shown.length&&v.length>=2){
+      const seed=pickSearchSeed(shown,v)
+      scheduleSearchSignal(seed,v,key)
+      loadSearchRelated(seed,shown,key)
+     }
      return
     }
     const found=[...(mRes.status==='fulfilled'?mRes.value:[]),...(sRes.status==='fulfilled'?sRes.value:[])]
     for(const m of found){
      if(!hasMovieKey(seen,m)){
-      addMovieKey(seen,m)
+      addMovieKey(seen,m);shown.push(m)
       poster(grid,m,mediaType(m)==='series'?('Series'+(m.releaseInfo?' · '+m.releaseInfo:'')):'')
      }
     }
     status.textContent=grid.childElementCount?'':'No matches. Try another title.'
+    if(shown.length&&v.length>=2){
+     const seed=pickSearchSeed(shown,v)
+     scheduleSearchSignal(seed,v,key)
+     loadSearchRelated(seed,shown,key)
+    }
    },320)
   }
   q.onkeydown=e=>{if(e.key==='Enter'&&grid.firstChild)grid.firstChild.focus()}

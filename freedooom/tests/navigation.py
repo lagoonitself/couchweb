@@ -181,7 +181,7 @@ with sync_playwright() as pw:
         page.locator('input').fill('One Piece')
         page.wait_for_selector('text=Search offline')
         # Must show BOTH One Piece (1999 anime) AND One Piece (Live Action, 2023) without colliding!
-        assert page.locator('main .poster').count() == 2
+        assert page.locator('.grid .poster').count() == 2
         keys('ArrowDown')
         assert page.locator('.grid .poster:first-child:focus').count() == 1
 
@@ -355,6 +355,33 @@ with sync_playwright() as pw:
             page.locator('aside button', has_text='Not for me').click()
             page.wait_for_timeout(400)
             assert any('action=dismiss' in u for u in rec_events), rec_events
+
+            # Search Related-to rail, smart seed, search rec event, and non-dimmed spotlight on <section class="page">
+            page.route('**/similar*', lambda r: r.fulfill(json={
+                'similar': [{**movies[6], '_match': 92, '_badge': '92% · ★8.2'}],
+                'explore': [{**movies[5], '_badge': 'Discover · ★8.1'}],
+                'exploreTitle': 'Explore more Telugu Action'
+            }))
+            page.locator('header button', has_text='Search').click()
+            search_box = page.get_by_placeholder('Search movies, shows & anime')
+            search_box.fill('RRR')
+            page.locator('main .similar-host h2', has_text='Related to RRR').wait_for(timeout=3000)
+            assert page.locator('main .similar-host .sim-refresh', has_text='Fresh picks').count() == 1
+            assert page.locator('main .similar-host h2', has_text='Explore more Telugu Action').count() == 1
+            # Focusing a Search related poster must NOT dim the poster itself via main.has-spot>section:not(.spot-row)
+            rel_tile = page.locator('main .similar-host .poster').first
+            rel_tile.focus()
+            page.wait_for_timeout(150)
+            rel_opacity = page.evaluate("""() => {
+                const el = document.querySelector('main .similar-host .poster.spot .fallback') || document.querySelector('main .similar-host .poster .fallback')
+                return el ? parseFloat(getComputedStyle(el).opacity) : 1
+            }""")
+            assert rel_opacity > 0.8, f'Search related spotlight tile was dimmed to {rel_opacity}'
+            # Clicking a search result must emit action=search immediately
+            page.locator('main .grid .poster').first.click()
+            page.wait_for_timeout(200)
+            assert any('action=search' in u for u in rec_events), rec_events
+            page.evaluate('goBack()')
 
         if w == 1920:
             # Streaming catalogs arrive out of order and may overlap or be unavailable.

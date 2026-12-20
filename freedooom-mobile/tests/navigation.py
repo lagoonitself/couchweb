@@ -142,7 +142,7 @@ with sync_playwright() as pw:
         page.locator('nav.tabs button', has_text='Search').click()
         page.locator('.page input').fill('One Piece')
         page.wait_for_selector('text=Search offline')
-        assert page.locator('.poster').count() == 2
+        assert page.locator('.grid .poster').count() == 2
 
         if w == 412:
             op_meta = {
@@ -266,6 +266,23 @@ with sync_playwright() as pw:
             page.locator('aside button', has_text='Not for me').click()
             page.wait_for_timeout(400)
             assert any('action=dismiss' in u for u in rec_events), rec_events
+
+            # Search Related-to rail and click-driven search event
+            page.route('**/similar*', lambda r: r.fulfill(json={
+                'similar': [{**movies[6], '_match': 92, '_badge': '92% · ★8.2'}],
+                'explore': [{**movies[5], '_badge': 'Discover · ★8.1'}],
+                'exploreTitle': 'Explore more Telugu Action'
+            }))
+            page.locator('nav button', has_text='Search').click()
+            search_box = page.get_by_placeholder('Search movies, shows & anime')
+            search_box.fill('RRR')
+            page.locator('main .similar-host h2', has_text='Related to RRR').wait_for(timeout=3000)
+            assert page.locator('main .similar-host .sim-refresh', has_text='Fresh picks').count() == 1
+            assert page.locator('main .similar-host h2', has_text='Explore more Telugu Action').count() == 1
+            page.locator('main .grid .poster').first.click()
+            page.wait_for_timeout(200)
+            assert any('action=search' in u for u in rec_events), rec_events
+            page.evaluate('goBack()')
 
         assert not errors, errors
         print(f'{w}x{h} passed')

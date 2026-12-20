@@ -298,12 +298,19 @@ final class DesktopController {
         String type = "series".equalsIgnoreCase(q.get("type")) ? "series" : "movie";
         recordRecSignal(action, type, MediaIdentity.cleanImdb(q.get("imdb")), MediaIdentity.cleanTmdb(q.get("id")),
             q.get("rawId"), q.get("title"), q.get("year"), q.get("lang"), q.get("genres"), q.get("rating"),
-            q.get("poster"), q.get("background"));
+            q.get("poster"), q.get("background"), q.get("country"), q.get("director"), q.get("cast"));
     }
 
     private void recordRecSignal(String action, String type, String imdb, String tmdb, String rawId,
                                  String title, String year, String lang, String genres,
                                  String rating, String poster, String background) {
+        recordRecSignal(action, type, imdb, tmdb, rawId, title, year, lang, genres, rating, poster, background, "", "", "");
+    }
+
+    private void recordRecSignal(String action, String type, String imdb, String tmdb, String rawId,
+                                 String title, String year, String lang, String genres,
+                                 String rating, String poster, String background,
+                                 String country, String director, String cast) {
         String cleanImdb = MediaIdentity.cleanImdb(imdb);
         String cleanTmdb = MediaIdentity.cleanTmdb(tmdb);
         String key = !cleanImdb.isEmpty() ? cleanImdb : (!cleanTmdb.isEmpty() ? ("tmdb:" + cleanTmdb) : (rawId != null ? rawId : ""));
@@ -348,6 +355,9 @@ final class DesktopController {
                     if (rating != null && !rating.isEmpty()) meta.put("imdbRating", rating);
                     if (poster != null && !poster.isEmpty()) meta.put("poster", poster);
                     if (background != null && !background.isEmpty()) meta.put("background", background);
+                    if (country != null && !country.isEmpty()) meta.put("country", country);
+                    if (director != null && !director.isEmpty()) meta.put("director", director);
+                    if (cast != null && !cast.isEmpty()) meta.put("cast", cast);
                     rec.put("meta", meta);
                 }
                 next.add(rec);

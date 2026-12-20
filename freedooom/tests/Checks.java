@@ -1634,6 +1634,181 @@ public class Checks {
             throw new AssertionError("CatalogRecommender memoization check failed", e);
         }
 
+        // 8b. Search signals, "Because you searched" rail, bare-seed guard, in-pool language inference, and language/genre similarity boost
+        {
+            String searchEvJson = "[{\"action\":\"search\",\"type\":\"movie\",\"id\":\"tt9200001\",\"imdb\":\"tt9200001\",\"ts\":" + (nowMs - 5000L)
+                + ",\"meta\":{\"id\":\"tt9200001\",\"imdb_id\":\"tt9200001\",\"type\":\"movie\",\"name\":\"Bare Search Title\"}}"
+                + ",{\"action\":\"search\",\"type\":\"movie\",\"id\":\"tt8178634\",\"imdb\":\"tt8178634\",\"ts\":" + (nowMs - 60000L)
+                + ",\"meta\":{\"id\":\"tt8178634\",\"imdb_id\":\"tt8178634\",\"type\":\"movie\",\"name\":\"RRR\",\"lang\":\"Telugu\",\"genre\":\"Action,Drama\"}}]";
+            java.util.List<RecommendationEngine.UserSignal> parsedSearch = RecommendationEngine.parseSignalsFromState(
+                "{}", "[]", searchEvJson, nowMs);
+            assert parsedSearch.size() == 2 && "search".equals(parsedSearch.get(0).source) && Math.abs(parsedSearch.get(0).label - 0.42) < 0.001
+                : "Search event must parse with source=search and label=0.42";
+
+            java.util.List<RecommendationEngine.MediaItem> regPool = new java.util.ArrayList<>(pool);
+            // Cinemeta-style Indian movie missing language, with director & cast overlapping Telugu pool
+            RecommendationEngine.MediaItem baahubaliNoLang = mkItem(
+                "tt2631186", "movie", "Baahubali: The Beginning", "2015", "2015-07-10T00:00:00.000Z",
+                8.0, "", "India", new String[]{"Action", "Drama"},
+                new String[]{"S. S. Rajamouli"}, new String[]{"Prabhas", "Rana Daggubati"},
+                "An epic Indian kingdom battle for the throne.", 159, 600, 10);
+            RecommendationEngine.MediaItem prabhasTelugu = mkItem(
+                "tt9200010", "movie", "Salaar", "2023", "2023-12-22T00:00:00.000Z",
+                7.2, "Telugu", "India", new String[]{"Action", "Drama"},
+                new String[]{"Prashanth Neel"}, new String[]{"Prabhas", "Prithviraj Sukumaran"},
+                "A fierce warrior defends his friend in a dystopian city.", 175, 420, 8);
+            RecommendationEngine.MediaItem teluguAction2 = mkItem(
+                "tt9200011", "movie", "Kalki 2898 AD", "2024", "2024-06-27T00:00:00.000Z",
+                7.4, "Telugu", "India", new String[]{"Action", "Sci-Fi", "Drama"},
+                new String[]{"Nag Ashwin"}, new String[]{"Prabhas", "Amitabh Bachchan"},
+                "Mythology meets sci-fi bounty hunters in a futuristic world.", 180, 500, 9);
+            RecommendationEngine.MediaItem teluguAction3 = mkItem(
+                "tt9200012", "movie", "Eega", "2012", "2012-07-06T00:00:00.000Z",
+                7.7, "Telugu", "India", new String[]{"Action", "Drama", "Fantasy"},
+                new String[]{"S. S. Rajamouli"}, new String[]{"Nani", "Samantha"},
+                "A murdered man reincarnates as a housefly to avenge his death.", 145, 380, 8);
+            RecommendationEngine.MediaItem teluguAction4 = mkItem(
+                "tt9200013", "movie", "Magadheera", "2009", "2009-07-31T00:00:00.000Z",
+                7.7, "Telugu", "India", new String[]{"Action", "Drama", "Romance"},
+                new String[]{"S. S. Rajamouli"}, new String[]{"Ram Charan", "Kajal Aggarwal"},
+                "Reincarnated lovers confront an ancient rival across centuries.", 147, 410, 8);
+            RecommendationEngine.MediaItem englishAction = mkItem(
+                "tt9200014", "movie", "Generic Hollywood Action", "2024", "2024-05-01T00:00:00.000Z",
+                7.5, "English", "United States", new String[]{"Action", "Drama"},
+                new String[]{"John Smith"}, new String[]{"Chris Doe"},
+                "Soldiers fight a covert war across borders.", 125, 450, 9);
+            RecommendationEngine.MediaItem teluguMismatchGenre = mkItem(
+                "tt9200015", "movie", "Telugu Pure Comedy", "2024", "2024-04-01T00:00:00.000Z",
+                7.5, "Telugu", "India", new String[]{"Comedy"},
+                new String[]{"Other Dir"}, new String[]{"Other Actor"},
+                "Lighthearted family slapstick wedding comedy.", 128, 320, 6);
+            regPool.add(baahubaliNoLang);
+            regPool.add(prabhasTelugu);
+            regPool.add(teluguAction2);
+            regPool.add(teluguAction3);
+            regPool.add(teluguAction4);
+            regPool.add(englishAction);
+            regPool.add(teluguMismatchGenre);
+
+            RecommendationEngine.PoolIndex regIdx = RecommendationEngine.indexPool(regPool, nowMs);
+            assert "Telugu".equals(baahubaliNoLang.effectiveLang())
+                : "Expected in-pool director/cast inference to assign Telugu to Baahubali, got '" + baahubaliNoLang.effectiveLang() + "'";
+
+            // Search for Baahubali (plus a newer bare-metadata search that must be skipped) -> Because you searched Baahubali rail!
+            java.util.List<RecommendationEngine.UserSignal> searchSignals = new java.util.ArrayList<>(signals);
+            RecommendationEngine.MediaItem bareSeed = new RecommendationEngine.MediaItem();
+            bareSeed.id = "tt9299999"; bareSeed.imdbId = "tt9299999"; bareSeed.type = "movie"; bareSeed.name = "Bare Seed";
+            searchSignals.add(new RecommendationEngine.UserSignal("movie:tt9299999", "tt9299999", "", "movie",
+                0.42, 0.65, nowMs - 1000L, "search", bareSeed));
+            searchSignals.add(new RecommendationEngine.UserSignal("movie:tt2631186", "tt2631186", "", "movie",
+                0.42, 0.65, nowMs - 20000L, "search", baahubaliNoLang));
+            RecommendationEngine.HomeFeed searchFeed = RecommendationEngine.buildHomeFeed(
+                regPool, searchSignals, "Original", CatalogRecommender.ALL_LANGUAGES, nowMs);
+            RecommendationEngine.Rail searchedRail = null;
+            for (RecommendationEngine.Rail r : searchFeed.rails) {
+                if ("because_searched".equals(r.id)) { searchedRail = r; break; }
+            }
+            assert searchedRail != null && searchedRail.title.contains("Baahubali")
+                : "Expected Because you searched Baahubali rail (skipping bare seed), got " + (searchedRail != null ? searchedRail.title : "null");
+
+            // Similarity for Baahubali must rank Telugu Action films ahead of English Action and unmatched-genre Telugu Comedy
+            java.util.List<RecommendationEngine.ScoredItem> regSims = RecommendationEngine.similarTo(
+                baahubaliNoLang, regIdx.cleanPool, searchFeed.model, nowMs, 10);
+            int idxEega = -1, idxEng = -1, idxCom = -1;
+            for (int i = 0; i < regSims.size(); i++) {
+                String iid = regSims.get(i).item.imdbId;
+                if ("tt9200012".equals(iid)) idxEega = i;
+                if ("tt9200014".equals(iid)) idxEng = i;
+                if ("tt9200015".equals(iid)) idxCom = i;
+            }
+            assert idxEega >= 0 && (idxEng < 0 || idxEega < idxEng)
+                : "Same-language same-genre Telugu film must outrank English Action (eega=" + idxEega + ", eng=" + idxEng + ")";
+            assert idxCom < 0 || idxEega < idxCom
+                : "Matching-genre film must outrank unmatched-genre film (eega=" + idxEega + ", com=" + idxCom + ")";
+
+            RecommendationEngine.SimilarSections regSections = RecommendationEngine.buildSimilarSections(
+                baahubaliNoLang, regIdx.cleanPool, searchFeed.model, nowMs, 4, 4, null, null, 1);
+            assert regSections.exploreTitle.contains("Telugu")
+                : "Regional seed explore title should highlight language, got: " + regSections.exploreTitle;
+        }
+
+        // 8c. StreamBackend.httpGet 307/308 redirects, relative Location, cross-host credential stripping, scheme guard, hop limit
+        try {
+            com.sun.net.httpserver.HttpServer rSrv = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            int rPort = rSrv.getAddress().getPort();
+            java.util.concurrent.atomic.AtomicReference<String> sameHostAuth = new java.util.concurrent.atomic.AtomicReference<>("");
+            java.util.concurrent.atomic.AtomicReference<String> crossHostAuth = new java.util.concurrent.atomic.AtomicReference<>("UNSET");
+            java.util.concurrent.atomic.AtomicReference<String> crossHostCookie = new java.util.concurrent.atomic.AtomicReference<>("UNSET");
+            rSrv.createContext("/start", ex -> {
+                ex.getResponseHeaders().set("Location", "/mid");
+                ex.sendResponseHeaders(308, -1);
+                ex.close();
+            });
+            rSrv.createContext("/mid", ex -> {
+                ex.getResponseHeaders().set("Location", "http://127.0.0.1:" + rPort + "/final");
+                ex.sendResponseHeaders(307, -1);
+                ex.close();
+            });
+            rSrv.createContext("/final", ex -> {
+                sameHostAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
+                byte[] body = "{\"ok\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(200, body.length);
+                try (java.io.OutputStream os = ex.getResponseBody()) { os.write(body); }
+            });
+            rSrv.createContext("/cross", ex -> {
+                ex.getResponseHeaders().set("Location", "http://localhost:" + rPort + "/cross-target");
+                ex.sendResponseHeaders(307, -1);
+                ex.close();
+            });
+            rSrv.createContext("/cross-target", ex -> {
+                crossHostAuth.set(ex.getRequestHeaders().getFirst("Authorization"));
+                crossHostCookie.set(ex.getRequestHeaders().getFirst("Cookie"));
+                byte[] body = "cross-ok".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(200, body.length);
+                try (java.io.OutputStream os = ex.getResponseBody()) { os.write(body); }
+            });
+            rSrv.createContext("/bad-scheme", ex -> {
+                ex.getResponseHeaders().set("Location", "file:///etc/hosts");
+                ex.sendResponseHeaders(302, -1);
+                ex.close();
+            });
+            rSrv.createContext("/loop", ex -> {
+                ex.getResponseHeaders().set("Location", "/loop");
+                ex.sendResponseHeaders(307, -1);
+                ex.close();
+            });
+            rSrv.start();
+            try {
+                String base = "http://127.0.0.1:" + rPort;
+                java.util.Map<String, String> hdrs = new java.util.HashMap<>();
+                hdrs.put("Authorization", "Bearer secret-token");
+                hdrs.put("Cookie", "sid=abc");
+                String ok = StreamBackend.httpGet(base + "/start", hdrs, 3000, 3000, 4096);
+                assert "{\"ok\":true}".equals(ok) : "308->307 redirect chain failed: " + ok;
+                assert "Bearer secret-token".equals(sameHostAuth.get()) : "Same-host redirect must preserve Authorization";
+
+                String cross = StreamBackend.httpGet(base + "/cross", hdrs, 3000, 3000, 4096);
+                assert "cross-ok".equals(cross) : "Cross-host 307 failed: " + cross;
+                assert crossHostAuth.get() == null && crossHostCookie.get() == null
+                    : "Cross-host redirect must strip Authorization and Cookie";
+
+                boolean rejectedScheme = false;
+                try { StreamBackend.httpGet(base + "/bad-scheme", null, 3000, 3000, 4096); }
+                catch (java.io.IOException ioe) { rejectedScheme = true; }
+                assert rejectedScheme : "Non-http/https redirect scheme must be rejected";
+
+                boolean rejectedLoop = false;
+                try { StreamBackend.httpGet(base + "/loop", null, 3000, 3000, 4096); }
+                catch (java.io.IOException ioe) { rejectedLoop = true; }
+                assert rejectedLoop : "Redirect loop must fail after max hops";
+            } finally {
+                rSrv.stop(0);
+            }
+        } catch (Exception e) {
+            throw new AssertionError("StreamBackend redirect check failed", e);
+        }
+
         // 9. Seekable 4K ranking, badge labeling, HTTP 206 vs 200 probe, and BackendResolver waiting for seekable 4K
         {
             var seekable4K = new StreamSniffer.StreamInfo(

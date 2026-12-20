@@ -274,6 +274,7 @@ final class RecommendationEngine {
         final Set<String> completedKeys;
         final Set<String> activeWatchKeys;
         final List<MediaItem> topPositiveSeeds;
+        final List<MediaItem> searchSeeds;
         final String preferredLanguage;
         final Map<String, Map<String, Double>> featureCache;
         final Map<String, Integer> vocab;
@@ -289,7 +290,7 @@ final class RecommendationEngine {
                      List<MediaItem> topPositiveSeeds, String preferredLanguage) {
             this(weights, bias, tasteCentroid, langAffinity, genreAffinity, peopleAffinity, idf,
                 personalizationAlpha, positiveCount, negativeCount, dismissedKeys, completedKeys,
-                activeWatchKeys, topPositiveSeeds, preferredLanguage, new HashMap<>(),
+                activeWatchKeys, topPositiveSeeds, Collections.emptyList(), preferredLanguage, new HashMap<>(),
                 null, null, null, null);
         }
 
@@ -299,6 +300,21 @@ final class RecommendationEngine {
                      double personalizationAlpha, int positiveCount, int negativeCount,
                      Set<String> dismissedKeys, Set<String> completedKeys, Set<String> activeWatchKeys,
                      List<MediaItem> topPositiveSeeds, String preferredLanguage,
+                     Map<String, Map<String, Double>> featureCache,
+                     Map<String, Integer> vocab, double[] weightsDense, double[] centroidDense,
+                     Map<String, SparseVec> sparseCache) {
+            this(weights, bias, tasteCentroid, langAffinity, genreAffinity, peopleAffinity, idf,
+                personalizationAlpha, positiveCount, negativeCount, dismissedKeys, completedKeys,
+                activeWatchKeys, topPositiveSeeds, Collections.emptyList(), preferredLanguage,
+                featureCache, vocab, weightsDense, centroidDense, sparseCache);
+        }
+
+        TrainedModel(Map<String, Double> weights, double bias, Map<String, Double> tasteCentroid,
+                     Map<String, Double> langAffinity, Map<String, Double> genreAffinity,
+                     Map<String, Double> peopleAffinity, Map<String, Double> idf,
+                     double personalizationAlpha, int positiveCount, int negativeCount,
+                     Set<String> dismissedKeys, Set<String> completedKeys, Set<String> activeWatchKeys,
+                     List<MediaItem> topPositiveSeeds, List<MediaItem> searchSeeds, String preferredLanguage,
                      Map<String, Map<String, Double>> featureCache,
                      Map<String, Integer> vocab, double[] weightsDense, double[] centroidDense,
                      Map<String, SparseVec> sparseCache) {
@@ -316,6 +332,7 @@ final class RecommendationEngine {
             this.completedKeys = completedKeys;
             this.activeWatchKeys = activeWatchKeys;
             this.topPositiveSeeds = topPositiveSeeds;
+            this.searchSeeds = searchSeeds != null ? searchSeeds : Collections.emptyList();
             this.preferredLanguage = preferredLanguage;
             this.featureCache = featureCache != null ? featureCache : new HashMap<>();
             this.vocab = vocab;
@@ -907,13 +924,15 @@ final class RecommendationEngine {
         final Map<String, MediaItem> byTmdb;
         final Map<String, MediaItem> byRawId;
         final Map<String, MediaItem> byTypeAndTitle;
+        final Map<String, Map<String, Double>> personLangVotes;
 
         PoolIndex(int currentYear, int slopRejected, List<MediaItem> allDedup, List<MediaItem> cleanPool,
                   Map<String, Double> idf, Map<String, Map<String, Double>> featureCache,
                   Map<String, Integer> vocab, Map<String, SparseVec> sparseCache,
                   Map<String, MediaItem> byCanon, Map<String, MediaItem> byImdb,
                   Map<String, MediaItem> byTmdb, Map<String, MediaItem> byRawId,
-                  Map<String, MediaItem> byTypeAndTitle) {
+                  Map<String, MediaItem> byTypeAndTitle,
+                  Map<String, Map<String, Double>> personLangVotes) {
             this.currentYear = currentYear;
             this.slopRejected = slopRejected;
             this.allDedup = allDedup;
@@ -927,6 +946,11 @@ final class RecommendationEngine {
             this.byTmdb = byTmdb;
             this.byRawId = byRawId;
             this.byTypeAndTitle = byTypeAndTitle;
+            this.personLangVotes = personLangVotes != null ? personLangVotes : Collections.emptyMap();
+        }
+
+        String inferLanguage(MediaItem m) {
+            return inferLanguageFromPeople(m, personLangVotes);
         }
 
         MediaItem find(String type, String imdb, String tmdb, String title) {
@@ -969,8 +993,98 @@ final class RecommendationEngine {
         return indexCleanPool(allDedup, cleanPool, slopRejected, currentYear);
     }
 
+    static boolean isIndianCountry(MediaItem m) {
+        return m != null && m.country != null && m.country.toLowerCase(Locale.ROOT).contains("india");
+    }
+
+    static boolean hasRichSimilarityMetadata(MediaItem m) {
+        if (m == null) return false;
+        return !m.genres.isEmpty() || !m.effectiveLang().isEmpty()
+            || !m.directors.isEmpty() || !m.cast.isEmpty()
+            || !m.synopsisTokens().isEmpty();
+    }
+
+    private static Map<String, Map<String, Double>> buildPersonLangVotes(List<MediaItem> items) {
+        Map<String, Map<String, Double>> votes = new HashMap<>();
+        if (items == null) return votes;
+        for (MediaItem m : items) {
+            if (m == null || m.lang.isEmpty()) continue;
+            for (int i = 0; i < m.directors.size() && i < 2; i++) {
+                String k = normEntity(m.directors.get(i));
+                if (!k.isEmpty()) {
+                    Map<String, Double> lm = votes.computeIfAbsent("d:" + k, x -> new HashMap<>());
+                    lm.put(m.lang, lm.getOrDefault(m.lang, 0.0) + 2.0);
+                }
+            }
+            for (int i = 0; i < m.cast.size() && i < 4; i++) {
+                String k = normEntity(m.cast.get(i));
+                if (!k.isEmpty()) {
+                    Map<String, Double> lm = votes.computeIfAbsent("c:" + k, x -> new HashMap<>());
+                    lm.put(m.lang, lm.getOrDefault(m.lang, 0.0) + (i < 2 ? 1.0 : 0.7));
+                }
+            }
+        }
+        return votes;
+    }
+
+    static String inferLanguageFromPeople(MediaItem m, Map<String, Map<String, Double>> personLangVotes) {
+        if (m == null || !m.effectiveLang().isEmpty() || personLangVotes == null || personLangVotes.isEmpty()) {
+            return "";
+        }
+        if (m.directors.isEmpty() && m.cast.isEmpty()) return "";
+        boolean restrictIndian = isIndianCountry(m);
+        Map<String, Double> tally = new HashMap<>();
+        double total = 0.0;
+        for (int i = 0; i < m.directors.size() && i < 2; i++) {
+            String k = normEntity(m.directors.get(i));
+            Map<String, Double> pv = !k.isEmpty() ? personLangVotes.get("d:" + k) : null;
+            if (pv == null) continue;
+            double pSum = 0.0;
+            for (double v : pv.values()) pSum += v;
+            if (pSum <= 0.0) continue;
+            for (Map.Entry<String, Double> e : pv.entrySet()) {
+                if (restrictIndian && !INDIAN.contains(e.getKey())) continue;
+                double w = 2.0 * (e.getValue() / pSum);
+                tally.put(e.getKey(), tally.getOrDefault(e.getKey(), 0.0) + w);
+                total += w;
+            }
+        }
+        for (int i = 0; i < m.cast.size() && i < 4; i++) {
+            String k = normEntity(m.cast.get(i));
+            Map<String, Double> pv = !k.isEmpty() ? personLangVotes.get("c:" + k) : null;
+            if (pv == null) continue;
+            double pSum = 0.0;
+            for (double v : pv.values()) pSum += v;
+            if (pSum <= 0.0) continue;
+            double base = i < 2 ? 1.0 : 0.7;
+            for (Map.Entry<String, Double> e : pv.entrySet()) {
+                if (restrictIndian && !INDIAN.contains(e.getKey())) continue;
+                double w = base * (e.getValue() / pSum);
+                tally.put(e.getKey(), tally.getOrDefault(e.getKey(), 0.0) + w);
+                total += w;
+            }
+        }
+        if (total < 1.5) return "";
+        String bestLang = "";
+        double bestScore = 0.0;
+        for (Map.Entry<String, Double> e : tally.entrySet()) {
+            if (e.getValue() > bestScore) {
+                bestScore = e.getValue();
+                bestLang = e.getKey();
+            }
+        }
+        return (bestScore >= 1.5 && (bestScore / total) >= 0.60) ? bestLang : "";
+    }
+
     private static PoolIndex indexCleanPool(List<MediaItem> allDedup, List<MediaItem> cleanPool,
                                             int slopRejected, int currentYear) {
+        Map<String, Map<String, Double>> personLangVotes = buildPersonLangVotes(allDedup);
+        for (MediaItem m : allDedup) {
+            if (m != null && m.effectiveLang().isEmpty()) {
+                String inferred = inferLanguageFromPeople(m, personLangVotes);
+                if (!inferred.isEmpty()) m.inferredLang = inferred;
+            }
+        }
         int sz = Math.max(16, cleanPool.size());
         Map<String, Set<String>> tokenCache = new HashMap<>(sz * 2);
         Map<String, Double> idf = computeIdfWithTokens(cleanPool, tokenCache);
@@ -999,7 +1113,7 @@ final class RecommendationEngine {
             sparseCache.put(ck, encodeSparse(fmap, vocab, true));
         }
         return new PoolIndex(currentYear, slopRejected, allDedup, cleanPool, idf,
-            featureCache, vocab, sparseCache, byCanon, byImdb, byTmdb, byRawId, byTypeAndTitle);
+            featureCache, vocab, sparseCache, byCanon, byImdb, byTmdb, byRawId, byTypeAndTitle, personLangVotes);
     }
 
     static TrainedModel train(List<MediaItem> pool, List<UserSignal> signals,
@@ -1057,6 +1171,7 @@ final class RecommendationEngine {
 
         List<TrainExample> examples = new ArrayList<>();
         List<SeedEntry> positiveSeeds = new ArrayList<>();
+        List<SeedEntry> searchSeedEntries = new ArrayList<>();
         int posCount = 0;
         int negCount = 0;
         double effectiveInteractions = 0.0;
@@ -1065,6 +1180,10 @@ final class RecommendationEngine {
             UserSignal sig = e.getValue();
             MediaItem item = resolveSignalItem(sig, byCanon, byImdb, byTmdb, byRawId);
             if (item == null) continue;
+            if (item.effectiveLang().isEmpty()) {
+                String inferred = idx.inferLanguage(item);
+                if (!inferred.isEmpty()) item.inferredLang = inferred;
+            }
 
             double ageDays = sig.timestampMs > 0 ? Math.max(0.0, (nowMs - sig.timestampMs) / (double) DAY_MS) : 7.0;
             double recencyDecay = clamp(Math.exp(-LN2 * ageDays / HALF_LIFE_DAYS), 0.15, 1.0);
@@ -1085,6 +1204,9 @@ final class RecommendationEngine {
                 examples.add(new TrainExample(svec, targetP, sampleWeight));
                 addScaled(centroid, feat, sig.label * sampleWeight);
                 positiveSeeds.add(new SeedEntry(item, sig.label * sampleWeight, sig.timestampMs));
+                if ("search".equals(sig.source)) {
+                    searchSeedEntries.add(new SeedEntry(item, sig.label * sampleWeight, sig.timestampMs));
+                }
 
                 String l = item.effectiveLang();
                 if (!l.isEmpty()) langAff.put(l, langAff.getOrDefault(l, 0.0) + sig.label * sampleWeight);
@@ -1206,11 +1328,17 @@ final class RecommendationEngine {
             if (se.score >= 0.28) topSeeds.add(se.item);
             if (topSeeds.size() >= 4) break;
         }
+        searchSeedEntries.sort((a, b) -> Long.compare(b.ts, a.ts));
+        List<MediaItem> recentSearchSeeds = new ArrayList<>();
+        for (SeedEntry se : searchSeedEntries) {
+            recentSearchSeeds.add(se.item);
+            if (recentSearchSeeds.size() >= 4) break;
+        }
 
         double alpha = clamp(effectiveInteractions / 4.2, 0.0, 1.0);
         return new TrainedModel(
             weights, bias, normCentroid, langAff, genreAff, peopleAff, idf,
-            alpha, posCount, negCount, dismissed, completed, activeWatch, topSeeds,
+            alpha, posCount, negCount, dismissed, completed, activeWatch, topSeeds, recentSearchSeeds,
             cleanPref != null ? cleanPref : "Original", featureCache,
             vocab, weightsDense, centroidDense, sparseCache
         );
@@ -1372,6 +1500,44 @@ final class RecommendationEngine {
         return "";
     }
 
+    private static double computeSimilarityLangAdjust(MediaItem seed, MediaItem m, String sameDir, String sameActor) {
+        String seedLang = seed.effectiveLang();
+        String mLang = m.effectiveLang();
+        boolean noPeopleLink = sameDir.isEmpty() && sameActor.isEmpty();
+        if (!seedLang.isEmpty()) {
+            if (seedLang.equalsIgnoreCase(mLang)) return 0.26;
+            if (!"English".equalsIgnoreCase(seedLang) && noPeopleLink) {
+                if (INDIAN.contains(seedLang)) {
+                    if (SOUTH_INDIAN.contains(seedLang) && SOUTH_INDIAN.contains(mLang)) return 0.03;
+                    if (INDIAN.contains(mLang)) return -0.05;
+                    if (mLang.isEmpty() && isIndianCountry(m)) return 0.0;
+                    return -0.16;
+                }
+                if (EAST_ASIAN.contains(seedLang) && EAST_ASIAN.contains(mLang)) return 0.0;
+                return -0.16;
+            }
+            return 0.0;
+        }
+        if (isIndianCountry(seed)) {
+            if (INDIAN.contains(mLang) || isIndianCountry(m)) return 0.16;
+            return noPeopleLink ? -0.10 : 0.0;
+        }
+        return 0.0;
+    }
+
+    private static double computeSimilarityGenreAdjust(MediaItem seed, MediaItem m, String sameDir, String sameActor) {
+        if (seed.genres.isEmpty() || m.genres.isEmpty()) return 0.0;
+        int sharedGenreCount = 0;
+        for (String sg : seed.genres) {
+            for (String mg : m.genres) {
+                if (sg.equalsIgnoreCase(mg)) { sharedGenreCount++; break; }
+            }
+        }
+        if (sharedGenreCount >= 2) return 0.22;
+        if (sharedGenreCount == 1) return 0.14;
+        return (sameDir.isEmpty() && sameActor.isEmpty()) ? -0.18 : 0.0;
+    }
+
     static List<ScoredItem> similarTo(MediaItem seed, List<MediaItem> pool, TrainedModel model,
                                       long nowMs, int limit) {
         return similarTo(seed, pool, model, nowMs, limit, null, null, 0);
@@ -1384,10 +1550,9 @@ final class RecommendationEngine {
         int currentYear = yearOf(nowMs);
         boolean useSparse = model != null && model.vocab != null;
         Map<String, Double> idf = model != null && !model.idf.isEmpty() ? model.idf : computeIdf(pool);
-        SparseVec seedSparse = useSparse ? model.sparseFor(seed, currentYear) : null;
-        Map<String, Double> seedFeat = useSparse ? null : (model != null ? model.featuresFor(seed, currentYear) : extractFeatures(seed, idf, currentYear));
+        Map<String, Double> seedFeat = extractFeatures(seed, idf, currentYear, seed.synopsisTokens());
+        SparseVec seedSparse = useSparse ? encodeSparse(seedFeat, model.vocab, false) : null;
         String seedKey = seed.canonicalKey();
-        String seedLang = seed.effectiveLang();
 
         List<ScoredItem> freshCandidates = new ArrayList<>();
         List<ScoredItem> excludedFallback = new ArrayList<>();
@@ -1413,16 +1578,17 @@ final class RecommendationEngine {
             double bq = bayesianQuality(m);
             double qNorm = clamp((bq - 5.8) / 3.2, 0.0, 1.0);
             double fresh = freshnessScore(m, nowMs);
-            double langSame = (!seedLang.isEmpty() && seedLang.equalsIgnoreCase(m.effectiveLang())) ? 0.11 : 0.0;
             String sameDir = sharedEntity(seed.directors, m.directors);
             String sameActor = sharedEntity(seed.cast, m.cast);
-            double peopleBonus = (!sameDir.isEmpty() ? 0.10 : 0.0) + (!sameActor.isEmpty() ? 0.06 : 0.0);
+            double langAdjust = computeSimilarityLangAdjust(seed, m, sameDir, sameActor);
+            double genreAdjust = computeSimilarityGenreAdjust(seed, m, sameDir, sameActor);
+            double peopleBonus = (!sameDir.isEmpty() ? 0.14 : 0.0) + (!sameActor.isEmpty() ? 0.09 : 0.0);
             double eraBonus = (seed.year > 0 && m.year > 0 && Math.abs(seed.year - m.year) <= 4) ? 0.035 : 0.0;
             boolean gem = isHiddenGem(m);
-            double gemBonus = gem ? 0.085 : 0.0;
+            double gemBonus = gem ? 0.06 : 0.0;
             double blockbusterDamper = (!m.curated && notorietyScore(m) > 420.0 && sameDir.isEmpty() && sameActor.isEmpty()) ? -0.05 : 0.0;
 
-            double total = 0.64 * sim + 0.15 * qNorm + 0.05 * fresh + langSame + peopleBonus + eraBonus + gemBonus + blockbusterDamper;
+            double total = 0.56 * sim + 0.12 * qNorm + 0.04 * fresh + langAdjust + genreAdjust + peopleBonus + eraBonus + gemBonus + blockbusterDamper;
 
             if (model != null && (model.completedKeys.contains(ck) || model.activeWatchKeys.contains(ck))) {
                 total -= 0.34;
@@ -1438,7 +1604,9 @@ final class RecommendationEngine {
                 total += jitter;
             }
 
-            int matchPct = (int) Math.round(clamp(0.58 + 0.40 * (0.74 * sim + 0.26 * qNorm), 0.58, 0.99) * 100.0);
+            double matchSignal = clamp(0.60 * sim + 0.18 * qNorm
+                + 0.45 * Math.max(0.0, langAdjust) + 0.35 * Math.max(0.0, genreAdjust) + 0.45 * peopleBonus, 0.0, 1.0);
+            int matchPct = (int) Math.round(clamp(0.58 + 0.41 * matchSignal, 0.58, 0.99) * 100.0);
             String badge;
             String reason;
             if (!sameDir.isEmpty()) {
@@ -1501,8 +1669,8 @@ final class RecommendationEngine {
         int currentYear = yearOf(nowMs);
         boolean useSparse = model != null && model.vocab != null;
         Map<String, Double> idf = model != null && !model.idf.isEmpty() ? model.idf : computeIdf(pool);
-        SparseVec seedSparse = useSparse ? model.sparseFor(seed, currentYear) : null;
-        Map<String, Double> seedFeat = useSparse ? null : (model != null ? model.featuresFor(seed, currentYear) : extractFeatures(seed, idf, currentYear));
+        Map<String, Double> seedFeat = extractFeatures(seed, idf, currentYear, seed.synopsisTokens());
+        SparseVec seedSparse = useSparse ? encodeSparse(seedFeat, model.vocab, false) : null;
         String seedKey = seed.canonicalKey();
         String seedLang = seed.effectiveLang();
         int exploreWave = exploreSeed + 17;
@@ -1535,10 +1703,13 @@ final class RecommendationEngine {
             // Novelty rewards acclaimed lesser-seen titles rather than the same top-10 blockbusters
             double novelty = 1.0 - clamp(Math.log1p(notor) / Math.log1p(550.0), 0.0, 1.0);
             if (m.curated) novelty *= 0.25;
-            double langHint = (!seedLang.isEmpty() && seedLang.equalsIgnoreCase(m.effectiveLang())) ? 0.06 : 0.0;
+            String sameDir = sharedEntity(seed.directors, m.directors);
+            String sameActor = sharedEntity(seed.cast, m.cast);
+            double langAdj = 0.65 * computeSimilarityLangAdjust(seed, m, sameDir, sameActor);
+            double genreAdj = 0.55 * computeSimilarityGenreAdjust(seed, m, sameDir, sameActor);
             double jitter = (explorationHash01(seedKey + ":exp", ck, exploreWave) - 0.5) * 0.24;
 
-            double total = 0.34 * sim + 0.26 * qNorm + 0.24 * novelty + 0.08 * fresh + langHint + jitter;
+            double total = 0.30 * sim + 0.22 * qNorm + 0.22 * novelty + 0.07 * fresh + langAdj + genreAdj + jitter;
             if (recentImpressions != null) {
                 Integer shown = recentImpressions.get(ck);
                 if (shown != null && shown > 0) total -= 0.16 * Math.min(4, shown);
@@ -1558,11 +1729,11 @@ final class RecommendationEngine {
         List<ScoredItem> explore = mmrDiversify(exploreScored, dummy, exploreLimit, 0.58, currentYear);
 
         String title;
+        boolean regionalSeed = !seedLang.isEmpty() && !"English".equalsIgnoreCase(seedLang);
         if (!seed.genres.isEmpty()) {
             String g0 = seed.genres.get(0);
-            title = seed.genres.size() >= 2
-                ? ("Explore new " + g0 + " & " + seed.genres.get(1))
-                : ("Explore new " + g0);
+            String gLabel = seed.genres.size() >= 2 ? (g0 + " & " + seed.genres.get(1)) : g0;
+            title = regionalSeed ? ("Explore more " + seedLang + " " + gLabel) : ("Explore new " + gLabel);
         } else if (!seedLang.isEmpty()) {
             title = "Explore more " + seedLang + " cinema";
         } else {
@@ -1670,14 +1841,38 @@ final class RecommendationEngine {
         }
 
         // 4. "Because you watched <Title>" — dynamic item-item ML similarity rail from user's top seed!
+        String watchedSeedKey = "";
         if (!model.topPositiveSeeds.isEmpty()) {
             MediaItem seed = model.topPositiveSeeds.get(0);
+            watchedSeedKey = seed.canonicalKey();
             List<ScoredItem> sim = similarTo(seed, cleanPool, model, nowMs, 16, shownOnHome, null, 0);
             if (sim.size() >= 4) {
                 rails.add(new Rail("because_watched", "Because you watched " + seed.name,
                     "Matched by genre, cast, director & cinema style", seed.type, sim));
                 for (int i = 0; i < Math.min(10, sim.size()); i++) {
                     shownOnHome.add(sim.get(i).item.canonicalKey());
+                }
+            }
+        }
+
+        // 4b. "Because you searched <Title>" — surfaces related titles for recent searches!
+        if (!model.searchSeeds.isEmpty()) {
+            MediaItem searchSeed = null;
+            for (MediaItem cand : model.searchSeeds) {
+                String ck = cand.canonicalKey();
+                if (!ck.equals(watchedSeedKey) && !model.completedKeys.contains(ck) && hasRichSimilarityMetadata(cand)) {
+                    searchSeed = cand;
+                    break;
+                }
+            }
+            if (searchSeed != null) {
+                List<ScoredItem> sim = similarTo(searchSeed, cleanPool, model, nowMs, 16, shownOnHome, null, 0);
+                if (sim.size() >= 4) {
+                    rails.add(new Rail("because_searched", "Because you searched " + searchSeed.name,
+                        "Related picks tuned to your recent search", searchSeed.type, sim));
+                    for (int i = 0; i < Math.min(10, sim.size()); i++) {
+                        shownOnHome.add(sim.get(i).item.canonicalKey());
+                    }
                 }
             }
         }
@@ -1878,6 +2073,8 @@ final class RecommendationEngine {
                     out.add(new UserSignal(id, imdb, tmdb, type, 0.85, 1.0, ts, "save", snap));
                 } else if ("detail".equals(action)) {
                     out.add(new UserSignal(id, imdb, tmdb, type, 0.20, 0.45, ts, "detail", snap));
+                } else if ("search".equals(action)) {
+                    out.add(new UserSignal(id, imdb, tmdb, type, 0.42, 0.65, ts, "search", snap));
                 } else if ("play".equals(action)) {
                     out.add(new UserSignal(id, imdb, tmdb, type, 0.45, 0.70, ts, "watch", snap));
                 }

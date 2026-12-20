@@ -1,9 +1,9 @@
 {
   "name": "freedooom",
   "productName": "Freedooom",
-  "version": "2.0.9",
-  "description": "Freedooom Desktop · TV v9 (2.0-4k-turbo)",
-  "author": "Freedooom",
+  "version": "2.3.0",
+  "description": "Freedooom Desktop · v2.3.0 by Anil (lagoonitself)",
+  "author": "Anil (lagoonitself) <https://github.com/lagoonitself>",
   "private": true,
   "main": "electron/main.js",
   "scripts": {

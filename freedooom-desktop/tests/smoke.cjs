@@ -15,6 +15,7 @@ Player.prototype.play = function (...args) {
   player = this
   return play.apply(this, args)
 }
+process.env.LAGOON_NO_ACTIVITY = '1' // test runs must not reach the real activity log
 require('../electron/main')
 
 async function until(check, ms = 12000) {

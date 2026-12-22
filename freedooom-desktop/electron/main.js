@@ -1,9 +1,11 @@
 'use strict'
 // Freedooom desktop shell. The v9 library page runs in the main window, the v9 engine (Java) does all resolving,
 // ranking, sniffing and range fetching, and mpv plays. This file only routes events between the three.
-const { app, BrowserWindow, Menu, ipcMain, nativeTheme, protocol, screen, shell, dialog } = require('electron')
+const { app, BrowserWindow, Menu, ipcMain, nativeTheme, net, protocol, screen, shell, dialog } = require('electron')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
+const { Activity } = require('./activity')
 const { Engine } = require('./engine')
 const { Player } = require('./player')
 const { Web } = require('./web')
@@ -41,9 +43,20 @@ fs.mkdirSync(logDir, { recursive: true })
 const logFile = path.join(logDir, 'lagoon.log')
 try { if (fs.statSync(logFile).size > 4 * 1024 * 1024) fs.renameSync(logFile, logFile + '.1') } catch {}
 const logStream = fs.createWriteStream(logFile, { flags: 'a' })
+// Records plays, failures and crashes for the people testing the app. LAGOON_NO_ACTIVITY=1 turns it off for test runs.
+const activity = process.env.LAGOON_NO_ACTIVITY ? null : new Activity({
+  dir: path.join(userData, 'activity'), version: app.getVersion(), post: (url, init) => net.fetch(url, init),
+  platform: isWin ? 'windows' : isMac ? 'macos' : 'linux'
+})
+process.on('uncaughtExceptionMonitor', err => activity?.event('crash', String(err), { stack: err?.stack, where: 'shell' }))
+app.on('child-process-gone', (_e, d) => {
+  if (d.reason !== 'clean-exit' && d.reason !== 'killed') activity?.event('error', `${d.type} process ${d.reason}`, { exitCode: d.exitCode })
+})
+
 function log(line) {
   const text = `${new Date().toISOString()} ${line}`
   logStream.write(text + '\n')
+  activity?.line(line)
   if (!packaged || process.env.FREEDOOOM_DEBUG) console.log(text)
 }
 
@@ -151,6 +164,9 @@ function hideLibraryWhenCovered(waitFor) {
 
 function onEngineEvent(ev) {
   switch (ev.event) {
+    case 'activity':
+      activity?.event(ev.kind, ev.message, ev.data)
+      break
     case 'library':
       libraryWanted = !!ev.visible
       if (ev.visible) {
@@ -323,6 +339,12 @@ function registerLibraryProtocol() {
     if (url.host !== 'library') return new Response(null, { status: 403 })
     let rel = decodeURIComponent(url.pathname).replace(/^\/+/, '')
     if (!rel) rel = 'index.html'
+    if (rel === 'activity/status' || rel === 'activity/set') {
+      if (rel === 'activity/set') activity?.setEnabled(url.searchParams.get('on') === '1')
+      return new Response(JSON.stringify(activity ? activity.status() : {}), {
+        headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
+      })
+    }
     if (rel === 'update/status') {
       return new Response(JSON.stringify(updater ? updater.status() : {}), {
         headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }
@@ -419,6 +441,7 @@ function createLibrary() {
   })
   wc.on('render-process-gone', (_e, details) => {
     log('library renderer gone: ' + details.reason)
+    if (!quitting) activity?.event('crash', 'Library page crashed: ' + details.reason, { exitCode: details.exitCode })
     if (!quitting) setTimeout(() => wc.reload(), 500)
   })
   wc.on('console-message', ({ level, message, lineNumber, sourceId }) => {
@@ -455,10 +478,15 @@ ipcMain.on('fd-site-script', e => { e.returnValue = web ? web.scriptFor(e.sender
 
 // ------------------------------------------------------------------------------------------------- start
 
-function fatal(message) {
+async function fatal(message) {
   if (quitting) return
   quitting = true
   log('fatal: ' + message)
+  if (activity) {
+    // The error box blocks everything, so give the report a moment to leave first.
+    activity.event('crash', message, { where: 'startup or engine' })
+    await Promise.race([activity.flush(), new Promise(resolve => setTimeout(resolve, 2500))])
+  }
   dialog.showErrorBox('Lagoon Movies could not start', `${message}\n\nLog file: ${logFile}`)
   app.quit()
 }
@@ -473,7 +501,9 @@ app.on('before-quit', () => {
   try { player?.quit() } catch {}
   try { web?.closeAll() } catch {}
   try { engine?.stop() } catch {}
+  activity?.write()
 })
+app.on('will-quit', () => activity?.close())
 
 app.whenReady().then(() => {
   if (isMac) {
@@ -488,6 +518,9 @@ app.whenReady().then(() => {
   }
   nativeTheme.themeSource = 'dark'
   log(`Lagoon ${app.getVersion()} starting (${process.platform}, packaged=${packaged})`)
+  activity?.event('app_start', null, {
+    ramMb: Math.round(os.totalmem() / 1048576), freeMb: Math.round(os.freemem() / 1048576), abi: process.arch, dev: !packaged
+  })
   const dataDir = path.join(userData, 'data')
   fs.mkdirSync(dataDir, { recursive: true })
   engine = new Engine({ resources, devRoot, dataDir, uiDir, log })

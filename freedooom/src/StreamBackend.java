@@ -120,6 +120,14 @@ final class StreamBackend {
             this.failed = status == Status.ERROR;
             this.elapsedMs = elapsedMs;
         }
+
+        /** Why there is nothing to play, for the activity log only. */
+        String reason = "";
+
+        FetchResult because(Object why) {
+            reason = String.valueOf(why);
+            return this;
+        }
     }
 
     interface Provider {
@@ -321,7 +329,7 @@ final class StreamBackend {
                     Collections.emptyList(), false, System.currentTimeMillis() - start);
             } catch (IOException e) {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                    true, System.currentTimeMillis() - start);
+                    true, System.currentTimeMillis() - start).because(e);
             }
         }
 
@@ -771,7 +779,7 @@ final class StreamBackend {
                 if (raw.isEmpty() && isRateLimitListing(json)) {
                     System.out.println("Freedooom provider " + spec.name + " is rate limiting this network");
                     return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                        true, System.currentTimeMillis() - start);
+                        true, System.currentTimeMillis() - start).because("rate limited");
                 }
                 if (raw.isEmpty()) {
                     return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
@@ -894,10 +902,10 @@ final class StreamBackend {
             } catch (java.net.SocketTimeoutException ste) {
                 // Slow per-title upstream miss should not trip global provider cooldown for healthy titles
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                    FetchResult.Status.TIMEOUT, System.currentTimeMillis() - start);
+                    FetchResult.Status.TIMEOUT, System.currentTimeMillis() - start).because(ste);
             } catch (IOException e) {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                    true, System.currentTimeMillis() - start);
+                    true, System.currentTimeMillis() - start).because(e);
             }
         }
 
@@ -1088,7 +1096,7 @@ final class StreamBackend {
                     false, System.currentTimeMillis() - start);
             } catch (IOException e) {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                    true, System.currentTimeMillis() - start);
+                    true, System.currentTimeMillis() - start).because(e);
             }
         }
 
@@ -1354,7 +1362,7 @@ final class StreamBackend {
                     false, System.currentTimeMillis() - start);
             } catch (IOException e) {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(),
-                    true, System.currentTimeMillis() - start);
+                    true, System.currentTimeMillis() - start).because(e);
             }
         }
 

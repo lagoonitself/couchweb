@@ -24,7 +24,7 @@
 
 ---
 
-## Downloads — [Latest Release (`v2.6.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
+## Downloads — [Latest Release (`v2.7.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
 
 | Platform | Package | Notes |
 | --- | --- | --- |
@@ -128,6 +128,10 @@ Once installed (`v2.5.0` or newer), you never need to repeat the manual install 
   - **macOS, Windows & Linux Desktop:** Electron shell + Java 21 G1GC local engine + dedicated `mpv` playback window with custom Lua OSD (`mpv/freedooom.lua`), pipelined JSON IPC, GPU-composited rail scrolling, and passive compositor wheel input.
 
 ---
+
+## Activity Log (Testing)
+
+While the app is in testing it can send Anil what was played, how far, and every error or crash, with the device model and app version. The app asks on first launch, sends nothing before you answer, and has a switch under **Profile → Activity log**. Stream addresses, names and accounts are never sent. Raw log lines are kept for about 30 days, the rest for about 180.
 
 ## Repository Structure
 

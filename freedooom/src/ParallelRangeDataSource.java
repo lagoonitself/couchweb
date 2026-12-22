@@ -88,7 +88,7 @@ final class ParallelRangeDataSource extends BaseDataSource {
         } catch (IOException | RuntimeException e) {
             // Close here and let the real error reach the player, which retries
             // IOExceptions. close() must not report a transfer that never started.
-            android.util.Log.w("Freedooom", "Range open failed at " + dataSpec.position + " ("
+            Log.w("Freedooom", "Range open failed at " + dataSpec.position + " ("
                 + StreamBackend.safeHost(url) + "): " + e);
             ParallelRangeFetcher failed = fetcher;
             fetcher = null;

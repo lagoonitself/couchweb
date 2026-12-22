@@ -274,8 +274,16 @@ final class MpvPlayer {
             code = DesktopController.ERROR_CODE_DECODING_FAILED;
         }
         DesktopMain.log("Telemetry attempt=" + attemptId + " failureStage=mpv_" + reason + " posMs=" + currentPositionMs());
+        reportProblem(String.valueOf(reason));
         int errorCode = code;
         activity.post(() -> activity.nativeError(this, errorCode));
+    }
+
+    private void reportProblem(String what) {
+        StreamProxy.Session ps = activity.proxy().session(sid);
+        DesktopMain.activity("error", what, "position", currentPositionMs() / 1000L, "started", rendered,
+            "seeking", seekInProgress, "mbps", Math.round((ps != null ? ps.lastMbps : 0.0) * 10.0) / 10.0,
+            "dropped", droppedFrames, "videoDecoder", vcodec + " " + hwdec, "video", videoW + "x" + videoH);
     }
 
     private void tick() {
@@ -294,6 +302,9 @@ final class MpvPlayer {
                     + " dropped=" + droppedFrames
                     + " cdnMbps=" + String.format(Locale.ROOT, "%.1f", ps != null ? ps.lastMbps : 0.0)
                     + " workers=" + (ps != null ? ps.lastWorkers : 0));
+                DesktopMain.activity("playing", null, "ms", totalMs, "warm", warmStart, "audio", activeAudioLabel,
+                    "video", videoW + "x" + videoH, "videoDecoder", vcodec + " " + hwdec, "dropped", droppedFrames,
+                    "mbps", Math.round((ps != null ? ps.lastMbps : 0.0) * 10.0) / 10.0);
                 activity.onPlaybackHealthy(this);
             }
         }
@@ -353,6 +364,7 @@ final class MpvPlayer {
             timeout = activity.main.schedule(() -> activity.post(() -> {
                 if (!released && playbackState == STATE_BUFFERING) {
                     DesktopMain.log("Player " + session + " buffering for 10s -> failing over");
+                    reportProblem("Buffering timeout");
                     activity.nativeError(this, 0);
                 }
             }), 10000L, TimeUnit.MILLISECONDS);
@@ -367,6 +379,7 @@ final class MpvPlayer {
                     DesktopMain.log("Sustained rebuffering detected (" + rebufferWindowCount + "x, "
                         + rebufferWindowTotalMs + "ms in 35s, cdnMbps="
                         + String.format(Locale.ROOT, "%.1f", ps != null ? ps.lastMbps : 0.0) + ") -> failing over");
+                    reportProblem("Kept rebuffering");
                     rebufferWindowCount = 0;
                     rebufferWindowTotalMs = 0L;
                     activity.post(() -> activity.nativeError(this, 0));
@@ -406,6 +419,7 @@ final class MpvPlayer {
         boolean completed = position >= duration - 15000L || (duration > 0 && position * 100L / duration >= 95L);
         long seconds = position < 5000L || completed ? 0L : position / 1000L;
         activity.savePosition(id, seconds, duration / 1000L, completed, finished);
+        DesktopMain.activity("progress", null, "position", position / 1000L, "duration", duration / 1000L, "stopped", finished);
     }
 
     // ------------------------------------------------------------------------------------------------ up next

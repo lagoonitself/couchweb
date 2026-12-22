@@ -207,6 +207,19 @@ public final class DesktopMain {
         return m;
     }
 
+    /** One entry for the activity log, which the shell keeps and uploads (electron/activity.js). */
+    static void activity(String kind, String message, Object... kv) {
+        Map<String, Object> data = event("", kv);
+        data.remove("event");
+        emit(event("activity", "kind", kind, "message", message, "data", data));
+    }
+
+    static String stack(Throwable t) {
+        java.io.StringWriter out = new java.io.StringWriter();
+        t.printStackTrace(new java.io.PrintWriter(out));
+        return out.toString();
+    }
+
     static void log(String msg) {
         ERR.println("[engine " + java.time.LocalTime.now().withNano(0) + "] " + msg);
     }

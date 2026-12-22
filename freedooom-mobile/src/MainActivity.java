@@ -8,7 +8,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Log;
 import android.view.*;
 import android.webkit.*;
 import android.widget.FrameLayout;
@@ -150,6 +149,7 @@ public class MainActivity extends Activity {
     public void onCreate(Bundle b) {
         super.onCreate(b);
         progress = getSharedPreferences("playback", MODE_PRIVATE);
+        startActivityLog();
         preferredLanguage = progress.getString("preferredLanguage", "Original");
         providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
         providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
@@ -184,6 +184,13 @@ public class MainActivity extends Activity {
         setContentView(root);
         applyOrientation();
         library = browser();
+        library.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onConsoleMessage(ConsoleMessage m) {
+                if (m.messageLevel() != ConsoleMessage.MessageLevel.ERROR) return false;
+                ActivityLog.line("error", "Library", m.message() + " (line " + m.lineNumber() + ")", null);
+                return false;
+            }
+        });
         library.setWebViewClient(new WebViewClient() {
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
                 if (!r.isForMainFrame()) return true;
@@ -250,6 +257,11 @@ public class MainActivity extends Activity {
                         if (sitesJsonCache == null) sitesJsonCache = new JSONArray(MovieSources.directory()).toString();
                         return text(sitesJsonCache);
                     }
+                    if (path.equals("activity/status")) return text(ActivityLog.statusJson());
+                    if (path.equals("activity/set")) {
+                        ActivityLog.setEnabled("1".equals(uri.getQueryParameter("on")));
+                        return text(ActivityLog.statusJson());
+                    }
                     if (path.equals("update/status")) {
                         return text(appUpdater != null ? appUpdater.statusJson() : "{}");
                     }
@@ -272,6 +284,58 @@ public class MainActivity extends Activity {
         library.loadUrl(MovieSources.HOME);
         main.postDelayed(() -> { if (appUpdater != null) appUpdater.checkAsync(false); }, 3500L);
         maybeHandleLaunchIntent(getIntent());
+    }
+
+    /** Records plays, failures and crashes for the people testing the app (see {@link ActivityLog}). */
+    private void startActivityLog() {
+        String version = "";
+        try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        android.app.ActivityManager.MemoryInfo ram = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(ram);
+        ActivityLog.init(new File(getFilesDir(), "activity"), "android-mobile",
+            android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL,
+            "Android " + android.os.Build.VERSION.RELEASE + " (API " + android.os.Build.VERSION.SDK_INT + ")", version);
+        if (!crashHandlerSet) {
+            crashHandlerSet = true;
+            Thread.UncaughtExceptionHandler system = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+                ActivityLog.crash(thread, error);
+                if (system != null) system.uncaughtException(thread, error);
+            });
+        }
+        ActivityLog.event("app_start", null, "ramMb", ram.totalMem / 1048576L, "freeMb", ram.availMem / 1048576L,
+            "abi", android.os.Build.SUPPORTED_ABIS[0], "language", progress.getString("preferredLanguage", "Original"));
+        BackendResolver.providerListener = (name, result, reason, streams, ms, prefetch) ->
+            ActivityLog.event("provider", null, "provider", name, "result", result, "reason", reason,
+                "streams", streams, "ms", ms, "prefetch", prefetch);
+        if (android.os.Build.VERSION.SDK_INT >= 30) reportLastExit(am);
+    }
+
+    private static boolean crashHandlerSet;
+
+    /** Android knows why the app last died (frozen, out of memory, native crash) even when the app could not say so. */
+    @android.annotation.TargetApi(30)
+    private void reportLastExit(android.app.ActivityManager am) {
+        long seen = progress.getLong("lastExitSeen", 0L), newest = seen;
+        for (android.app.ApplicationExitInfo exit : am.getHistoricalProcessExitReasons(null, 0, 5)) {
+            if (exit.getTimestamp() <= seen) continue;
+            newest = Math.max(newest, exit.getTimestamp());
+            String why;
+            switch (exit.getReason()) {
+                case android.app.ApplicationExitInfo.REASON_ANR: why = "App froze (ANR)"; break;
+                case android.app.ApplicationExitInfo.REASON_LOW_MEMORY: why = "Killed: device out of memory"; break;
+                case android.app.ApplicationExitInfo.REASON_CRASH_NATIVE: why = "Native crash"; break;
+                case android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: why = "Killed: too many resources"; break;
+                default: continue; // normal exits, and Java crashes the handler above already logged
+            }
+            // Low memory while in the background is Android tidying up, not a fault.
+            boolean visible = exit.getImportance() <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE;
+            String kind = visible || exit.getReason() != android.app.ApplicationExitInfo.REASON_LOW_MEMORY ? "crash" : "exit";
+            ActivityLog.event(kind, why, "at", exit.getTimestamp(), "detail", exit.getDescription(), "visible", visible,
+                "usedMb", exit.getRss() / 1024L);
+        }
+        if (newest > seen) progress.edit().putLong("lastExitSeen", newest).apply();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -589,6 +653,10 @@ public class MainActivity extends Activity {
         deviceFailed4kDecode = false;
         deviceUnsupportedDolbyAudio = false;
         playPressedElapsedMs = SystemClock.uptimeMillis();
+        ActivityLog.play("title", currentMovieTitle, "year", currentYear, "type", mediaType, "imdb", currentImdbId,
+            "tmdb", currentTmdbId, "season", season, "episode", episode, "language", preferredLanguage,
+            "original", currentOriginalLanguage, "site", site == null || site.isEmpty() ? "Auto" : site,
+            "resume", currentResumeMs / 1000L);
         recordRecSignal("play", mediaType, currentImdbId, currentTmdbId, currentMovieId,
             currentMovieTitle, currentYear, currentOriginalLanguage, "", "", currentPoster, currentBackground);
 
@@ -671,6 +739,8 @@ public class MainActivity extends Activity {
             currentPoster = movie.optString("poster");
             currentBackground = movie.optString("background");
             currentYear = movie.optString("releaseInfo");
+            ActivityLog.play("title", currentMovieTitle, "year", currentYear, "type", "movie", "imdb", currentMovieId,
+                "season", 0, "episode", 0, "language", preferredLanguage, "site", "Direct", "resume", resume / 1000L);
             currentNextLabel = "";
             pauseLibraryWebView();
             long now = SystemClock.uptimeMillis();
@@ -777,6 +847,13 @@ public class MainActivity extends Activity {
             + " fallback=" + outcome.languageFallback);
 
         List<StreamSniffer.StreamInfo> queue = StreamSniffer.playbackQueue(outcome.streams, playbackLanguage(), currentOriginalLanguage);
+        List<String> best = new ArrayList<>();
+        for (StreamSniffer.StreamInfo s : outcome.streams) {
+            if (best.size() < 6) best.add(s.siteName + " · " + s.displayBadge(playbackLanguage()));
+        }
+        ActivityLog.event("resolve", null, "ms", outcome.elapsedMs, "warm", outcome.warmHit, "extended", extended,
+            "found", outcome.streams.size(), "playable", queue.size(), "best", best,
+            "languages", outcome.availableLanguages, "details", outcome.searchDetails.trim());
         if (queue.isEmpty()) {
             String reason = noMatchingSource();
             for (StreamSniffer.StreamInfo s : outcome.streams) {
@@ -821,8 +898,10 @@ public class MainActivity extends Activity {
 
         if (!availableLangs.isEmpty()) reason += "\nAvailable audio · " + String.join(", ", availableLangs);
         String title = isMidPlaybackFailure ? "Playback interrupted" : "Unable to play right now";
+        ActivityLog.problem("failed", reason, "shown", title, "position", currentResumeMs / 1000L);
         activeDialog = TvUi.choices(this, title, reason, options.toArray(new String[0]), -1, which -> {
                 String choice = options.get(which);
+                ActivityLog.event("choice", choice);
                 if (choice.startsWith("Retry")) {
                     if (currentIdentity != null) startDirectBackendResolve(currentIdentity);
                 } else if (choice.startsWith("Try extended")) {
@@ -1105,6 +1184,8 @@ public class MainActivity extends Activity {
                 StreamSniffer.StreamInfo flagged = sniffedStreams.get(activeStreamIndex);
                 String titleId = currentIdentity != null ? currentIdentity.canonicalTitleId() : currentMovieId;
                 providerHealth.flagMislabeledAudio(titleId, flagged.url);
+                ActivityLog.problem("wrong_audio", "Viewer said the audio is wrong", "server", flagged.siteName,
+                    "badge", flagged.displayBadge(playbackLanguage()), "position", pos / 1000L);
                 if (currentIdentity != null) {
                     providerHealth.forgetWinner(currentIdentity.rememberedKey());
                     persistProviderState();
@@ -1218,6 +1299,10 @@ public class MainActivity extends Activity {
             root.addView(controls);
             nativePlayer.start();
             enterPlaybackMode();
+            ActivityLog.event("source", null, "server", sourceTag, "host", StreamBackend.safeHost(info.url),
+                "badge", info.displayBadge(playbackLanguage()), "release", info.releaseLabel, "evidence", evidence.name(),
+                "format", info.hls ? "hls" : info.dash ? "dash" : "file", "seekable", info.seekable,
+                "index", activeStreamIndex, "of", sniffedStreams.size(), "resume", currentResumeMs / 1000L);
             Log.i(TAG, "NativePlayer started (" + info.displayBadge(playbackLanguage())
                 + ", evidence=" + evidence + ", host=" + StreamBackend.safeHost(info.url) + ")");
         } catch (org.json.JSONException e) {
@@ -1603,6 +1688,7 @@ public class MainActivity extends Activity {
         if (providers == null || index == null || !index.matches("[0-9]{1,4}")) return;
         JSONObject site = providers.optJSONObject(Integer.parseInt(index));
         if (site == null) return;
+        ActivityLog.event("website", site.optString("name"), "host", StreamBackend.safeHost(site.optString("url")));
         currentIdentity = null;
         manualLanguage = null;
         currentMovieId = "";
@@ -1910,12 +1996,14 @@ public class MainActivity extends Activity {
 
     public void onBackPressed() {
         if (resolverOverlay != null || (backendResolver != null && backendResolver.isActive())) {
+            ActivityLog.event("cancelled", "Left while loading", "waitedMs", SystemClock.uptimeMillis() - playPressedElapsedMs);
             stopPlayer();
             resumeLibraryWebView();
             library.evaluateJavascript("restoreSource(false)", null);
             return;
         }
         if (autoPicker != null && autoPicker.isActive()) {
+            ActivityLog.event("cancelled", "Left while loading", "waitedMs", SystemClock.uptimeMillis() - playPressedElapsedMs);
             stopPlayer();
             resumeLibraryWebView();
             library.evaluateJavascript("restoreSource(false)", null);
@@ -1977,6 +2065,7 @@ public class MainActivity extends Activity {
             player.evaluateJavascript("document.querySelectorAll('video,audio').forEach(m=>{try{m.pause()}catch{}})", null);
             player.onPause();
         }
+        ActivityLog.flush();
         super.onPause();
     }
 

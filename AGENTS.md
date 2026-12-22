@@ -17,3 +17,9 @@ Every application built in this repository (Android TV, Android Mobile, Desktop,
 - **Desktop proxy checks**: `javac -cp freedooom-desktop/build/freedooom-engine.jar -d /tmp/fd-proxy-check freedooom-desktop/tests/ProxyChecks.java && java -ea -cp /tmp/fd-proxy-check:freedooom-desktop/build/freedooom-engine.jar com.freedooom.tv.ProxyChecks`
 - **Desktop macOS DMG build (on macOS)**: `(cd freedooom-desktop && npm run mac)` -> `freedooom-desktop/dist/Lagoon-Movies-<arch>.dmg`
 - **Desktop unit checks**: `node freedooom-desktop/tests/desktop-unit.cjs`
+
+## Activity Log
+- Every app reports plays, failures and crashes to the Neon function in `activity-server/`. Android: `ActivityLog.java` + `Log.java` (use this `Log`, never `android.util.Log`; keep the TV and mobile copies identical). Desktop: `electron/activity.js`, fed by `DesktopMain.activity(...)`.
+- Read it with `scripts/logs.sh` (`plays`, `problems`, `servers`, `devices`, `play ID`, `tail CODE`, `name CODE "Who"`). Start there when someone reports a problem.
+- A new failure path must call `ActivityLog.problem(...)` / `DesktopMain.activity("error", ...)`. Never log full stream URLs.
+- Set `LAGOON_NO_ACTIVITY=1` for desktop test runs.

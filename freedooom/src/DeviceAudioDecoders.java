@@ -2,7 +2,6 @@ package com.freedooom.tv;
 
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
-import android.util.Log;
 
 import java.util.Collections;
 import java.util.HashSet;

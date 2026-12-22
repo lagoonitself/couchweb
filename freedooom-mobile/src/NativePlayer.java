@@ -8,7 +8,6 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.SystemClock;
-import android.util.Log;
 import android.view.Gravity;
 import android.view.SurfaceView;
 import android.widget.FrameLayout;
@@ -163,6 +162,11 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                         + " cdnMbps=" + String.format(Locale.ROOT, "%.1f", lastParallelMbps)
                         + " workers=" + lastParallelWorkers
                         + " heap=" + heapUsedMb + "/" + heapMaxMb + "MB");
+                    VideoSize shown = engine.getVideoSize();
+                    ActivityLog.event("playing", null, "ms", totalMs, "warm", warmStart, "audio", activeAudioLabel,
+                        "video", shown.width + "x" + shown.height, "videoDecoder", videoDecoderName,
+                        "audioDecoder", audioDecoderName, "dropped", totalDroppedFrames,
+                        "mbps", Math.round(lastParallelMbps * 10.0) / 10.0, "heapMb", heapUsedMb, "heapMaxMb", heapMaxMb);
                     post(() -> activity.onPlaybackHealthy(NativePlayer.this));
                 }
             }
@@ -238,6 +242,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         timeout = () -> {
             Log.w(TAG, "Buffering timeout · not ready after " + (seekInProgress ? 18 : 10) + "s (cdnMbps="
                 + String.format(Locale.ROOT, "%.1f", lastParallelMbps) + ", workers=" + lastParallelWorkers + ")");
+            reportProblem("Buffering timeout", null);
             activity.nativeError(this, 0);
         };
         setBackgroundColor(0xff000000);
@@ -607,6 +612,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         }
         rejected = true;
         Log.i(TAG, "Skipping source · " + reason);
+        reportProblem("Source rejected: " + reason, null);
         activity.nativeRequirementFailed(this, reason);
     }
 
@@ -633,6 +639,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         lastSaved = position;
         boolean completed = position >= duration - 15000L || (duration > 0 && position * 100L / duration >= 95L);
         long seconds = position < 5000L || completed ? 0L : position / 1000L;
+        ActivityLog.progress(position / 1000L, duration / 1000L, finished);
         activity.savePosition(id, seconds, duration / 1000L, completed, finished);
     }
 
@@ -688,7 +695,18 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         lastErrorCode = error.errorCode;
         Log.w(TAG, "Telemetry attempt=" + attemptId + " failureStage=exo_" + error.getErrorCodeName()
             + " posMs=" + engine.getCurrentPosition());
+        reportProblem(error.getErrorCodeName(), error);
         post(() -> activity.nativeError(this, error.errorCode));
+    }
+
+    private void reportProblem(String what, Throwable error) {
+        StringBuilder causes = new StringBuilder();
+        for (Throwable c = error; c != null && causes.length() < 1500; c = c.getCause()) {
+            causes.append(causes.length() == 0 ? "" : " <- ").append(c);
+        }
+        ActivityLog.problem("error", what, "cause", causes.toString(), "position", currentPositionMs() / 1000L,
+            "started", rendered, "seeking", seekInProgress, "mbps", Math.round(lastParallelMbps * 10.0) / 10.0,
+            "dropped", totalDroppedFrames, "videoDecoder", videoDecoderName, "audioDecoder", audioDecoderName);
     }
 
     @Override public void onPlaybackStateChanged(int s) {
@@ -734,6 +752,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                         + String.format(Locale.ROOT, "%.1f", lastParallelMbps) + ") -> failing over");
                     rebufferWindowCount = 0;
                     rebufferWindowTotalMs = 0L;
+                    reportProblem("Kept rebuffering", null);
                     post(() -> activity.nativeError(this, 0));
                     return;
                 }
@@ -922,6 +941,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
                 if (unsupportedMime != null) {
                     unsupportedAudioFailoverSent = true;
                     Log.w(TAG, "Audio tracks present but unsupported on device (" + unsupportedMime + "); requesting failover");
+                    reportProblem("No decoder for audio " + unsupportedMime, null);
                     if (activity.nativeUnsupportedAudioCodec(this, unsupportedMime)) {
                         return;
                     }
@@ -1040,6 +1060,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         if (undecodableAudioFailoverSent) return false;
         undecodableAudioFailoverSent = true;
         Log.w(TAG, language + " audio track is " + mime + ", which this device cannot decode; looking for another source");
+        reportProblem("No decoder for " + language + " audio " + mime, null);
         return activity.nativeWantedAudioUndecodable(this, language, StreamSniffer.audioCodecName(mime));
     }
 

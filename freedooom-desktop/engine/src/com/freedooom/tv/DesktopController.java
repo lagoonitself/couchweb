@@ -137,6 +137,9 @@ final class DesktopController {
         providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
         providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
         ParallelRangeFetcher.loadHostSpeeds(progress.getString("hostConnMbps", ""));
+        BackendResolver.providerListener = (name, result, reason, streams, ms, prefetch) ->
+            DesktopMain.activity("provider", null, "provider", name, "result", result, "reason", reason,
+                "streams", streams, "ms", ms, "prefetch", prefetch);
         startupInitFuture = snifferExec.submit(() -> {
             try {
                 List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
@@ -159,6 +162,7 @@ final class DesktopController {
                     + (prov != null ? prov.size() : 0) + " providers");
             } catch (Exception e) {
                 DesktopMain.log("Background startup init error: " + e);
+                DesktopMain.activity("error", "Startup failed: " + e, "stack", DesktopMain.stack(e));
             }
         });
     }
@@ -453,7 +457,7 @@ final class DesktopController {
                 r.run();
             } catch (Throwable t) {
                 DesktopMain.log("Main-thread task failed: " + t);
-                t.printStackTrace();
+                DesktopMain.activity("error", "Engine task failed: " + t, "stack", DesktopMain.stack(t));
             }
         });
     }
@@ -464,7 +468,7 @@ final class DesktopController {
                 r.run();
             } catch (Throwable t) {
                 DesktopMain.log("Main-thread task failed: " + t);
-                t.printStackTrace();
+                DesktopMain.activity("error", "Engine task failed: " + t, "stack", DesktopMain.stack(t));
             }
         }, delayMs, TimeUnit.MILLISECONDS);
     }
@@ -636,7 +640,10 @@ final class DesktopController {
     private void showChoices(String title, String message, List<String> options, IntConsumer onPick, Runnable onCancel) {
         dismissDialog();
         activeDialogId = ++dialogSeq;
-        dialogPick = onPick;
+        dialogPick = which -> {
+            if (which < options.size()) DesktopMain.activity("choice", options.get(which));
+            onPick.accept(which);
+        };
         dialogCancel = onCancel;
         Map<String, Object> ev = DesktopMain.event("dialog", "id", activeDialogId, "title", title,
             "message", message, "options", new ArrayList<>(options));
@@ -727,6 +734,11 @@ final class DesktopController {
         recordRecSignal("play", mediaType, currentImdbId, currentTmdbId, currentMovieId,
             currentMovieTitle, currentYear, currentOriginalLanguage, "", "", currentPoster, currentBackground);
 
+        DesktopMain.activity("play", null, "title", currentMovieTitle, "year", currentYear, "type", mediaType,
+            "imdb", currentImdbId, "tmdb", currentTmdbId, "season", season, "episode", episode,
+            "language", preferredLanguage, "original", currentOriginalLanguage,
+            "site", site == null || site.isEmpty() ? "Auto" : site, "resume", currentResumeMs / 1000L);
+
         if ("DeepSearch".equalsIgnoreCase(site)) {
             startOptInWebSearch(null);
             return;
@@ -774,6 +786,9 @@ final class DesktopController {
             currentBackground = MiniJson.str(movie, "background");
             currentYear = MiniJson.str(movie, "releaseInfo");
             currentNextLabel = "";
+            DesktopMain.activity("play", null, "title", currentMovieTitle, "year", currentYear, "type", "movie",
+                "imdb", currentMovieId, "season", 0, "episode", 0, "language", preferredLanguage, "site", "Direct",
+                "resume", resume / 1000L);
             pauseLibraryWebView();
             long now = uptimeMillis();
             String streamUrl = MiniJson.str(movie, "stream");
@@ -842,6 +857,13 @@ final class DesktopController {
 
         List<StreamSniffer.StreamInfo> queue = StreamSniffer.playbackQueue(
             outcome.streams, preferredLanguage, currentOriginalLanguage);
+        List<Object> best = new ArrayList<>();
+        for (StreamSniffer.StreamInfo s : outcome.streams) {
+            if (best.size() < 6) best.add(s.siteName + " · " + s.displayBadge(preferredLanguage));
+        }
+        DesktopMain.activity("resolve", null, "ms", outcome.elapsedMs, "warm", outcome.warmHit, "extended", extended,
+            "found", outcome.streams.size(), "playable", queue.size(), "best", best,
+            "languages", new ArrayList<Object>(outcome.availableLanguages), "details", outcome.searchDetails.trim());
         if (queue.isEmpty()) {
             if (!outcome.streams.isEmpty() && (outcome.languageFallback || outcome.topEvidence == StreamSniffer.AudioEvidence.MISMATCH)) {
                 sniffedStreams.clear();
@@ -929,6 +951,7 @@ final class DesktopController {
 
         if (!availableLangs.isEmpty()) reason += "\nAvailable audio · " + String.join(", ", availableLangs);
         String title = isMidPlaybackFailure ? "Playback interrupted" : "Unable to play right now";
+        DesktopMain.activity("failed", reason, "shown", title, "position", currentResumeMs / 1000L);
         showChoices(title, reason, options, which -> {
             String choice = options.get(which);
             if (choice.startsWith("Retry")) {
@@ -1148,6 +1171,8 @@ final class DesktopController {
             currentResumeMs = pos;
             if (activeStreamIndex >= 0 && activeStreamIndex < sniffedStreams.size()) {
                 StreamSniffer.StreamInfo flagged = sniffedStreams.get(activeStreamIndex);
+                DesktopMain.activity("wrong_audio", "Viewer said the audio is wrong", "server", flagged.siteName,
+                    "badge", flagged.displayBadge(preferredLanguage), "position", pos / 1000L);
                 String titleId = currentIdentity != null ? currentIdentity.canonicalTitleId() : currentMovieId;
                 providerHealth.flagMislabeledAudio(titleId, flagged.url);
                 if (currentIdentity != null) {
@@ -1245,6 +1270,10 @@ final class DesktopController {
             activeAttemptId, playPressedElapsedMs, backendPickedElapsedMs, currentWarmHit);
         nativePlayer.setSources(buildSourceLabels(), activeStreamIndex);
         nativePlayer.start();
+        DesktopMain.activity("source", null, "server", sourceTag, "host", StreamBackend.safeHost(info.url),
+            "badge", info.displayBadge(preferredLanguage), "release", info.releaseLabel, "evidence", evidence.name(),
+            "format", info.hls ? "hls" : info.dash ? "dash" : "file", "seekable", info.seekable,
+            "index", activeStreamIndex, "of", sniffedStreams.size(), "resume", currentResumeMs / 1000L);
         DesktopMain.log("NativePlayer started (" + info.displayBadge(preferredLanguage)
             + ", evidence=" + evidence + ", host=" + StreamBackend.safeHost(info.url) + ")");
     }
@@ -1677,6 +1706,7 @@ final class DesktopController {
         pauseLibraryWebView();
         player = ++siteSeq;
         siteHost = host;
+        DesktopMain.activity("website", currentSiteName, "host", host);
         Map<String, Object> ev = DesktopMain.event("site", "action", "open", "id", player, "url", url, "host", host,
             "directory", directory, "autoplay", !directory, "title",
             currentMovieTitle.isEmpty() ? currentSiteName : (currentMovieTitle + "  ·  " + currentSiteName));
@@ -1746,12 +1776,14 @@ final class DesktopController {
             return;
         }
         if (resolverOverlay || (backendResolver != null && backendResolver.isActive())) {
+            DesktopMain.activity("cancelled", "Left while loading", "waitedMs", uptimeMillis() - playPressedElapsedMs);
             stopPlayer();
             resumeLibraryWebView();
             jsLibrary("restoreSource(false)");
             return;
         }
         if (autoPicker != null && autoPicker.isActive()) {
+            DesktopMain.activity("cancelled", "Left while loading", "waitedMs", uptimeMillis() - playPressedElapsedMs);
             stopPlayer();
             resumeLibraryWebView();
             jsLibrary("restoreSource(false)");

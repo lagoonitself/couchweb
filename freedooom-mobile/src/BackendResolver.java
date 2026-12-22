@@ -124,6 +124,18 @@ final class BackendResolver {
         void onComplete(Outcome outcome);
     }
 
+    /** Hears how every provider answered; the apps write it to their activity log. */
+    interface ProviderListener {
+        void onProvider(String name, String result, String reason, int streams, long elapsedMs, boolean prefetch);
+    }
+
+    static volatile ProviderListener providerListener;
+
+    private static void report(String name, String result, String reason, int streams, long elapsedMs, boolean prefetch) {
+        ProviderListener l = providerListener;
+        if (l != null) l.onProvider(name, result, reason, streams, elapsedMs, prefetch);
+    }
+
     interface SubtitleFetcher {
         List<StreamSniffer.SubtitleTrack> fetch(MediaIdentity identity);
     }
@@ -516,7 +528,7 @@ final class BackendResolver {
                     }
                 } catch (Throwable t) {
                     res = new StreamBackend.FetchResult(pid, pname, Collections.emptyList(),
-                        Collections.emptyList(), true, System.currentTimeMillis() - startedAtMs);
+                        Collections.emptyList(), true, System.currentTimeMillis() - startedAtMs).because(t);
                 } finally {
                     runningNames.remove(pname);
                     running4KProviders.remove(pid);
@@ -537,6 +549,9 @@ final class BackendResolver {
         private synchronized void onProviderDone(StreamBackend.Provider p, StreamBackend.FetchResult res) {
             if (done.get()) return;
             if (res != null) {
+                String result = res.status == StreamBackend.FetchResult.Status.OK && res.streams.isEmpty()
+                    ? "empty" : res.status.name().toLowerCase(java.util.Locale.ROOT);
+                report(p.spec().name, result, res.reason, res.streams.size(), res.elapsedMs, silentPrefetch);
                 if (res.status == StreamBackend.FetchResult.Status.TIMEOUT) timeouts++;
                 else if (res.status != StreamBackend.FetchResult.Status.UNVERIFIED) completedProviders.add(p.spec().id);
                 if (res.status == StreamBackend.FetchResult.Status.UNVERIFIED) unverified++;
@@ -711,6 +726,9 @@ final class BackendResolver {
             StreamSniffer.RankedResult ranked = snapshotRanked();
             List<StreamSniffer.SubtitleTrack> subs = new ArrayList<>(collectedSubs);
             long elapsed = System.currentTimeMillis() - startedAtMs;
+            if (ranked.streams.isEmpty()) {
+                for (String name : runningNames) report(name, "no answer", "", 0, elapsed, silentPrefetch);
+            }
             cancelTasks();
             Outcome outcome = new Outcome(
                 attemptId,

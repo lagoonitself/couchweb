@@ -1,8 +1,8 @@
 {
   "name": "lagoon-movies",
   "productName": "Lagoon Movies",
-  "version": "2.6.0",
-  "description": "Lagoon Movies Desktop · v2.6.0 by Anil (lagoonitself)",
+  "version": "2.7.0",
+  "description": "Lagoon Movies Desktop · v2.7.0 by Anil (lagoonitself)",
   "author": "Anil (lagoonitself) <https://github.com/lagoonitself>",
   "private": true,
   "main": "electron/main.js",

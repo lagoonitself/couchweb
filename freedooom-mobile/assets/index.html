@@ -648,6 +648,26 @@ function onUpdateState(next){
  }
 }
 window.onUpdateState=onUpdateState
+let activityState={}
+function loadActivity(path){
+ return fetch('/activity/'+path).then(r=>r.ok?r.json():null).then(s=>{if(s)activityState=s}).catch(()=>{})
+}
+function openActivity(trigger){
+ const sheet=makeSheet(document.body,'Activity log','Lagoon Movies is still being tested. To help Anil fix what breaks, it sends him what you open and play, how far you get, errors and crashes, plus your device model and app version. It never sends your name or accounts. Your Log ID is '+activityState.code+'.')
+ const shown=Date.now()
+ for(const [name,on] of [['Keep it on',1],['Turn it off',0]])button(sheet.items,name,()=>{
+  if(Date.now()-shown<700)return // a press meant for the page underneath is not an answer
+  closeSheet()
+  loadActivity('set?on='+on)
+ })
+ showSheet(sheet,trigger)
+}
+function askActivity(){
+ if(!activityState.code||activityState.asked)return
+ if(openedSheet||!detail.hidden||tab!=='Home'||document.hidden){setTimeout(askActivity,4000);return}
+ const before=document.activeElement
+ openActivity({setAttribute(){},focus(o){(before.isConnected&&before!==document.body?before:$('.current'))?.focus(o)}})
+}
 function openProfile(){
  const trigger=$('.profile')
  const sheet=makeSheet(document.body,'My Lagoon Movies','')
@@ -656,6 +676,7 @@ function openProfile(){
  button(sheet.items,'Providers · browse websites',()=>{closeSheet();select('Providers')})
  profileUpdateButton=button(sheet.items,updateActionLabel(updateState),()=>triggerAppUpdate())
  profileUpdateButton.classList.toggle('update-ready',Boolean(updateState.available))
+ if(activityState.code)button(sheet.items,'Activity log · '+(activityState.enabled?'On':'Off'),()=>{closeSheet();openActivity(trigger)})
  buildCreatorCard(sheet.items)
  showSheet(sheet,trigger)
 }
@@ -2325,6 +2346,7 @@ Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress'
   saved.slice(0,20).forEach(m=>sendRecEvent('save',m))
  }
  select('Home')
+ loadActivity('status').then(()=>setTimeout(askActivity,2500))
 }).catch(()=>{
  main.replaceChildren()
  const box=el(main,'div','','startup failed')

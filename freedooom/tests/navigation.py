@@ -79,15 +79,23 @@ with sync_playwright() as pw:
         assert page.locator('h2', has_text='Shows').count() == 1
         assert page.locator('h2', has_text='Anime').count() == 1
         loaded_fonts = page.evaluate("() => document.fonts.ready.then(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family))")
-        assert any('Plus Jakarta Sans' in f for f in loaded_fonts), loaded_fonts
-        assert any('Inter' in f for f in loaded_fonts), loaded_fonts
+        assert any('Google Sans' in f for f in loaded_fonts), loaded_fonts
 
-        # The header is reachable in both directions, including the profile menu.
-        keys('ArrowUp', 'ArrowLeft', 'ArrowLeft')
+        # Left of the page is the menu. Its names come out, and Right goes back to where the remote was.
+        keys('ArrowRight', 'ArrowLeft', 'ArrowLeft')
+        assert page.locator('header .current[data-tab=Home]:focus').count() == 1
+        assert page.evaluate("document.querySelector('header').offsetWidth") > w * .2
+        keys('ArrowRight')
+        assert page.locator('.hero .play:focus').count() == 1
+        assert page.evaluate("document.querySelector('header').offsetWidth") < w * .08
+        # Up on the hero stays there. The profile is at the top of the menu.
+        keys('ArrowUp')
+        assert page.locator('.hero .play:focus').count() == 1
+        keys('ArrowLeft', 'ArrowUp', 'ArrowUp')
         assert page.locator('header .profile:focus').count() == 1
         keys('Enter')
         assert page.get_by_role('dialog', name='My Lagoon Movies').is_visible()
-        keys('Escape', 'ArrowRight', 'ArrowRight', 'ArrowDown', 'ArrowRight', 'Enter')
+        keys('Escape', 'ArrowRight', 'ArrowRight', 'Enter')
         assert page.locator('aside h1').inner_text() == 'RRR'
         heights = page.evaluate("""() => ({
             nav: document.querySelector('header button.current').getBoundingClientRect().height,
@@ -125,6 +133,11 @@ with sync_playwright() as pw:
         keys('ArrowDown', 'ArrowRight')
         assert page.locator('.strip .spot:focus').count() == 1
         selected = page.locator('.spot').get_attribute('aria-label')
+        # The menu leaves the page as it was, and the remote returns to the same cover.
+        keys('ArrowLeft', 'ArrowLeft')
+        assert page.locator('header .current:focus').count() == 1 and page.locator('.strip .spot').count() == 1
+        keys('ArrowRight', 'ArrowRight')
+        assert page.locator('.spot:focus').get_attribute('aria-label') == selected
         keys('Enter', 'Escape')
         assert page.locator('.spot:focus').get_attribute('aria-label') == selected
         keys('ArrowDown', 'ArrowUp')
@@ -306,7 +319,11 @@ with sync_playwright() as pw:
         assert 'Sita Ramam' in page.locator('.watching button').first.get_attribute('aria-label')
         # Completed One Piece 1999 S1 E12 produces Next Episodes rail with S1 E13 (isolated from 2023 live action!)
         assert page.locator('.next-eps button').count() == 1
+        # Below the screen the browser doesn't lay out a row's text, so go there first, as the remote would.
+        assert 'S1 E13' in page.locator('.next-eps button').first.text_content()
+        page.locator('.next-eps').scroll_into_view_if_needed()
         assert 'S1 E13' in page.locator('.next-eps button').first.inner_text()
+        page.evaluate("document.querySelector('main').scrollTop = 0")
 
         # Verify Sintel resume & clearing progress restores focus cleanly
         page.locator('.watching button[aria-label="Sintel 2010"]').click()

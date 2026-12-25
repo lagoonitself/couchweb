@@ -16,7 +16,7 @@ const SKIP_TYPES = new Set(['mainFrame', 'subFrame', 'stylesheet', 'script', 'fo
 const TOAST_JS = text => `(() => { try {
   const id = 'freedooom-toast'; document.getElementById(id)?.remove();
   const d = document.createElement('div'); d.id = id; d.textContent = ${JSON.stringify(text)};
-  d.style.cssText = 'position:fixed;left:50%;top:28px;transform:translateX(-50%);z-index:2147483647;background:#161616eb;color:#fff;font:600 15px Inter,system-ui,sans-serif;padding:11px 22px;border-radius:99px;border:1px solid #ffffff26;pointer-events:none';
+  d.style.cssText = 'position:fixed;left:50%;top:28px;transform:translateX(-50%);z-index:2147483647;background:#fff;color:#000;font:500 15px system-ui,sans-serif;padding:12px 20px;border-radius:12px;pointer-events:none';
   (document.body || document.documentElement).appendChild(d); setTimeout(() => d.remove(), 3500);
 } catch {} })()`
 

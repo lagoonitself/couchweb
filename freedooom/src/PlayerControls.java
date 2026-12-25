@@ -60,7 +60,6 @@ final class PlayerControls extends FrameLayout {
         focusedTabBg.setCornerRadius(dp(99));
         restingTabBg=new GradientDrawable();
         restingTabBg.setColor(0x24ffffff);
-        restingTabBg.setStroke(Math.max(1,dp(1)),0x1fffffff);
         restingTabBg.setCornerRadius(dp(99));
 
         panel=new LinearLayout(a);
@@ -75,13 +74,13 @@ final class PlayerControls extends FrameLayout {
         heading.setMaxLines(2);
         heading.setEllipsize(TextUtils.TruncateAt.END);
         heading.setTypeface(TvUi.display(a));
-        heading.setLetterSpacing(-0.024f);
+        heading.setLetterSpacing(-0.015f);
         heading.setShadowLayer(dp(4),0,dp(1),0xb0000000);
         panel.addView(heading);
 
         clock=text(14.5f);
         clock.setPadding(0,dp(6),0,dp(2));
-        clock.setTextColor(0xffe5e5e5);
+        clock.setTextColor(0xc2ffffff);
         clock.setTypeface(TvUi.medium(a));
         clock.setFontFeatureSettings("tnum");
         clock.setShadowLayer(dp(3),0,dp(1),0xa0000000);
@@ -101,14 +100,14 @@ final class PlayerControls extends FrameLayout {
                 ink.setStrokeCap(Paint.Cap.ROUND);
                 ink.setColor(0x4dffffff);
                 canvas.drawLine(pad,middle,end,middle,ink);
-                ink.setColor(TvUi.RED);
+                ink.setColor(TvUi.PLAYED);
                 canvas.drawLine(pad,middle,x,middle,ink);
                 ink.setStyle(Paint.Style.FILL);
                 if(scrubbing){
                     ink.setColor(0xffffffff);
                     canvas.drawCircle(x,middle,radius+dp(2),ink);
                 }
-                ink.setColor(TvUi.RED);
+                ink.setColor(TvUi.PLAYED);
                 canvas.drawCircle(x,middle,radius,ink);
             }
         };

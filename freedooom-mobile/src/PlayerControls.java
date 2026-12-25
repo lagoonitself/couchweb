@@ -106,7 +106,7 @@ final class PlayerControls extends FrameLayout {
         title.setShadowLayer(dp(4), 0, dp(1), 0xb0000000);
         titles.addView(title);
         info = text(12.5f);
-        info.setTextColor(0xffd0d0d0);
+        info.setTextColor(0xc2ffffff);
         info.setTypeface(TvUi.medium(a));
         info.setSingleLine(true);
         info.setEllipsize(TextUtils.TruncateAt.END);
@@ -635,7 +635,7 @@ final class PlayerControls extends FrameLayout {
             ink.setColor(0x4dffffff);
             canvas.drawLine(pad, mid, end, mid, ink);
             if (!isEnabled()) return;
-            ink.setColor(TvUi.RED);
+            ink.setColor(TvUi.PLAYED);
             canvas.drawLine(pad, mid, Math.max(pad, x), mid, ink);
             ink.setStyle(Paint.Style.FILL);
             canvas.drawCircle(x, mid, dp(dragging ? 10 : 7), ink);

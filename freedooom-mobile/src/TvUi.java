@@ -26,12 +26,13 @@ import java.util.function.IntConsumer;
 
 /** Shared presentation for playback and source selection. */
 final class TvUi {
-    static final int RED = 0xffe50914;
-    static final int SURFACE = 0xff121212;
+    /** What has been played, and anything still loading. Lagoon has no accent colour. */
+    static final int PLAYED = 0xffffffff;
+    static final int SURFACE = 0xff161616;
     static final int SURFACE_ELEVATED = 0xff242424;
-    static final int BORDER = 0x1affffff;
-    static final int MUTED = 0xffb8b8b8;
-    static final int INK_DARK = 0xff090909;
+    static final int BORDER = 0xff242424;
+    static final int MUTED = 0xffa3a3a3;
+    static final int INK_DARK = 0xff000000;
     static final Interpolator EASE = new PathInterpolator(0.2f, 0f, 0f, 1f);
 
     private static volatile Typeface fontDisplay, fontSemi, fontMedium, fontRegular;
@@ -48,9 +49,12 @@ final class TvUi {
         regular(app);
     }
 
-    private static Typeface loadFont(Context context, String asset, Typeface fallback) {
+    /** One variable font holds every weight, and the Indian scripts, so all titles weigh the same. */
+    private static Typeface loadFont(Context context, int weight, Typeface fallback) {
         try {
-            return Typeface.createFromAsset(context.getApplicationContext().getAssets(), asset);
+            Typeface face = new Typeface.Builder(context.getApplicationContext().getAssets(), "fonts/google-sans.ttf")
+                    .setFontVariationSettings("'wght' " + weight).build();
+            return face != null ? face : fallback;
         } catch (Exception ignored) {
             return fallback;
         }
@@ -58,28 +62,28 @@ final class TvUi {
 
     static Typeface display(Context context) {
         if (fontDisplay == null) {
-            fontDisplay = loadFont(context, "fonts/plus-jakarta-sans-700.ttf", Typeface.DEFAULT_BOLD);
+            fontDisplay = loadFont(context, 700, Typeface.DEFAULT_BOLD);
         }
         return fontDisplay;
     }
 
     static Typeface semi(Context context) {
         if (fontSemi == null) {
-            fontSemi = loadFont(context, "fonts/inter-600.ttf", Typeface.DEFAULT_BOLD);
+            fontSemi = loadFont(context, 600, Typeface.DEFAULT_BOLD);
         }
         return fontSemi;
     }
 
     static Typeface medium(Context context) {
         if (fontMedium == null) {
-            fontMedium = loadFont(context, "fonts/inter-500.ttf", Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            fontMedium = loadFont(context, 500, Typeface.create("sans-serif-medium", Typeface.NORMAL));
         }
         return fontMedium;
     }
 
     static Typeface regular(Context context) {
         if (fontRegular == null) {
-            fontRegular = loadFont(context, "fonts/inter-400.ttf", Typeface.DEFAULT);
+            fontRegular = loadFont(context, 400, Typeface.DEFAULT);
         }
         return fontRegular;
     }
@@ -111,23 +115,16 @@ final class TvUi {
             int pad = dp(context, 48);
             box.setPadding(pad, 0, pad, 0);
 
-            TextView brand = text(context, "FREEDOOOM", 11, RED, semi(context));
-            brand.setLetterSpacing(0.24f);
-            brand.setGravity(Gravity.CENTER);
-            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-2, -2);
-            bp.bottomMargin = dp(context, 10);
-            box.addView(brand, bp);
-
             TextView title = text(context, name == null || name.isEmpty() ? "Preparing playback" : name,
                     28, Color.WHITE, display(context));
-            title.setLetterSpacing(-0.025f);
+            title.setLetterSpacing(-0.015f);
             title.setMaxLines(2);
             title.setEllipsize(TextUtils.TruncateAt.END);
             title.setGravity(Gravity.CENTER);
             box.addView(title);
 
             ProgressBar spinner = new ProgressBar(context);
-            spinner.setIndeterminateTintList(ColorStateList.valueOf(RED));
+            spinner.setIndeterminateTintList(ColorStateList.valueOf(PLAYED));
             int size = dp(context, 44);
             LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(size, size);
             sp.topMargin = dp(context, 24);
@@ -136,7 +133,7 @@ final class TvUi {
 
             status = text(context, message, 16.5f, Color.WHITE, semi(context));
             detail = text(context, "", 14, MUTED, regular(context));
-            hint = text(context, "", 13, 0xff8a8a8a, regular(context));
+            hint = text(context, "", 13, MUTED, regular(context));
             hint.setVisibility(GONE);
             detail.setPadding(0, dp(context, 7), 0, 0);
             for (TextView t : new TextView[]{status, detail}) {
@@ -181,7 +178,6 @@ final class TvUi {
         GradientDrawable rest = new GradientDrawable();
         rest.setCornerRadius(dp(a, 99));
         rest.setColor(primary ? Color.WHITE : 0x29ffffff);
-        if (!primary) rest.setStroke(Math.max(1, dp(a, 1)), 0x24ffffff);
         GradientDrawable down = new GradientDrawable();
         down.setCornerRadius(dp(a, 99));
         down.setColor(primary ? 0xffd6d6d6 : 0x47ffffff);
@@ -196,7 +192,7 @@ final class TvUi {
     private static GradientDrawable surface(Context a, int color, int strokeColor) {
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
-        bg.setCornerRadius(dp(a, 7));
+        bg.setCornerRadius(dp(a, 10));
         if (strokeColor != 0) bg.setStroke(Math.max(1, dp(a, 1)), strokeColor);
         return bg;
     }
@@ -262,7 +258,7 @@ final class TvUi {
         }
 
         TextView heading = text(a, title, sheet ? 20 : 22, Color.WHITE, display(a));
-        heading.setLetterSpacing(-0.024f);
+        heading.setLetterSpacing(-0.015f);
         panel.addView(heading);
         if (subtitle != null && !subtitle.isEmpty()) {
             TextView explanation = text(a, subtitle, 13.5f, MUTED, regular(a));
@@ -285,7 +281,7 @@ final class TvUi {
         panel.addView(scroll, content);
 
         View divider = new View(a);
-        divider.setBackgroundColor(0x14ffffff);
+        divider.setBackgroundColor(BORDER);
         panel.addView(divider, new LinearLayout.LayoutParams(-1, Math.max(1, dp(a, 1))));
 
         LinearLayout footer = new LinearLayout(a);
@@ -377,8 +373,8 @@ final class TvUi {
         int[] rest = {};
         StateListDrawable bg = new StateListDrawable();
         bg.addState(focus, surface(a, Color.WHITE, 0));
-        bg.addState(pressed, surface(a, 0xffeeeeee, 0));
-        bg.addState(rest, surface(a, checked ? SURFACE_ELEVATED : Color.TRANSPARENT, checked ? 0x16ffffff : 0));
+        bg.addState(pressed, surface(a, 0xffe0e0e0, 0));
+        bg.addState(rest, surface(a, checked ? SURFACE_ELEVATED : Color.TRANSPARENT, 0));
         row.setBackground(bg);
 
         ColorStateList ink = new ColorStateList(new int[][]{focus, pressed, rest},
@@ -401,7 +397,7 @@ final class TvUi {
     }
 
     private static TextView footerButton(Activity a, String label) {
-        TextView btn = text(a, label, 13, 0xffe2e2e2, medium(a));
+        TextView btn = text(a, label, 13, Color.WHITE, medium(a));
         btn.setGravity(Gravity.CENTER_VERTICAL);
         btn.setMinimumHeight(dp(a, 44));
         btn.setPadding(dp(a, 10), dp(a, 6), dp(a, 12), dp(a, 6));
@@ -412,11 +408,11 @@ final class TvUi {
         int[] rest = {};
         StateListDrawable bg = new StateListDrawable();
         bg.addState(focus, surface(a, Color.WHITE, 0));
-        bg.addState(pressed, surface(a, 0xffeeeeee, 0));
+        bg.addState(pressed, surface(a, 0xffe0e0e0, 0));
         bg.addState(rest, surface(a, Color.TRANSPARENT, 0));
         btn.setBackground(bg);
         btn.setTextColor(new ColorStateList(new int[][]{focus, pressed, rest},
-                new int[]{INK_DARK, INK_DARK, 0xffe2e2e2}));
+                new int[]{INK_DARK, INK_DARK, Color.WHITE}));
         return btn;
     }
 }

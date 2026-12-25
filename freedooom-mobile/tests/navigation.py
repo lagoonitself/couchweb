@@ -69,8 +69,7 @@ with sync_playwright() as pw:
         assert page.locator('h2', has_text='Shows').count() == 1
         assert page.locator('h2', has_text='Anime').count() == 1
         loaded_fonts = page.evaluate("() => document.fonts.ready.then(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family))")
-        assert any('Plus Jakarta Sans' in f for f in loaded_fonts), loaded_fonts
-        assert any('Inter' in f for f in loaded_fonts), loaded_fonts
+        assert any('Google Sans' in f for f in loaded_fonts), loaded_fonts
         overflow = page.evaluate("""() => [...document.querySelectorAll('body *')].filter(e => {
             const r = e.getBoundingClientRect()
             return r.width > 0 && r.right > innerWidth + 1 && !e.closest('.strip,.season-tabs,.row')

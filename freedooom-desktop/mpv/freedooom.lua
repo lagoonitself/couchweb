@@ -21,10 +21,9 @@ local hover_seek = nil
 local spin = 0
 local W, H = 1280, 720
 
-local RED = '1409E5'         -- #e50914 as BGR
-local WHITE = 'FFFFFF'
-local MUTED = 'B8B8B8'
-local SURFACE = '121212'
+local WHITE = 'FFFFFF'         -- also what has been played: Lagoon has no accent colour
+local MUTED = 'A3A3A3'
+local SURFACE = '161616'
 
 local MENUS = {
   { key = 'audio', label = 'Audio' },
@@ -95,17 +94,18 @@ local function rect(a, x1, y1, x2, y2, color, alpha, r)
     a:append(string.format('m %d %d l %d %d l %d %d l %d %d', x1, y1, x2, y1, x2, y2, x1, y2))
   else
     r = math.min(r, (x2 - x1) / 2, (y2 - y1) / 2)
+    local k = r * 0.45 -- a true quarter circle
     a:append(string.format(
       'm %d %d l %d %d b %d %d %d %d %d %d l %d %d b %d %d %d %d %d %d l %d %d b %d %d %d %d %d %d l %d %d b %d %d %d %d %d %d',
-      x1 + r, y1, x2 - r, y1, x2, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2, y2, x2 - r, y2,
-      x1 + r, y2, x1, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1, x1, y1, x1 + r, y1))
+      x1 + r, y1, x2 - r, y1, x2 - k, y1, x2, y1 + k, x2, y1 + r, x2, y2 - r, x2, y2 - k, x2 - k, y2, x2 - r, y2,
+      x1 + r, y2, x1 + k, y2, x1, y2 - k, x1, y2 - r, x1, y1 + r, x1, y1 + k, x1 + k, y1, x1 + r, y1))
   end
   a:append('{\\p0}')
 end
 
 local function text(a, x, y, an, size, color, s, bold, alpha)
   a:new_event()
-  a:append(string.format('{\\an%d\\pos(%d,%d)\\fnInter\\fs%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\b%d\\q2}%s',
+  a:append(string.format('{\\an%d\\pos(%d,%d)\\fnLagoon Sans\\fs%d\\bord0\\shad0\\1c&H%s&\\1a&H%s&\\b%d\\q2}%s',
     an, x, y, size, color, alpha or '00', bold and 1 or 0, esc(s)))
 end
 
@@ -269,11 +269,11 @@ local function render()
   if loading then
     rect(a, 0, 0, W, H, '000000', '00')
     local cy = H * 0.42
-    spinner(a, W / 2, cy - 110 * s, 34 * s, RED)
+    spinner(a, W / 2, cy - 110 * s, 34 * s, WHITE)
     text(a, W / 2, cy, 5, 46 * s, WHITE, truncate(loading.title or '', 60), true)
-    text(a, W / 2, cy + 62 * s, 5, 30 * s, 'E5E5E5', truncate(loading.status or '', 90), false)
+    text(a, W / 2, cy + 62 * s, 5, 30 * s, 'FFFFFF', truncate(loading.status or '', 90), false)
     text(a, W / 2, cy + 108 * s, 5, 24 * s, MUTED, truncate(loading.detail or '', 110), false)
-    text(a, W / 2, H - 90 * s, 5, 24 * s, '8C8C8C', loading.hint or 'Esc to cancel', false)
+    text(a, W / 2, H - 90 * s, 5, 24 * s, MUTED, loading.hint or 'Esc to cancel', false)
     overlay.res_x, overlay.res_y = W, H
     overlay.data = a.text
     overlay:update()
@@ -290,7 +290,7 @@ local function render()
     local bx, by, br = 64 * s, 62 * s, 30 * s
     local bh = hovered(bx - br, by - br, bx + br, by + br)
     rect(a, bx - br, by - br, bx + br, by + br, bh and 'FFFFFF' or '000000', bh and '00' or '70', br)
-    icon_back(a, bx, by, 26 * s, bh and '090909' or WHITE)
+    icon_back(a, bx, by, 26 * s, bh and '000000' or WHITE)
     hit(bx - br, by - br, bx + br, by + br, function() send('fd-back', session) end)
     text(a, bx + br + 22 * s, by, 4, 32 * s, WHITE, truncate(st.title or title, 80), true)
     local tag = st.qualityTag or ''
@@ -316,9 +316,9 @@ local function render()
       local shown = drag_seek or pos
       local frac = math.max(0, math.min(1, shown / dur))
       local px = sx1 + (sx2 - sx1) * frac
-      if frac > 0 then rect(a, sx1, sy - th / 2, px, sy + th / 2, RED, '00', th / 2) end
+      if frac > 0 then rect(a, sx1, sy - th / 2, px, sy + th / 2, WHITE, '00', th / 2) end
       local kr = (bar_hover or drag_seek) and 11 * s or 7 * s
-      rect(a, px - kr, sy - kr, px + kr, sy + kr, RED, '00', kr)
+      rect(a, px - kr, sy - kr, px + kr, sy + kr, WHITE, '00', kr)
       if seekable then
         hit(sx1, sy - 22 * s, sx2, sy + 22 * s, nil, { seekbar = { x1 = sx1, x2 = sx2, dur = dur } })
       end
@@ -332,7 +332,7 @@ local function render()
       else
         hover_seek = nil
       end
-      text(a, sx1, sy + 34 * s, 4, 24 * s, 'E5E5E5', fmt_time(drag_seek or pos), false)
+      text(a, sx1, sy + 34 * s, 4, 24 * s, 'FFFFFF', fmt_time(drag_seek or pos), false)
       text(a, sx2, sy + 34 * s, 6, 24 * s, MUTED, '-' .. fmt_time(dur - (drag_seek or pos)), false)
     end
 
@@ -342,7 +342,7 @@ local function render()
     local function round_button(cx, r, draw, action, accent)
       local hv = hovered(cx - r, ry - r, cx + r, ry + r)
       if hv or accent then rect(a, cx - r, ry - r, cx + r, ry + r, hv and 'FFFFFF' or 'FFFFFF', hv and '00' or 'D8', r) end
-      draw(cx, ry, hv and '090909' or WHITE)
+      draw(cx, ry, hv and '000000' or WHITE)
       hit(cx - r, ry - r, cx + r, ry + r, action)
     end
     local pr = 30 * s
@@ -380,7 +380,7 @@ local function render()
       local enabled = #menu_items(m.key) > 0
       if hv or open then rect(a, x1, ry - 24 * s, x2, ry + 24 * s, 'FFFFFF', '00', 24 * s)
       else rect(a, x1, ry - 24 * s, x2, ry + 24 * s, 'FFFFFF', 'E6', 24 * s) end
-      text(a, (x1 + x2) / 2, ry, 5, 23 * s, (hv or open) and '090909' or (enabled and WHITE or '8C8C8C'), label, true)
+      text(a, (x1 + x2) / 2, ry, 5, 23 * s, (hv or open) and '000000' or (enabled and WHITE or MUTED), label, true)
       local key, lbl = m.key, m.label
       hit(x1, ry - 24 * s, x2, ry + 24 * s, function()
         if menu and menu.key == key then menu = nil else open_menu(key, lbl) end
@@ -392,7 +392,7 @@ local function render()
 
   -- buffering spinner
   if session ~= '0' and (st.buffering or (st.width or 0) == 0) and not st.ended then
-    spinner(a, W / 2, H / 2, 40 * s, RED)
+    spinner(a, W / 2, H / 2, 40 * s, WHITE)
   end
 
   -- up next card
@@ -402,17 +402,17 @@ local function render()
     local x1, y1 = x2 - cw, y2 - ch
     rect(a, x1, y1, x2, y2, 'FFFFFF', '00', 18 * s)
     text(a, x1 + 28 * s, y1 + 38 * s, 4, 22 * s, '5E5E5E', 'UP NEXT  ·  PLAYING IN ' .. tostring(st.next.seconds or '') .. 's', true)
-    text(a, x1 + 28 * s, y1 + 76 * s, 4, 30 * s, '090909', truncate(st.next.label or '', 34), true)
+    text(a, x1 + 28 * s, y1 + 76 * s, 4, 30 * s, '000000', truncate(st.next.label or '', 34), true)
     local by1, by2 = y2 - 52 * s, y2 - 16 * s
     local px1, px2 = x2 - 330 * s, x2 - 178 * s
     local ph = hovered(px1, by1, px2, by2)
-    rect(a, px1, by1, px2, by2, ph and 'B20710' or RED, '00', 18 * s)
+    rect(a, px1, by1, px2, by2, ph and '333333' or '000000', '00', 18 * s)
     text(a, (px1 + px2) / 2, (by1 + by2) / 2, 5, 22 * s, WHITE, 'Play now', true)
     hit(px1, by1, px2, by2, function() send('fd-next-now', session) end)
     local cx1, cx2 = x2 - 166 * s, x2 - 24 * s
     local chh = hovered(cx1, by1, cx2, by2)
     rect(a, cx1, by1, cx2, by2, chh and 'D0D0D0' or 'ECECEC', '00', 18 * s)
-    text(a, (cx1 + cx2) / 2, (by1 + by2) / 2, 5, 22 * s, '090909', 'Cancel', true)
+    text(a, (cx1 + cx2) / 2, (by1 + by2) / 2, 5, 22 * s, '000000', 'Cancel', true)
     hit(cx1, by1, cx2, by2, function() send('fd-next-cancel', session) end)
   end
 
@@ -443,7 +443,7 @@ local function render()
     local y1 = y2 - visible * rowh - 70 * s
     rect(a, x1, y1, x2, y2, SURFACE, '08', 16 * s)
     text(a, x1 + 26 * s, y1 + 36 * s, 4, 22 * s, MUTED, string.upper(menu.label or menu.key), true)
-    text(a, x2 - 26 * s, y1 + 36 * s, 6, 20 * s, '8C8C8C', string.format('%d / %d', menu.index + 1, #items), false)
+    text(a, x2 - 26 * s, y1 + 36 * s, 6, 20 * s, MUTED, string.format('%d / %d', menu.index + 1, #items), false)
     hit(x1, y1, x2, y2, nil, { menu_panel = true })
     for row = 0, visible - 1 do
       local i = row + menu.scroll
@@ -454,8 +454,8 @@ local function render()
       if hv and menu.mouse then menu.index = i end
       local focus = (i == menu.index)
       if focus then rect(a, x1 + 8 * s, ry1, x2 - 8 * s, ry2, 'FFFFFF', '00', 10 * s) end
-      text(a, x1 + 28 * s, (ry1 + ry2) / 2, 4, 24 * s, focus and '090909' or 'E5E5E5', truncate(items[i + 1], 40), i == sel)
-      if i == sel then icon_check(a, x2 - 42 * s, (ry1 + ry2) / 2, 22 * s, focus and '090909' or RED) end
+      text(a, x1 + 28 * s, (ry1 + ry2) / 2, 4, 24 * s, focus and '000000' or 'FFFFFF', truncate(items[i + 1], 40), i == sel)
+      if i == sel then icon_check(a, x2 - 42 * s, (ry1 + ry2) / 2, 22 * s, focus and '000000' or WHITE) end
       local key, idx = menu.key, i
       hit(x1 + 8 * s, ry1, x2 - 8 * s, ry2, function() choose(key, idx) end)
     end

@@ -74,7 +74,7 @@ class Player extends EventEmitter {
       '--cache-pause-wait=1.2', '--network-timeout=12',
       '--demuxer-lavf-o-add=extension_picky=0', '--demuxer-lavf-o-add=allowed_segment_extensions=ALL',
       '--hls-bitrate=max', '--sub-auto=no', '--audio-display=no', '--audio-file-auto=no',
-      '--osd-fonts-dir=' + this.fontsDir, '--osd-font=Inter', '--sub-font=Inter', '--sub-font-size=44',
+      '--osd-fonts-dir=' + this.fontsDir, '--osd-font=Lagoon Sans', '--sub-font=Lagoon Sans', '--sub-font-size=44',
       '--sub-border-size=2.4', '--sub-shadow-offset=1', '--osd-bar=no', '--osd-level=0',
       '--cursor-autohide=1600', '--title=Lagoon Movies', '--force-media-title=Lagoon Movies', '--title-bar=yes',
       '--window-dragging=no', '--background-color=#000000', '--keepaspect-window=no', '--snap-window=no',

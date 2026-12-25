@@ -421,7 +421,7 @@ final class SitePointer extends FrameLayout {
         float r = size / 2f - 4f;
         Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
         fill.setStyle(Paint.Style.FILL);
-        fill.setColor(0x33e50914);
+        fill.setColor(0x33ffffff);
         c.drawCircle(size / 2f, size / 2f, r, fill);
 
         Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);

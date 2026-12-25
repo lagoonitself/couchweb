@@ -4,16 +4,16 @@
 
 <p align="center">
   <a href="https://github.com/lagoonitself/lagoon-movies/releases/latest">
-    <img src="https://img.shields.io/github/v/release/lagoonitself/lagoon-movies?color=E50914&label=Latest%20Release&style=for-the-badge" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/lagoonitself/lagoon-movies?color=242424&label=Latest%20Release&style=for-the-badge" alt="Latest Release" />
   </a>
-  <img src="https://img.shields.io/badge/Android%20TV-4K%20HDR-18181B?style=for-the-badge&logo=android&logoColor=E50914" alt="Android TV" />
-  <img src="https://img.shields.io/badge/Android%20Mobile-Touch%20UI-18181B?style=for-the-badge&logo=android&logoColor=E50914" alt="Android Mobile" />
-  <img src="https://img.shields.io/badge/Desktop-macOS%2C%20Windows%20%26%20Linux-18181B?style=for-the-badge&logo=electron&logoColor=E50914" alt="Desktop" />
+  <img src="https://img.shields.io/badge/Android%20TV-4K%20HDR-242424?style=for-the-badge&logo=android&logoColor=white" alt="Android TV" />
+  <img src="https://img.shields.io/badge/Android%20Mobile-Touch%20UI-242424?style=for-the-badge&logo=android&logoColor=white" alt="Android Mobile" />
+  <img src="https://img.shields.io/badge/Desktop-macOS%2C%20Windows%20%26%20Linux-242424?style=for-the-badge&logo=electron&logoColor=white" alt="Desktop" />
   <a href="https://github.com/lagoonitself/lagoon-music">
-    <img src="https://img.shields.io/badge/Sister%20App-Lagoon%20Music-FA2D48?style=for-the-badge&logo=applemusic&logoColor=white" alt="Lagoon Music" />
+    <img src="https://img.shields.io/badge/Sister%20App-Lagoon%20Music-242424?style=for-the-badge&logo=applemusic&logoColor=white" alt="Lagoon Music" />
   </a>
   <a href="https://github.com/lagoonitself">
-    <img src="https://img.shields.io/badge/Made%20by-Anil%20(@lagoonitself)-E50914?style=for-the-badge&logo=github&logoColor=white" alt="Made by Anil" />
+    <img src="https://img.shields.io/badge/Made%20by-Anil%20(@lagoonitself)-242424?style=for-the-badge&logo=github&logoColor=white" alt="Made by Anil" />
   </a>
 </p>
 
@@ -24,7 +24,7 @@
 
 ---
 
-## Downloads — [Latest Release (`v2.7.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
+## Downloads — [Latest Release (`v2.8.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
 
 | Platform | Package | Notes |
 | --- | --- | --- |
@@ -98,11 +98,11 @@ Once installed (`v2.5.0` or newer), you never need to repeat the manual install 
 <table>
   <tr>
     <td width="67%" valign="top">
-      <p align="center"><b>Android TV &amp; Desktop — Home</b></p>
+      <p align="center"><b>Android TV — Home</b></p>
       <img src="docs/assets/screenshot-tv-home.png" alt="Lagoon TV and Desktop Home" width="100%" />
       <br/><br/>
-      <p align="center"><b>Exploratory Detail View — More Like This, Fresh Picks &amp; Hidden Gems</b></p>
-      <img src="docs/assets/screenshot-tv-detail.png" alt="Lagoon Detail Page with Fresh Picks and Hidden Gems" width="100%" />
+      <p align="center"><b>A film’s page</b></p>
+      <img src="docs/assets/screenshot-tv-detail.png" alt="A film page in Lagoon Movies" width="100%" />
     </td>
     <td width="33%" valign="top">
       <p align="center"><b>Android Mobile</b></p>

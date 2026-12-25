@@ -1,10 +1,24 @@
-/* Desktop layer for the v9 library page: mouse hover states, rail arrows and the native overlays
-   (resolver, dialogs, toasts) that Android drew as native views. */
-.fd-desktop header button:hover:not(:focus):not(.current){background:#ffffff14;color:#fff}
-.fd-desktop .hero button:hover:not(:focus),.fd-desktop aside button:hover:not(:focus),.fd-desktop .page button:hover:not(:focus){filter:brightness(1.18)}
-.fd-desktop .poster:hover:not(:focus):not(.spot){box-shadow:0 0 0 .16vw #ffffffd0;z-index:1}
-.fd-desktop .poster:hover:not(:focus) img{filter:brightness(1.08)}
-.fd-desktop .grid button:hover:not(:focus),.fd-desktop .entries button:hover:not(:focus){box-shadow:0 0 0 .14vw #ffffffb0}
+/* Desktop layer for the library page: the open sidebar, mouse hover states, rail arrows and the native overlays
+   (resolver, dialogs, toasts) that Android drew as native views. Laid out as Lagoon Music is on a laptop. */
+.fd-desktop{--side:clamp(200px,17vw,300px);--gutter:clamp(20px,2.2vw,48px);--end:var(--gutter)}
+.fd-desktop header{width:var(--side);gap:2px;padding:16px 8px 16px 12px;background:#000}
+.fd-desktop header:before,.fd-desktop header:after{display:none}
+.fd-desktop .brand{display:flex!important;align-items:center;gap:12px;padding:4px 10px 18px;font-size:18px;line-height:24px;font-weight:700;white-space:nowrap}
+.fd-desktop .brand svg{flex:none;width:32px;height:32px;padding:3px;border-radius:7px;background:linear-gradient(#242424,#0c0c0c);box-shadow:inset 0 0 0 1px #ffffff21;fill:none;stroke:#fff;stroke-width:19;stroke-linecap:round;stroke-linejoin:round}
+.fd-desktop header button{height:44px;border-radius:10px}
+.fd-desktop header button .icon{width:24px;height:24px;margin:0 14px 0 11px}
+.fd-desktop header button .label{opacity:1;font-size:15.5px;font-weight:500}
+.fd-desktop header button.current:not(:focus-visible){background:#242424;color:#fff}
+.fd-desktop header button:hover:not(:focus-visible):not(.current){background:#161616;color:#fff}
+.fd-desktop header .profile{order:1;margin:0;color:#fff}
+.fd-desktop header .face{width:34px;height:34px;margin:0 10px 0 6px}
+.fd-desktop header .face .icon{width:20px;height:20px;margin:0}
+.fd-desktop header .update-pill{background:#242424}
+.fd-desktop main{margin-left:var(--side);padding-top:24px}
+.fd-desktop .hero{margin-top:-24px;min-height:84vh}
+.fd-desktop aside{--gutter:clamp(20px,2.2vw,48px);left:var(--side);padding-top:9vh}
+.fd-desktop :is(.hero,aside) .play:not(:focus){background:#fff;color:#000}
+.fd-desktop .poster:not(:focus):hover,.fd-desktop .category:not(:focus):hover{outline:2px solid #ffffffb8;outline-offset:2px}
 .fd-desktop main,.fd-desktop aside{scroll-behavior:auto}
 
 .fd-rail-arrow{position:fixed;top:0;left:0;z-index:4;width:3.4vw;min-width:34px;display:none;align-items:center;justify-content:center;
@@ -15,38 +29,38 @@
 .fd-rail-arrow.on{display:flex}
 
 .fd-overlay{position:fixed;inset:0;z-index:200;display:flex;align-items:center;justify-content:center;
- background:radial-gradient(ellipse at 50% 40%,#140405f2,#000000f7 70%);color:#fff;font-family:var(--font-body,Inter,system-ui,sans-serif);
+ background:#000;color:#fff;
  animation:fd-fade 160ms ease-out}
 .fd-overlay[hidden]{display:none}
 .fd-resolver .box{width:min(640px,72vw);text-align:center}
-.fd-resolver .spin{width:46px;height:46px;margin:0 auto 26px;border-radius:50%;border:3px solid #ffffff26;border-top-color:#e50914;animation:fd-spin .9s linear infinite}
-.fd-resolver h2{font-family:var(--font-display,inherit);font-size:clamp(22px,2.3vw,40px);font-weight:800;letter-spacing:-.02em;margin:0 0 14px;line-height:1.1}
-.fd-resolver .status{font-size:clamp(15px,1.25vw,22px);font-weight:600;color:#ffffffe6;min-height:1.4em}
-.fd-resolver .detail{font-size:clamp(13px,1vw,17px);color:#ffffff99;margin-top:10px;white-space:pre-line;min-height:1.3em}
-.fd-resolver .hint{font-size:clamp(12px,.9vw,15px);color:#ffffff73;margin-top:26px}
-.fd-resolver .cancel{margin-top:22px;padding:10px 26px;border-radius:999px;background:#ffffff1c;color:#fff;font-weight:600;font-size:clamp(13px,1vw,16px)}
+.fd-resolver .spin{width:46px;height:46px;margin:0 auto 26px;border-radius:50%;border:3px solid #242424;border-top-color:#fff;animation:fd-spin .9s linear infinite}
+.fd-resolver h2{font-size:clamp(22px,2.3vw,40px);font-weight:700;letter-spacing:-.015em;margin:0 0 14px;line-height:1.1}
+.fd-resolver .status{font-size:clamp(15px,1.25vw,22px);font-weight:500;color:#fff;min-height:1.4em}
+.fd-resolver .detail{font-size:clamp(13px,1vw,17px);color:#a3a3a3;margin-top:10px;white-space:pre-line;min-height:1.3em}
+.fd-resolver .hint{font-size:clamp(12px,.9vw,15px);color:#a3a3a3;margin-top:26px}
+.fd-resolver .cancel{margin-top:22px;padding:10px 26px;border-radius:999px;background:#242424;color:#fff;font-weight:600;font-size:clamp(13px,1vw,16px)}
 .fd-resolver .cancel:hover,.fd-resolver .cancel:focus{background:#fff;color:#000}
 
 .fd-dialog{background:#000000b8;z-index:210}
-.fd-dialog .box{width:min(560px,80vw);max-height:84vh;overflow:auto;background:#161616;border:1px solid #ffffff1f;border-radius:14px;padding:26px 26px 20px;box-shadow:0 30px 80px #000}
-.fd-dialog h2{font-size:clamp(19px,1.6vw,26px);font-weight:800;margin:0 0 10px;letter-spacing:-.015em}
-.fd-dialog p{font-size:clamp(14px,1.05vw,17px);line-height:1.5;color:#ffffffb8;margin:0 0 18px;white-space:pre-line}
+.fd-dialog .box{width:min(560px,80vw);max-height:84vh;overflow:auto;background:#161616;border-radius:20px;padding:26px 20px 20px}
+.fd-dialog h2{font-size:clamp(19px,1.6vw,26px);font-weight:700;margin:0 10px 10px;letter-spacing:-.015em}
+.fd-dialog p{font-size:clamp(14px,1.05vw,17px);line-height:1.5;color:#a3a3a3;margin:0 10px 18px;white-space:pre-line}
 .fd-dialog .opts{display:flex;flex-direction:column;gap:8px}
-.fd-dialog .opts button{text-align:left;padding:12px 16px;border-radius:9px;background:#ffffff12;color:#fff;font-weight:600;font-size:clamp(14px,1.05vw,17px)}
-.fd-dialog .opts button:hover{background:#ffffff26}
+.fd-dialog .opts button{text-align:left;padding:12px 16px;border-radius:10px;background:#242424;color:#fff;font-weight:500;font-size:clamp(14px,1.05vw,17px)}
+.fd-dialog .opts button:hover{background:#333}
 .fd-dialog .opts button:focus{background:#fff;color:#000}
-.fd-dialog .opts button.cancel{background:none;color:#ffffffa0;text-align:center;margin-top:4px}
+.fd-dialog .opts button.cancel{background:none;color:#a3a3a3;text-align:center;margin-top:4px}
 .fd-dialog .opts button.cancel:focus,.fd-dialog .opts button.cancel:hover{background:#ffffff1c;color:#fff}
 
-.fd-toast{position:fixed;left:50%;bottom:6vh;transform:translateX(-50%);z-index:220;max-width:70vw;background:#1c1c1cf2;color:#fff;
- padding:12px 24px;border-radius:999px;border:1px solid #ffffff21;font-weight:600;font-size:clamp(14px,1.05vw,18px);
- box-shadow:0 12px 40px #000a;pointer-events:none;animation:fd-toast 3.4s ease forwards}
+.fd-toast{position:fixed;left:50%;bottom:6vh;transform:translateX(-50%);z-index:220;max-width:70vw;background:#fff;color:#000;
+ padding:12px 20px;border-radius:12px;font-weight:500;font-size:clamp(14px,1.05vw,18px);
+ pointer-events:none;animation:fd-toast 3.4s ease forwards}
 @keyframes fd-spin{to{transform:rotate(360deg)}}
 @keyframes fd-fade{from{opacity:0}}
 @keyframes fd-toast{0%{opacity:0;transform:translate(-50%,10px)}6%,88%{opacity:1;transform:translate(-50%,0)}100%{opacity:0}}
 @media (prefers-reduced-motion:reduce){.fd-overlay,.fd-toast{animation:none}.fd-resolver .spin{animation-duration:2.4s}}
 
-.fd-detail-back{display:none;position:fixed;z-index:4;top:2.5vh;right:2vw;width:clamp(38px,3.2vw,64px);aspect-ratio:1;border-radius:50%;background:#101010cf;box-shadow:0 0 0 1px #ffffff30;color:white}
+.fd-detail-back{display:none;position:fixed;z-index:4;top:2.5vh;right:2vw;width:clamp(38px,3.2vw,64px);aspect-ratio:1;border-radius:50%;background:#242424;color:white}
 aside:not([hidden]):not([inert])~.fd-detail-back{display:flex}
 .fd-detail-back:is(:hover,:focus-visible){color:#111;background:white}
 .fd-desktop input{cursor:text}

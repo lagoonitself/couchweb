@@ -315,7 +315,7 @@ final class NativePlayer extends FrameLayout implements Player.Listener {
         addView(nextCancel, cancelLp);
 
         loading = new ProgressBar(activity);
-        loading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(TvUi.RED));
+        loading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(TvUi.PLAYED));
         loading.setContentDescription("Loading " + movie.optString("name"));
         addView(loading, new LayoutParams(-2, -2, Gravity.CENTER));
 

@@ -13,6 +13,11 @@ REPO="lagoonitself/lagoon-movies"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/build/release-${TAG}"
 
+# Phones and TVs refuse an update signed with another key, so releases always use this one.
+export LAGOON_TV_KEYSTORE="${LAGOON_TV_KEYSTORE:-$HOME/.config/lagoon-movies/release.keystore}"
+export LAGOON_MOBILE_KEYSTORE="${LAGOON_MOBILE_KEYSTORE:-$LAGOON_TV_KEYSTORE}"
+[[ -f "$LAGOON_TV_KEYSTORE" ]] || { echo "Release key not found: $LAGOON_TV_KEYSTORE" >&2; exit 1; }
+
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
@@ -38,6 +43,12 @@ cp "$ROOT/freedooom/build/freedooom.apk" "$OUT/lagoon-tv.apk"
 echo "==> Building Android Mobile APK..."
 bash "$ROOT/freedooom-mobile/build.sh"
 cp "$ROOT/freedooom-mobile/build/freedooom-mobile.apk" "$OUT/lagoon-mobile.apk"
+
+SIGNER="${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools/35.0.0/apksigner"
+for apk in lagoon-tv lagoon-mobile; do
+  "$SIGNER" verify --print-certs "$OUT/$apk.apk" | grep -q "$(cat "$ROOT/release-cert.sha256")" ||
+    { echo "$apk.apk is not signed with the release key. Installed apps would refuse it." >&2; exit 1; }
+done
 
 echo "==> Building Desktop engine + Linux tarball..."
 (cd "$ROOT/freedooom-desktop" && npm run linux)

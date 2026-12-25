@@ -2,21 +2,21 @@
 @font-face { font-family: "Lagoon Languages"; src: url("/languages.woff2") format("woff2"); font-weight: 400 700; font-display: swap; unicode-range: U+0900-0D7F, U+200C-200D; }
 
 :root {
-  --black: #000; --white: #fff; --quiet: #b4b0ab; --line: rgb(255 255 255 / .16);
+  --black: #000; --white: #fff; --quiet: #b4b0ab; --line: rgb(255 255 255 / .16); --soft: rgb(255 255 255 / .8);
   --side: clamp(20px, 5vw, 88px); --wide: 1240px;
-  --giant: clamp(48px, 7.2vw, 96px); --big: clamp(34px, 4.6vw, 64px); --lead: clamp(18px, 1.5vw, 21px);
+  --giant: clamp(52px, 8vw, 132px); --big: clamp(38px, 5.6vw, 88px); --lead: clamp(18px, 1.5vw, 21px);
   --out: cubic-bezier(.23, 1, .32, 1);
   color-scheme: dark; scrollbar-color: #444 #000;
 }
 * { box-sizing: border-box; margin: 0; }
-html { background: var(--black); scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+html { background: var(--black); -webkit-text-size-adjust: 100%; }
 body { font: 400 17px/1.5 "Google Sans", "Lagoon Languages", system-ui, sans-serif; color: var(--white); background: var(--black); overflow-x: clip; -webkit-font-smoothing: antialiased; }
 img, canvas { display: block; }
 a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; }
 ::selection { background: var(--white); color: var(--black); }
 :focus-visible { outline: 3px solid var(--white); outline-offset: 4px; }
-h1, h2 { font-weight: 700; text-wrap: balance; letter-spacing: -.028em; }
-h1 { font-size: var(--giant); line-height: .98; }
+h1, h2 { font-weight: 500; text-wrap: balance; letter-spacing: -.035em; }
+h1 { font-size: var(--giant); line-height: .96; }
 h2 { font-size: var(--big); line-height: 1.04; }
 p { text-wrap: pretty; }
 .defs { display: none; }
@@ -34,62 +34,48 @@ p { text-wrap: pretty; }
 .name { display: inline-flex; align-items: center; gap: 9px; min-height: 44px; font-weight: 600; font-size: 18px; letter-spacing: -.01em; text-decoration: none; text-shadow: 0 1px 12px rgb(0 0 0 / .7); }
 .name svg { width: 30px; height: 30px; filter: drop-shadow(0 1px 6px rgb(0 0 0 / .6)); }
 
-/* The living room: once at the start, and once more near the end. */
-.stage { position: relative; height: 100vh; height: 100svh; min-height: 540px; overflow: hidden; background: var(--black); }
-.still img, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 62%; }
-.stage canvas { opacity: 0; transition: opacity .5s; }
-.stage canvas.on { opacity: 1; }
-.room .stage::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(#000, transparent 18%, transparent 86%, #000); }
-.words, .panel { z-index: 1; position: absolute; left: max(17vw, var(--side)); width: min(40vw, 620px); }
-.words { bottom: clamp(28px, 6.4vh, 72px); }
-.words p { margin: 16px 0 24px; max-width: 30em; font-size: var(--lead); line-height: 1.42; }
-.buttons { display: flex; flex-wrap: wrap; gap: 12px; }
-.moving .opening { height: 420vh; height: 420svh; }
-.moving .opening .stage, .moving .room .stage { position: sticky; top: 0; }
+/* One night, one camera. With motion, everything from here to the downloads happens on one stage. */
+.stage { position: relative; background: var(--black); }
+.still, .still img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.still img { object-position: 50% 62%; }
+.beat { position: relative; }
+.words { position: absolute; z-index: 1; left: max(17vw, var(--side)); width: min(44vw, 700px); bottom: clamp(28px, 6.4vh, 72px); }
+.words p { margin-top: 14px; font-size: var(--lead); line-height: 1.42; color: var(--soft); }
+.hello p { max-width: 27em; } .buttons { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
+.asleep .words, .desk .words { left: max(var(--side), 6.2vw); bottom: auto; top: 21%; width: 36vw; }
+.desk .words { top: 14%; width: 33vw; }
+.asleep h2, .desk h2 { font-size: clamp(40px, 5.6vw, 92px); }
+.desk h2 { font-size: clamp(34px, 4.4vw, 74px); }
+.desk .words { left: max(var(--side), 5vw); }
+.pick .words { width: min(66vw, 900px); } .install .words { width: min(48vw, 640px); }
+.pick h2, .install h2 { font-size: clamp(36px, 4.4vw, 62px); }
+.names span { font-weight: 500; letter-spacing: -.015em; line-height: 1.25; }
 
-.tvapp { position: relative; }
-.tvapp .screen { width: 100%; height: auto; }
-.moving .tvapp .screen { display: none; }
-.beside { display: grid; grid-template-columns: 1.1fr 1fr; gap: 24px 6vw; align-items: start; max-width: var(--wide); margin: 0 auto; padding: 7vh var(--side) 22vh; }
-.beside p, .scene .say p, .tongues p { font-size: var(--lead); color: #dedbd7; }
-
-/* Two more rooms. Their pictures run edge to edge and melt into the black. */
-.scene { position: relative; }
-.scene .view { position: relative; height: max(100vh, 620px); height: max(100svh, 620px); }
-.scene .view img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.scene .view::after { content: ""; position: absolute; inset: 0; background: linear-gradient(#000, transparent 22%, transparent 74%, #000); }
-.after { opacity: 0; }
-.after, .after img { will-change: opacity; }
-.scene .say { position: absolute; z-index: 1; width: min(38vw, 560px); }
-.scene .say p { margin-top: 18px; max-width: 26em; }
-.bedside .say { left: max(var(--side), calc(50vw - var(--wide) / 2 + var(--side))); top: 24%; }
-.bedside .say p { max-width: 19em; }
-.bedside img { object-position: 60% 50%; }
-.desk .say p { color: var(--white); }
-.desk .say { right: max(var(--side), calc(50vw - var(--wide) / 2 + var(--side))); top: 20%; width: min(28vw, 420px); }
-
-.tongues { position: relative; }
-.wall img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.tongues::before { content: ""; position: absolute; z-index: 1; inset: 0; background: linear-gradient(#000, transparent 20%, transparent 78%, #000); }
-.inner { position: relative; z-index: 1; max-width: var(--wide); margin: 0 auto; padding: 22vh var(--side); }
-.tongues .names { margin: 6vh 0; font-size: clamp(40px, 8.2vw, 116px); line-height: 1.42; font-weight: 600; letter-spacing: -.01em; color: var(--white); }
-.tongues .names span { margin-right: .38em; white-space: nowrap; }
-.tongues p:last-child { max-width: 34em; }
-
-.room { position: relative; margin-top: 12vh; }
-.moving .room { height: 270vh; height: 270svh; }
+.moving .night { position: relative; height: calc(var(--length) * 1vh + 100vh); height: calc(var(--length) * 1svh + 100svh); }
+.moving .stage { position: sticky; top: 0; height: 100vh; height: 100svh; min-height: 480px; overflow: hidden; }
+.moving .beat { position: absolute; inset: 0; pointer-events: none; }
+.moving .beat:not(.hello) .still { display: none; }
+.moving .beat .words, .moving .under { will-change: transform, opacity; }
+.moving .beat:not(.hello) .words, .moving .names span, .moving .under { opacity: 0; }
+.moving .hello .words { pointer-events: auto; }
+.moving .stage > canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.moving .hello .still { transition: opacity .5s; } .moving .stage.live .hello .still { opacity: 0; }
+.moving .tongues .card { inset: 0; width: auto; display: grid; place-items: center start; padding: 0 5vw; }
+.moving .card h2 { width: min-content; min-width: 5.6em; font-size: clamp(48px, 6.6vw, 116px); }
+.moving .names span { position: absolute; font-size: clamp(90px, 15vw, 270px); white-space: nowrap; top: 50%; translate: 0 -50%; }
+.moving .names span:nth-child(1) { right: 7vw; } .moving .names span:nth-child(2) { right: 8vw; } .moving .names span:nth-child(3) { right: 6vw; top: 44%; }
+.moving .names span:nth-child(4) { left: 50%; top: 60%; translate: -50% -50%; } .moving .names span:nth-child(5) { left: 44%; translate: -50% -50%; } .moving .names span:nth-child(6) { left: 5vw; top: 66%; font-size: clamp(80px, 12.4vw, 230px); }
+.moving .under { position: absolute; left: 0; right: 0; bottom: max(3.4vh, calc((100svh - 100vw / 2.347) / 4 - .7em)); text-align: center; font-size: var(--lead); color: var(--soft); }
+.moving .hello, .moving .pick.here, .moving .install.here { z-index: 2; }
 .mark { position: absolute; bottom: 0; height: 100vh; height: 100svh; width: 1px; pointer-events: none; }
-.panel { bottom: clamp(28px, 6.4vh, 72px); }
-.pick { width: min(66vw, 900px); }
-.panel h2 { font-size: clamp(34px, 4.2vw, 58px); }
-.hint { margin: 10px 0 22px; font-size: var(--lead); }
+.moving .stage::after { content: ""; position: absolute; inset: auto 0 0; height: 14%; pointer-events: none; background: linear-gradient(transparent, #000); opacity: var(--end, 0); }
+
 .choices { display: flex; flex-wrap: wrap; gap: 10px; }
 .choices button { min-height: 50px; padding: 0 22px; border: 0; border-radius: 99px; font: 600 16px/1 "Google Sans", system-ui, sans-serif; color: var(--white); background: rgb(0 0 0 / .5); box-shadow: inset 0 0 0 1.5px rgb(255 255 255 / .5); cursor: pointer; transition: transform .16s var(--out), background-color .16s, color .16s; }
 .choices button[aria-pressed="true"] { background: var(--white); color: var(--black); box-shadow: none; }
 .choices button:active { transform: scale(.97); }
 .choices .switch { margin-left: 14px; }
-.install { width: min(48vw, 640px); }
-.moving .install { visibility: hidden; opacity: 0; }
+.choices { margin-top: 22px; }
 .install ol { margin: 16px 0 0; padding: 0 0 0 1.3em; font-size: var(--lead); line-height: 1.5; }
 .install li { padding-left: .3em; }
 .install li::marker { color: #e8d9d9; }
@@ -117,44 +103,54 @@ footer .films a { padding-block: 8px; }
 footer nav { display: flex; flex-wrap: wrap; gap: 4px 26px; }
 footer nav a { color: var(--white); padding: 10px 0; margin-top: -10px; }
 
-/* Phones and other tall screens have a room, and rooms, of their own. */
+/* Phones and other tall screens have rooms of their own. */
 @media (max-aspect-ratio: 4/5) {
   .still img { object-position: 50% 50%; }
-  .words, .panel { left: 24px; right: 24px; width: auto; max-width: 560px; bottom: max(22px, 2.6vh); }
-  h1 { font-size: clamp(46px, 13.4vw, 84px); }
-  .words p { margin: 10px 0 18px; font-size: 17px; }
-  .words .buttons { gap: 10px; }
-  .words .button { padding: 0 14px; font-size: 15.5px; flex: 1 1 auto; }
-  .moving .opening { height: 380vh; height: 380svh; }
-  .beside { grid-template-columns: 1fr; padding: 5vh 24px 12vh; }
-  .scene { display: flex; flex-direction: column-reverse; }
-  .scene .view { width: 100%; height: auto; }
-  .bedside .view { aspect-ratio: 1000 / 1441; } .desk .view { aspect-ratio: 1000 / 1309; }
-  .scene .say, .bedside .say, .desk .say { position: relative; inset: auto; width: auto; padding: 0 24px; }
-  .bedside .say { margin-bottom: -30px; } .desk .say { margin-bottom: 6px; }
-  .inner { padding: 16vh 24px; }
-  .tongues .names { margin: 4vh 0; font-size: clamp(38px, 12.4vw, 76px); }
-  .tongues .names span { display: block; }
-  .choices { gap: 8px; } .choices button { min-height: 46px; padding: 0 16px; font-size: 15px; } .choices .switch { margin-left: 0; }
-  .panel h2 { font-size: clamp(32px, 9vw, 52px); } .hint { margin: 6px 0 14px; font-size: 17px; }
+  .words { left: 24px; right: 24px; width: auto; max-width: 560px; bottom: max(22px, 2.6vh); }
+  h1 { font-size: clamp(50px, 14.6vw, 92px); }
+  .words p { margin-top: 10px; font-size: 17px; }
+  .buttons { gap: 10px; margin-top: 18px; }
+  .hello .button { padding: 0 14px; font-size: 15.5px; flex: 1 1 auto; }
+  .sofa h2 { font-size: clamp(32px, 9.6vw, 72px); } .moving .sofa .words { left: 12px; right: 12px; max-width: none; bottom: 21.5%; text-align: center; }
+  .asleep .words, .desk .words { left: 24px; width: auto; top: max(84px, 10.5%); } .asleep h2, .desk h2 { font-size: clamp(38px, 11.2vw, 74px); }
+  .moving .tongues .card { place-items: end start; padding: 0 24px 15vh; } .moving .card h2 { min-width: 0; width: auto; font-size: clamp(48px, 14vw, 92px); }
+  .moving .names span:nth-child(n) { font-size: 24vw; left: 50%; right: auto; top: 70%; translate: -50% -50%; } .moving .names span:nth-child(4) { font-size: 20vw; }
+  .moving .under { bottom: max(40px, 6vh); padding: 0 40px; font-size: 17px; }
+  .moving .tongues::before { content: ""; position: absolute; inset: 45% 0 0; background: linear-gradient(transparent, rgb(0 0 0 / .72) 70%); opacity: var(--shade, 0); }
+  .pick .words, .install .words { width: auto; } .pick h2, .install h2 { font-size: clamp(34px, 9.6vw, 58px); } .hint { margin-top: 6px !important; }
+  .choices { gap: 8px; margin-top: 14px; } .choices button { min-height: 46px; padding: 0 16px; font-size: 15px; } .choices .switch { margin-left: 0; }
   .install ol { margin-top: 10px; font-size: 16px; }
   .get { padding: 12vh 24px 10vh; }
-  .kinds a { grid-template-columns: 1fr auto; padding-block: 16px !important; } .kinds span { grid-row: 2; font-size: 16px; } .kinds svg { grid-row: 1 / 3; grid-column: 2; width: 30px; height: 30px; }
   .kinds { --out-by: 12px; }
+  .kinds a { grid-template-columns: 1fr auto; padding-block: 16px !important; } .kinds span { grid-row: 2; font-size: 16px; } .kinds svg { grid-row: 1 / 3; grid-column: 2; width: 30px; height: 30px; }
   .know { grid-template-columns: 1fr; gap: 22px; }
 }
 @media (max-width: 359px) { .name span { display: none; } }
-/* Low windows: the words may cover more of the room, but never leave it. */
-@media (max-height: 620px) and (min-aspect-ratio: 4/5) { h1 { font-size: 48px; } .words p { margin: 8px 0 14px; } .panel h2 { font-size: 34px; } .words, .panel { bottom: 20px; width: min(60vw, 620px); } }
+/* Low windows */
+@media (max-height: 620px) and (min-aspect-ratio: 4/5) { h1 { font-size: 52px; } .words p { margin-top: 8px; } .buttons { margin-top: 14px; } .pick h2, .install h2 { font-size: 34px; } .words { bottom: 20px; } }
 
-/* Without motion or without scripts: no travelling, everything in its place. */
-html:not(.moving) .room .stage { height: auto; min-height: 0; overflow: visible; }
-html:not(.moving) .room .still { position: relative; display: block; aspect-ratio: 16 / 10; overflow: hidden; }
-html:not(.moving) .room canvas { bottom: auto; height: auto; aspect-ratio: 16 / 10; }
-html:not(.moving) .room .panel { position: relative; left: 0; width: auto; max-width: var(--wide); margin: 0 auto; padding: 40px var(--side); }
+/* Without motion or without scripts: no travelling. Each picture stands still, with its words on it or under it. */
+html:not(.moving) .beat { min-height: 0; }
+html:not(.moving) .hello { height: 100vh; height: 100svh; min-height: 540px; }
+html:not(.moving) .asleep, html:not(.moving) .desk { aspect-ratio: 16 / 10; }
+html:not(.moving) .sofa .words, html:not(.moving) .tongues .words, html:not(.moving) .pick .words, html:not(.moving) .install .words, html:not(.moving) .names, html:not(.moving) .under { position: static; width: auto; max-width: var(--wide); margin: 0 auto; padding: 0 var(--side); }
+html:not(.moving) .sofa .words { padding-block: 6vh 14vh; }
+html:not(.moving) .still.page, html:not(.moving) .still.wide { height: auto; }
+html:not(.moving) .tongues { padding-top: 12vh; } html:not(.moving) .tongues .words { padding-top: 7vh; }
+html:not(.moving) .names { padding-block: 3vh; font-size: clamp(38px, 5.4vw, 76px); } html:not(.moving) .names span { margin-right: .4em; white-space: nowrap; }
+html:not(.moving) .under { padding-bottom: 14vh; color: var(--soft); font-size: var(--lead); }
+html:not(.moving) .pick { margin-top: 10vh; } html:not(.moving) .pick .words { padding-block: 40px; } html:not(.moving) .install .words { padding-top: 8vh; }
+html:not(.moving) .live { position: relative; aspect-ratio: 16 / 10; } html:not(.moving) .live canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; } html:not(.moving) .live canvas.on { opacity: 1; }
 html:not(.moving) .mark { display: none; }
-@media (max-aspect-ratio: 4/5) { html:not(.moving) .room .still, html:not(.moving) .room canvas { aspect-ratio: 3 / 4; } }
+html:not(.moving) .night { position: relative; }
+@media (max-aspect-ratio: 4/5) { html:not(.moving) .asleep, html:not(.moving) .desk { aspect-ratio: 900 / 1934; } html:not(.moving) .live { aspect-ratio: 3 / 4; } }
 html:not(.js) .choices, html:not(.js) .hint { display: none; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition-duration: .01ms !important; } }
+@media (prefers-reduced-motion: reduce) { * { transition-duration: .01ms !important; } }
 .lost { height: 100vh; height: 100svh; }
 .lost h1 { font-size: clamp(40px, 5.4vw, 76px); }
+/* Small and short phones */
+@media (max-aspect-ratio: 4/5) and (max-width: 380px), (max-aspect-ratio: 4/5) and (max-height: 720px) {
+  .hello .words h1 { font-size: 44px; } .hello .words p { font-size: 15.5px; margin-top: 6px; } .buttons { margin-top: 12px; gap: 8px; }
+  .hello .button { padding: 0 8px; font-size: 14px; min-height: 48px; }
+  .pick h2, .install h2 { font-size: 28px; } .choices { margin-top: 10px; }
+}

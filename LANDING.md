@@ -4,14 +4,14 @@
 
 ## The idea
 
-The page is a living room at night, seen from behind a red sofa. As you scroll, the lamp dims, the TV turns on and its light fills the room, and you move closer until the app fills the screen. After that, two more rooms and the living room again.
+One night, one camera, and every screen is a doorway. The page never cuts to black: the camera goes into one screen and comes out of another on the same shot of the same film.
 
-1. **Lights down.** The words sit on the back of the sofa, with the visitor's own download and "Put it on your TV".
-2. **Made for the sofa.** The TV has become the page: the real app, edge to edge.
-3. **Fell asleep halfway?** A phone on a bedside table. The bedside lamp goes out as you pass.
-4. **Pick your language once.** Language names in their own letters, on the wall, between lamp light and TV light.
-5. **For when the sofa is taken.** A computer on a desk by a window at night.
-6. **What are we watching?** The living room again. Pick a film or switch the lamp, and the room's light follows. Scrolling on turns the lamp up and puts the number 6376406 on the TV, with the steps.
+1. **Lights down.** A living room at night, seen from behind a red sofa. The words sit on the sofa's back, with the visitor's own download and "Put it on your TV". Scrolling dims the lamp and turns the TV on.
+2. **Made for the sofa.** The room is lit by the film. Then the camera moves to the TV until the app fills the page, and Sintel starts.
+3. **Fell asleep halfway?** Pulling back, the same shot is playing on a phone by the bed. The lamp and the phone go out, and the app is there with Resume. The film goes on and the camera moves into the phone.
+4. **Pick your language once.** Inside the film, in a wide cinema frame. Six names, one at a time, each in its own letters on its own shot. On a phone the shots fill the page.
+5. **For when the sofa is taken.** Pulling back from the last shot, it is on a computer, at a desk behind the sofa. The living room is out of focus behind it.
+6. **What are we watching?** The camera goes over the computer to the living room. Pick a film or switch the lamp, and the light follows. Further on the lamp comes up and the TV shows the number 6376406, with the steps.
 7. **Get Lagoon Movies.** The visitor's own device comes first, in white. Then the few things worth knowing, and the credits.
 
 ## Rules
@@ -24,9 +24,12 @@ The page is a living room at night, seen from behind a red sofa. As you scroll, 
 ## How it works
 
 - The rooms are drawn by a small light simulation (a path tracer) in WebGL, run once on a computer. The shapes are made in code, and no 3D model or photo is used. That code isn't in the project yet: it was left in `/home/anil/.cache/lagoon-landing/pt/`, and needs a home if the rooms are to be changed later.
-- For the living room, the light of the lamp, the TV and the moon are separate pictures (`site/room/`). `room.js` adds them together, so each can dim and change colour. The TV's light takes its colours from the film's picture, at the left, middle and right (`films/glow.js`). The walls, floor and sofa have their real places, so moving closer looks right.
-- `page.js` turns scrolling into the steps. `start.js` picks the visitor's download before the page is drawn.
-- With reduced motion, without scripts or without WebGL 2, still pictures of the room stand in and the sections simply follow each other. With reduced motion the films and the lamp can still be picked.
+- The light of the lamp, the screen and the moon are separate pictures (`site/room/`). `room.js` adds them together, so each can dim and change colour. A screen's light takes its colours from the film's picture (`films/glow.js`). The walls, tables, sofa and screens have their real places, so moving looks right.
+- The app and the films are never part of the room's pictures. `room.js` draws them on the screens from full-size pictures (`site/screens/`, `site/films/`), so small text stays sharp. Keep it that way.
+- A film follows the part of the screen the page shows (`frame` in `room.js`), so a shot that fills the page looks the same on every device. That hides the cut between rooms.
+- `page.js` has the whole night in one list, `T`, in hundredths of the window's height. Change the order and the lengths there. `start.js` picks the visitor's download before the page is drawn.
+- Type is Google Sans, medium weight for everything large, with one short quiet line under it.
+- With reduced motion, without scripts or without WebGL 2, still pictures of the rooms stand in, drawn by the same code, and the sections simply follow each other. With reduced motion the films and the lamp can still be picked.
 - `_redirects` has the short addresses, `/tv` for typing with a remote. `_headers` allows only the site's own files: no inline scripts or styles.
 
 ## Not confirmed by the owner yet
@@ -37,4 +40,5 @@ The wording, the furniture, and publishing it at lagoon-movies.pages.dev.
 
 - Music's black hole as the opening, with the TV logo inside it (2026-12-26: "That's the music thing, not this. This should have something different."). Don't reuse the rings.
 - Everything else from Music's page: the drawn TV, remote, laptop and phone, the split headlines and the section order (2026-12-26: "trash everything you have from music, the laptop and everything").
-- Tried while building and dropped: a phone lying on a duvet. The folds looked like sand dunes.
+- The first middle of the page (2026-12-26: "the languages, the way it is showing our website, the desktop it is showing, it's not natural. I don't feel it is premium. It is sloppy."): app screens blurred because they were part of the traced picture, a list of languages on a wall, and still pictures between black fades. The living room, the lamp and the colours were good.
+- Tried while building and dropped: a phone lying on a duvet, whose folds looked like sand dunes.

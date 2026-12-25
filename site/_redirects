@@ -1,0 +1,6 @@
+# Short enough to type with a TV's remote. Each gives the newest release.
+/tv https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-tv.apk 302
+/android https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-mobile.apk 302
+/windows https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Setup.exe 302
+/mac https://github.com/lagoonitself/lagoon-movies/releases/latest/download/Lagoon-Movies-arm64.dmg 302
+/linux https://github.com/lagoonitself/lagoon-movies/releases/latest/download/lagoon-desktop-linux.tar.gz 302

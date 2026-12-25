@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lagoon Movies</title>
+<meta name="description" content="Films and shows on your TV, your phone and your computer.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="Lagoon Movies">
+<meta property="og:description" content="Films and shows on your TV, your phone and your computer.">
+<meta property="og:url" content="https://lagoon-movies.pages.dev/">
+<meta property="og:image" content="https://lagoon-movies.pages.dev/share.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="preload" href="/google-sans.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="modulepreload" href="/hole.js">
+<script src="/start.js"></script>
+<link rel="stylesheet" href="/landing.css">
+<script type="module" src="/landing.js"></script>
+</head>
+<body>
+<header class="bar">
+<a class="name" href="/" translate="no"><svg viewBox="0 0 256 256" aria-hidden="true"><use href="#set"/></svg>Lagoon Movies</a>
+<a class="pill small main-get" href="#get">Download</a>
+</header>
+<main>
+<section class="show">
+<div class="stage">
+<img class="still" src="/hole.webp" alt="" width="1600" height="1000">
+<canvas aria-hidden="true"></canvas>
+<div class="hero">
+<h1>Movie night.</h1>
+<p>Lagoon Movies plays films and shows on your TV, your phone and your computer.</p>
+<div class="ways"><a class="pill main-get" href="#get">Download</a><a class="pill dim" href="#tv">Put it on your TV</a></div>
+</div>
+<div class="words">
+<div class="top"><h2><span><i>On your</i></span> <span><i>TV.</i></span></h2><p>Made for the remote. Try it.</p></div>
+<div class="top"><h2><span><i>On your</i></span> <span><i>phone.</i></span></h2><p>The same films, in your hand.</p></div>
+<div class="top"><h2><span><i>On your</i></span> <span><i>computer.</i></span></h2><p>Windows, Mac and Linux.</p></div>
+<div class="top"><h2><span><i>Every</i></span> <span><i>screen.</i></span></h2><p>One app, wherever you sit down.</p></div>
+</div>
+<div class="set" role="img" aria-label="The app on a TV: its home screen, a row of films, a film’s page and a film playing."><div class="tube"><img class="now" src="/screens/tv-home.webp" alt="" width="1600" height="900" decoding="async"></div><i class="foot"></i></div>
+<div class="laptop" role="img" aria-label="The app on a laptop: its home screen, with the menu at the left."><div class="lid"><img src="/screens/laptop.webp" alt="" width="1440" height="900" decoding="async"></div><i class="deck"></i></div>
+<div class="phone" role="img" aria-label="The app on a phone: its home screen, then a film’s page."><div class="glass"><img src="/screens/phone-home.webp" alt="" width="786" height="1704" decoding="async"><img class="second" src="/screens/phone-film.webp" alt="" width="786" height="1704" decoding="async"></div></div>
+<div class="remote" role="group" aria-label="The TV’s remote, to try">
+<i class="light"></i>
+<div class="pad">
+<button type="button" class="up" data-press="up" aria-label="Up on the remote"></button>
+<button type="button" class="left" data-press="left" aria-label="Left on the remote"></button>
+<button type="button" class="ok" data-press="ok" aria-label="OK on the remote"></button>
+<button type="button" class="right" data-press="right" aria-label="Right on the remote"></button>
+<button type="button" class="down" data-press="down" aria-label="Down on the remote"></button>
+</div>
+<button type="button" class="back" data-press="back" aria-label="Back on the remote"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>
+</div>
+<p class="sr" role="status" aria-live="polite"></p>
+</div>
+</section>
+<section class="extra">
+<article><div class="say"><h2>Stop anywhere.</h2><p>Your films wait at the top of Home, at the minute you left them.</p></div><div class="pic wide"><img src="/screens/again.webp" alt="A row called Continue watching, with three films and how far each was watched." width="1280" height="640" loading="lazy" decoding="async"></div></article>
+<article><div class="say"><h2>Pick your language.</h2><p>Choose the sound you want once. Lagoon looks for it first in everything you play.</p></div><div class="pic tall"><img src="/screens/audio.webp" alt="A list of audio languages: Original, Telugu, Tamil, Hindi, Malayalam, Kannada, English and more." width="786" height="1130" loading="lazy" decoding="async"></div></article>
+<article><div class="say"><h2>It gets you.</h2><p>Home fills up with picks based on what you watch. They’re worked out on your own device.</p></div><div class="pic wide"><img src="/screens/picks.webp" alt="Rows called Continue watching and Recommended for you." width="1280" height="760" loading="lazy" decoding="async"></div></article>
+</section>
+<section class="get" id="get">
+<div class="lead"><h2>Your turn.</h2>
+<ul class="kinds">
+<li class="android"><a href="/android"><b>Android phone or tablet</b><small>8 MB, Android 8 or newer</small></a></li>
+<li class="windows"><a href="/windows"><b>Windows</b><small>Windows 10 or 11</small></a></li>
+<li class="mac"><a href="/mac"><b>Mac</b><small>Macs with an Apple chip</small></a></li>
+<li class="linux"><a href="/linux"><b>Linux</b><small>Needs Electron, Java 21 and mpv</small></a></li>
+</ul></div>
+<div class="ontv" id="tv"><h2>On a TV</h2>
+<ol>
+<li>Install <b>Downloader</b> by AFTVnews from your TV’s app store.</li>
+<li>Open it and type this number:<strong class="code" translate="no">6376406</strong></li>
+<li>Press Go, then Install.</li>
+</ol>
+<p class="fine">For Android TV, Google TV and Fire TV. Or type <span translate="no">lagoon-movies.pages.dev/tv</span> instead of the number. Samsung and LG TVs can’t run it.</p></div>
+<dl>
+<div><dt>First time</dt><dd>It isn’t in the app stores, so Android, Windows and Mac ask you to confirm once. On a Mac, right-click the app and choose Open.</dd></div>
+<div><dt>Updates</dt><dd>They come through the app.</dd></div>
+<div><dt>iPhone</dt><dd>Not yet.</dd></div>
+<div><dt>Privacy</dt><dd>No account. While we’re testing, the app asks if it may send what you play and any errors. You can say no, and change your mind in your profile.</dd></div>
+</dl>
+</section>
+</main>
+<footer><a href="https://github.com/lagoonitself/lagoon-movies">Code</a><a href="https://lagoon-music.pages.dev/">Lagoon Music</a><a href="https://github.com/lagoonitself">lagoonitself</a><p>The films on this page are Sintel, Tears of Steel and Big Buck Bunny, © Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</p></footer>
+<svg class="defs" aria-hidden="true"><symbol id="set" viewBox="0 0 256 256"><path fill="none" stroke="currentColor" stroke-width="21" stroke-linecap="round" stroke-linejoin="round" d="M74 100H182A24 24 0 0 1 206 124V182A24 24 0 0 1 182 206H74A24 24 0 0 1 50 182V124A24 24 0 0 1 74 100ZM88 50L128 98L168 50"/></symbol></svg>
+</body>
+</html>

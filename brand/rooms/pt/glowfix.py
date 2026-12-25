@@ -1,0 +1,2 @@
+import json,re; from pathlib import Path
+G=json.load(open('../shots.json')); q=Path(str(__import__('pathlib').Path(__file__).resolve().parents[3]/'site/films/glow.js')); t=q.read_text(); old=json.loads(re.search(r'default (.*);',t,re.S).group(1)); old|={k:v for k,v in G.items() if k[0]!='_'}; old['look']={k[1:]:v[1] for k,v in G.items() if k[0]=='_'}; q.write_text(t[:t.index('export')]+'export default '+json.dumps(old).replace(' ','')+';\n')

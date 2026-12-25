@@ -1,0 +1,1 @@
+void camera(vec2 uv,out vec3 o,out vec3 d){ vec3 f=normalize(CT-CP),r=normalize(cross(f,vec3(0,1,0))),u=cross(r,f); vec2 w=mix(W0,W1,uv); vec3 q=CP+(f+r*w.x+u*w.y)*FOC; float a=rnd()*6.2831853,l=sqrt(rnd())*AP; o=CP+(r*cos(a)+u*sin(a))*l; d=normalize(q-o); }

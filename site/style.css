@@ -64,8 +64,10 @@ p { text-wrap: pretty; }
 .moving .card h2 { width: min-content; min-width: 5.6em; font-size: clamp(48px, 6.6vw, 116px); }
 .moving .names span { position: absolute; font-size: clamp(90px, 15vw, 270px); white-space: nowrap; top: 50%; translate: 0 -50%; }
 .moving .names span:nth-child(1) { right: 7vw; } .moving .names span:nth-child(2) { right: 8vw; } .moving .names span:nth-child(3) { right: 6vw; top: 44%; }
-.moving .names span:nth-child(4) { left: 50%; top: 60%; translate: -50% -50%; } .moving .names span:nth-child(5) { left: 44%; translate: -50% -50%; } .moving .names span:nth-child(6) { left: 5vw; top: 66%; font-size: clamp(80px, 12.4vw, 230px); }
-.moving .under { position: absolute; left: 0; right: 0; bottom: max(3.4vh, calc((100svh - 100vw / 2.347) / 4 - .7em)); text-align: center; font-size: var(--lead); color: var(--soft); }
+.moving .names span:nth-child(4) { left: 50%; top: 71%; translate: -50% -50%; font-size: clamp(72px, 9.6vw, 180px); } .moving .names span:nth-child(5) { left: 37%; top: 55%; translate: -50% -50%; font-size: clamp(76px, 11vw, 200px); } .moving .names span:nth-child(6) { left: 5vw; top: 71%; font-size: clamp(72px, 9.6vw, 180px); }
+.moving .under { position: absolute; left: 0; right: 0; bottom: calc((100svh - 100vw / 2.347) / 4 - .75em); text-align: center; font-size: var(--lead); color: var(--soft); }
+/* On a very wide window there is no room below the film, so the line goes inside it. */
+@media (min-aspect-ratio: 21/10) { .moving .under { bottom: 9vh; text-shadow: 0 1px 14px rgb(0 0 0 / .9); } }
 .moving .hello, .moving .pick.here, .moving .install.here { z-index: 2; }
 .mark { position: absolute; bottom: 0; height: 100vh; height: 100svh; width: 1px; pointer-events: none; }
 .moving .stage::after { content: ""; position: absolute; inset: auto 0 0; height: 14%; pointer-events: none; background: linear-gradient(transparent, #000); opacity: var(--end, 0); }

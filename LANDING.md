@@ -9,7 +9,7 @@ One night, one camera, and every screen is a doorway. The page never cuts to bla
 1. **Lights down.** A living room at night, seen from behind a red sofa. The words sit on the sofa's back, with the visitor's own download and "Put it on your TV". Scrolling dims the lamp and turns the TV on.
 2. **Made for the sofa.** The room is lit by the film. Then the camera moves to the TV until the app fills the page, and Sintel starts.
 3. **Fell asleep halfway?** Pulling back, the same shot is playing on a phone by the bed. The lamp and the phone go out, and the app is there with Resume. The film goes on and the camera moves into the phone.
-4. **Pick your language once.** Inside the film, in a wide cinema frame. Six names, one at a time, each in its own letters on its own shot. On a phone the shots fill the page.
+4. **Pick your language once.** Inside the film, in a wide cinema frame. Six names, one at a time, each in its own letters on its own shot, placed clear of faces. On a phone the shots fill the page.
 5. **For when the sofa is taken.** Pulling back from the last shot, it is on a computer, at a desk behind the sofa. The living room is out of focus behind it.
 6. **What are we watching?** The camera goes over the computer to the living room. Pick a film or switch the lamp, and the light follows. Further on the lamp comes up and the TV shows the number 6376406, with the steps.
 7. **Get Lagoon Movies.** The visitor's own device comes first, in white. Then the few things worth knowing, and the credits.
@@ -23,7 +23,7 @@ One night, one camera, and every screen is a doorway. The page never cuts to bla
 
 ## How it works
 
-- The rooms are drawn by a small light simulation (a path tracer) in WebGL, run once on a computer. The shapes are made in code, and no 3D model or photo is used. That code isn't in the project yet: it was left in `/home/anil/.cache/lagoon-landing/pt/`, and needs a home if the rooms are to be changed later.
+- The rooms are drawn by a small light simulation (a path tracer) in WebGL, run once on a computer. The shapes are made in code, and no 3D model or photo is used. That code is in `brand/rooms/`: the shapes in `pt/*.glsl`, the runs in `pt/final.py` (first living room) and `pt/mid.py` (bedside, desk), and `pt/enc.py` and `pt/enc2.py` turn the results into the site's pictures. Making every room again takes about 30 minutes on a computer with a good graphics card.
 - The light of the lamp, the screen and the moon are separate pictures (`site/room/`). `room.js` adds them together, so each can dim and change colour. A screen's light takes its colours from the film's picture (`films/glow.js`). The walls, tables, sofa and screens have their real places, so moving looks right.
 - The app and the films are never part of the room's pictures. `room.js` draws them on the screens from full-size pictures (`site/screens/`, `site/films/`), so small text stays sharp. Keep it that way.
 - A film follows the part of the screen the page shows (`frame` in `room.js`), so a shot that fills the page looks the same on every device. That hides the cut between rooms.

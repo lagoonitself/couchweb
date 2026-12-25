@@ -10,3 +10,7 @@
 - With motion off everything is simply there. Without scripts `hole.webp` stands in.
 
 Not confirmed by the owner yet: the headline, "Movie night.", and publishing it at lagoon-movies.pages.dev.
+
+## Rejected
+
+- Music's black hole as the opening, with the TV logo inside it (2026-12-26: "That's the music thing, not this. This should have something different."). Movies needs an opening of its own. Don't reuse the rings.

@@ -49,7 +49,7 @@ final class BackendResolver {
     private static final ExecutorService SHARED_PROVIDER_POOL =
         Executors.newCachedThreadPool(daemonFactory("freedooom-prov-"));
     private static final ExecutorService SHARED_VERIFY_POOL =
-        Executors.newFixedThreadPool(12, daemonFactory("freedooom-vfy-"));
+        Executors.newFixedThreadPool(24, daemonFactory("freedooom-vfy-"));
     private static final ScheduledExecutorService SHARED_TIMER =
         Executors.newScheduledThreadPool(2, daemonFactory("freedooom-tmr-"));
 
@@ -95,8 +95,11 @@ final class BackendResolver {
 
         boolean needsExtendedSearch() {
             for (StreamSniffer.StreamInfo s : playbackQueue()) {
-                if (s.containerVerifiedDims && s.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
-                        == StreamSniffer.AudioEvidence.CONFIRMED) return false;
+                if (s.containerVerifiedDims
+                        && StreamSniffer.meetsFullHdMinimum(s.maxWidth, s.maxHeight)
+                        && !StreamSniffer.overHostSpeedCap(s)
+                        && s.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
+                            == StreamSniffer.AudioEvidence.CONFIRMED) return false;
             }
             return true;
         }
@@ -150,7 +153,7 @@ final class BackendResolver {
         }
     }
 
-    private final List<StreamBackend.Provider> providers;
+    private volatile List<StreamBackend.Provider> providers;
     private final ProviderHealth health;
     private final SubtitleFetcher subtitleFetcher;
     private final long widenDelayMs;
@@ -204,12 +207,25 @@ final class BackendResolver {
         this.hardDeadlineMs = hardDeadlineMs;
     }
 
+    /** Hot-swaps the provider list (e.g. after a validated remote backends.json refresh) and clears stale cache entries. */
+    void setProviders(List<StreamBackend.Provider> next) {
+        if (next == null || next.isEmpty()) return;
+        this.providers = Collections.unmodifiableList(new ArrayList<>(next));
+        clearCache();
+    }
+
+    void clearCache() {
+        synchronized (resolvedCache) {
+            resolvedCache.clear();
+        }
+    }
+
     private static String cacheKey(MediaIdentity id) {
         if (id == null) return "";
         // Runtime is part of the key: an outcome resolved without it skipped the wrong-film runtime check.
         return id.progressKey() + "|" + id.requestedLanguage.toLowerCase(java.util.Locale.ROOT)
             + "|" + id.originalLanguage.toLowerCase(java.util.Locale.ROOT)
-            + "|" + id.runtimeMinutes;
+            + "|" + id.runtimeMinutes + (StreamSniffer.allow720p() ? "|720" : "");
     }
 
     /** Silently pre-resolves & verifies 4K streams in the background (detail screen / upcoming episode). */
@@ -473,13 +489,13 @@ final class BackendResolver {
                 stage1.add(warmProvider);
                 for (StreamBackend.Provider p : eligible) {
                     if (p == warmProvider) continue;
-                    if (p.spec().stage <= 1 && p.spec().supports4K && stage1.size() < 4) stage1.add(p);
+                    if (p.spec().stage <= 1 && p.spec().supports4K && stage1.size() < 7) stage1.add(p);
                     else stage2.add(p);
                 }
             } else {
                 // Cold Stage 1: race all configured stage-1 backends (fast HLS + 4K direct) in parallel at t=0ms
                 for (StreamBackend.Provider p : eligible) {
-                    if (p.spec().stage <= 1 && stage1.size() < 4) stage1.add(p);
+                    if (p.spec().stage <= 1 && stage1.size() < 7) stage1.add(p);
                     else stage2.add(p);
                 }
                 if (stage1.isEmpty()) {
@@ -649,6 +665,8 @@ final class BackendResolver {
                 return;
             }
             if (!ranked.streams.isEmpty() && ranked.streams.get(0).containerVerifiedDims
+                    && StreamSniffer.meetsFullHdMinimum(ranked.streams.get(0).maxWidth, ranked.streams.get(0).maxHeight)
+                    && !StreamSniffer.overHostSpeedCap(ranked.streams.get(0))
                     && ranked.streams.get(0).canPrepare(identity.requestedLanguage, identity.originalLanguage)
                     && ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
                 long elapsed = System.currentTimeMillis() - startedAtMs;

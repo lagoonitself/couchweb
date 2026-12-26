@@ -394,7 +394,7 @@ final class ParallelRangeFetcher {
         for (int attempt = 0; ; attempt++) {
             HttpURLConnection conn = openRangeConnection(url, start, end);
             int code = conn.getResponseCode();
-            if (!isConnectionRefusal(code, url) || attempt >= 4 || closed) return conn;
+            if (!isConnectionRefusal(code, conn.getURL().toString()) || attempt >= 4 || closed) return conn;
             conn.disconnect();
             try {
                 Thread.sleep(400L * (attempt + 1));
@@ -1004,7 +1004,7 @@ final class ParallelRangeFetcher {
                             rateLimited = true;
                             targetWorkers = Math.min(targetWorkers, 2);
                         }
-                    } else if (isConnectionRefusal(code, targetUrl)) {
+                    } else if (isConnectionRefusal(code, conn.getURL().toString())) {
                         // Connection cap reached (other devices or a seek's closing sockets): shed one worker.
                         synchronized (windowLock) {
                             rateLimited = true;

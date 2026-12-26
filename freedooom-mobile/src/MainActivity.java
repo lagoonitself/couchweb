@@ -151,6 +151,7 @@ public class MainActivity extends Activity {
         progress = getSharedPreferences("playback", MODE_PRIVATE);
         startActivityLog();
         preferredLanguage = progress.getString("preferredLanguage", "Original");
+        StreamSniffer.setAllow720p("1".equals(progress.getString("allow720p", "0")));
         providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
         providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
         ParallelRangeFetcher.loadHostSpeeds(progress.getString("hostConnMbps", ""));
@@ -160,8 +161,15 @@ public class MainActivity extends Activity {
         // Run asset parsing, 226-site adapter indexing, ML catalog init, and TTF font warm-up in parallel with WebView startup
         startupInitFuture = snifferExec.submit(() -> {
             try {
-                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
+                String bundledBackends = readAssetText("backends.json");
+                String activeBackends = StreamBackend.resolveInitialBackendsJson(
+                    progress.getString("cachedBackendsJson", ""),
+                    progress.getString("cachedBackendsBase", ""),
+                    bundledBackends);
+                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(activeBackends);
                 backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
+                this.bundledBackendsJson = bundledBackends;
+                this.activeBackendsJson = activeBackends;
                 direct = new JSONArray(readAssetText("direct.json"));
                 catalogRecommender = new CatalogRecommender(
                     getCacheDir(), readAssetText("catalog.json"), CatalogRecommender.defaultStarterSeriesAndAnime());
@@ -203,6 +211,13 @@ public class MainActivity extends Activity {
                         preferredLanguage = lang;
                         progress.edit().putString("preferredLanguage", lang).apply();
                     }
+                    String allow720 = r.getUrl().getQueryParameter("allow720p");
+                    if (allow720 != null) {
+                        boolean on = "1".equals(allow720);
+                        StreamSniffer.setAllow720p(on);
+                        progress.edit().putString("allow720p", on ? "1" : "0").apply();
+                        if (backendResolver != null) backendResolver.clearCache();
+                    }
                 } else if (url.startsWith("freedooom://native/")) {
                     playNative(r.getUrl());
                 } else if (url.startsWith("freedooom://provider/")) {
@@ -234,6 +249,7 @@ public class MainActivity extends Activity {
                     }
                     if (path.equals("progress")) return text(progress.getString("positions", "{}"));
                     if (path.equals("pref")) return text(preferredLanguage);
+                    if (path.equals("pref/allow720p")) return text(StreamSniffer.allow720p() ? "1" : "0");
                     if (path.equals("manrope.woff2")) return asset(path, "font/woff2");
                     if (path.matches("fonts/[a-z0-9-]+\\.woff2")) return asset(path, "font/woff2");
                     if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json"))
@@ -282,8 +298,35 @@ public class MainActivity extends Activity {
             if (library != null) library.evaluateJavascript("window.onUpdateState&&onUpdateState(" + json + ")", null);
         });
         library.loadUrl(MovieSources.HOME);
-        main.postDelayed(() -> { if (appUpdater != null) appUpdater.checkAsync(false); }, 3500L);
+        main.postDelayed(() -> {
+            if (appUpdater != null) appUpdater.checkAsync(false);
+            snifferExec.submit(this::refreshRemoteBackends);
+        }, 3500L);
         maybeHandleLaunchIntent(getIntent());
+    }
+
+    private volatile String bundledBackendsJson = "";
+    private volatile String activeBackendsJson = "";
+
+    private void refreshRemoteBackends() {
+        String bundled = bundledBackendsJson;
+        String active = activeBackendsJson;
+        if (bundled.isEmpty() || backendResolver == null) return;
+        String remote = StreamBackend.fetchRemoteBackends();
+        if (remote == null || remote.equals(active)) return;
+        List<StreamBackend.Spec> next = StreamBackend.parseValidSpecs(remote);
+        if (next.isEmpty()) return;
+        if (remote.equals(bundled)) {
+            progress.edit().putString("cachedBackendsJson", "").putString("cachedBackendsBase", "").apply();
+        } else {
+            progress.edit()
+                .putString("cachedBackendsJson", remote)
+                .putString("cachedBackendsBase", StreamBackend.jsonFingerprint(bundled))
+                .apply();
+        }
+        activeBackendsJson = remote;
+        backendResolver.setProviders(StreamBackend.buildProviders(next));
+        Log.i(TAG, "Refreshed remote backends.json: " + next.size() + " specs");
     }
 
     /** Records plays, failures and crashes for the people testing the app (see {@link ActivityLog}). */
@@ -814,7 +857,7 @@ public class MainActivity extends Activity {
                         if (resolverStatus != null) resolverStatus.setText("Checking audio & video quality…");
                         if (resolverDetail != null) resolverDetail.setText("Checking for best quality & audio…");
                         if (resolverLoading != null) resolverLoading.setCanPlayNow(false);
-                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
+                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, outcome.completedProviders, new BackendResolver.Listener() {
                             @Override public void onProgress(BackendResolver.Progress p) {}
                             @Override public void onComplete(BackendResolver.Outcome extended) {
                                 main.post(() -> {
@@ -881,7 +924,8 @@ public class MainActivity extends Activity {
 
     private String noMatchingSource() {
         String language = StreamSniffer.wantedLanguage(playbackLanguage(), currentOriginalLanguage);
-        return "No playable 1080p or 4K stream with "
+        String qualities = StreamSniffer.allow720p() ? "720p, 1080p, or 4K" : "1080p or 4K";
+        return "No playable " + qualities + " stream with "
             + (language.isEmpty() ? "matching" : language) + " audio is ready right now.";
     }
 

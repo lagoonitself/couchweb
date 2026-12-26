@@ -135,6 +135,94 @@ final class StreamBackend {
         FetchResult resolve(MediaIdentity identity, ProviderHealth health, ExecutorService verifyPool);
     }
 
+    static final String REMOTE_BACKENDS_URL =
+        "https://raw.githubusercontent.com/lagoonitself/lagoon-movies/main/freedooom/assets/backends.json";
+    private static final int REMOTE_BACKENDS_MAX_BYTES = 256 * 1024;
+
+    /** Parses JSON and returns specs only when at least one valid HTTPS provider can actually serve titles. */
+    static List<Spec> parseValidSpecs(String jsonText) {
+        if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
+        try {
+            List<Spec> specs = loadSpecs(jsonText);
+            for (Spec s : specs) {
+                if (s.enabled && !s.mediaTypes.isEmpty() && !s.idSchemes.isEmpty()) return specs;
+            }
+        } catch (RuntimeException ignored) {}
+        return Collections.emptyList();
+    }
+
+    /** Short deterministic SHA-256 fingerprint for tying cached remote configs to the bundled version they replaced. */
+    static String jsonFingerprint(String jsonText) {
+        if (jsonText == null || jsonText.isEmpty()) return "";
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(jsonText.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return Integer.toHexString(jsonText.hashCode());
+        }
+    }
+
+    /** Chooses a valid cached remote backends.json over bundled assets, else falls back to bundled. */
+    static String resolveInitialBackendsJson(String cachedJson, String bundledJson) {
+        return parseValidSpecs(cachedJson).isEmpty() ? bundledJson : cachedJson;
+    }
+
+    /** Uses cached remote backends.json only when valid and fetched on top of the current bundled backends.json. */
+    static String resolveInitialBackendsJson(String cachedJson, String cachedBaseHash, String bundledJson) {
+        if (cachedBaseHash == null || cachedBaseHash.isEmpty()) return bundledJson;
+        if (!cachedBaseHash.equals(jsonFingerprint(bundledJson))) return bundledJson;
+        return resolveInitialBackendsJson(cachedJson, bundledJson);
+    }
+
+    static String fetchRemoteBackends() {
+        return fetchRemoteBackends(REMOTE_BACKENDS_URL);
+    }
+
+    /** Fetches an updated backends.json over HTTPS only (strict redirect scheme check, bounded size and timeout). */
+    static String fetchRemoteBackends(String url) {
+        if (url == null || !url.startsWith("https://")) return null;
+        try {
+            URL current = new URL(url);
+            for (int hop = 0; hop < 5; hop++) {
+                if (!"https".equalsIgnoreCase(current.getProtocol())) return null;
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) current.openConnection();
+                    conn.setConnectTimeout(2500);
+                    conn.setReadTimeout(4000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestProperty("User-Agent", BROWSER_UA);
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("Cache-Control", "no-cache");
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        if (loc == null || loc.isEmpty()) return null;
+                        current = new URL(current, loc);
+                        continue;
+                    }
+                    if (code != 200) return null;
+                    try (InputStream in = conn.getInputStream()) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            if (out.size() + n > REMOTE_BACKENDS_MAX_BYTES) return null;
+                            out.write(buf, 0, n);
+                        }
+                        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {}
+        return null;
+    }
+
     /** Parses assets/backends.json into an ordered list of validated Backend Specs. */
     static List<Spec> loadSpecs(String jsonText) {
         List<Spec> out = new ArrayList<>();
@@ -583,8 +671,16 @@ final class StreamBackend {
                 if (!"https".equals(uri.getScheme()) || !"archive.org".equals(uri.getHost())
                         || !uri.getPath().startsWith("/download/")) return false;
                 String path = uri.getPath();
-                String file = " " + ArchiveDirectProvider.normalizeTitle(path.substring(path.lastIndexOf('/') + 1)) + " ";
+                String rawFile = path.substring(path.lastIndexOf('/') + 1);
+                String file = " " + ArchiveDirectProvider.normalizeTitle(rawFile) + " ";
                 String title = ArchiveDirectProvider.normalizeTitle(movie.title);
+                if (movie.isSeries()) {
+                    // Check raw filename before normalization strips dashes so packs like S01E01-E06 are rejected.
+                    return movie.hasEpisode()
+                        && !title.isEmpty()
+                        && episodeMatchStatus(rawFile, movie.season, movie.episode) == 1
+                        && file.contains(" " + title + " ");
+                }
                 if ("tt1954470".equals(movie.imdbId)) {
                     title = "gangs of wasseypur";
                     String part = "part2".equals(movie.edition) ? "2" : "1";
@@ -766,7 +862,9 @@ final class StreamBackend {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(), false, 0L);
             }
             String url = spec.baseUrl + "/stream/" + id.mediaType + "/" + stremioId + ".json";
-            StreamSniffer.refreshPixeldrainQuota();
+            if (verifyPool != null && !verifyPool.isShutdown()) {
+                try { verifyPool.execute(StreamSniffer::refreshPixeldrainQuota); } catch (RuntimeException ignored) {}
+            }
             try {
                 String json = spec.listingTimeoutMs > 0
                     ? httpGet(url, null, 3500, spec.listingTimeoutMs, 524288)
@@ -790,7 +888,8 @@ final class StreamBackend {
                 List<RawStremioCandidate> filtered = new ArrayList<>();
                 for (RawStremioCandidate c : raw) {
                     if (!id.isSeries() && isMovieJunkCandidate(c, id)) continue;
-                    if ("archive-index".equals(spec.id) && !matchesArchiveFile(c.url, id)) continue;
+                    if (("archive-index".equals(spec.id) || "archive-dz-stremio".equals(spec.id))
+                            && !matchesArchiveFile(c.url, id)) continue;
                     if (id.isSeries() && id.hasEpisode() && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == -1) {
                         continue;
                     }
@@ -847,6 +946,10 @@ final class StreamBackend {
                     // when a slow listing consumed most of the search window.
                     long budget = Math.max(13000L, spec.listingTimeoutMs + 4000L);
                     long deadline = id.isSeries() ? started + 8000L : Math.min(started + 8000L, start + budget);
+                    boolean hasUhdCandidate = false;
+                    for (RawStremioCandidate c : toVerify) {
+                        if (c.heightHint >= 2160) { hasUhdCandidate = true; break; }
+                    }
                     long earlyCutDeadline = 0L;
                     int done = 0;
                     try {
@@ -871,10 +974,18 @@ final class StreamBackend {
                                 if (vc != null && vc.info != null) {
                                     verified.add(vc.info);
                                     subs.addAll(vc.subtitles);
-                                    if (vc.info.idealFor(id.requestedLanguage, id.originalLanguage)
-                                            && earlyCutDeadline == 0L) {
+                                    if (vc.info.idealFor(id.requestedLanguage, id.originalLanguage)) {
                                         // Container-verified seekable 4K with confirmed audio arrived: brief 150ms sibling grace then return!
-                                        earlyCutDeadline = System.currentTimeMillis() + 150L;
+                                        long cut4k = System.currentTimeMillis() + 150L;
+                                        if (earlyCutDeadline == 0L || cut4k < earlyCutDeadline) earlyCutDeadline = cut4k;
+                                    } else if (earlyCutDeadline == 0L && vc.info.containerVerifiedDims
+                                            && StreamSniffer.meetsFullHdMinimum(vc.info.maxWidth, vc.info.maxHeight)
+                                            && !StreamSniffer.overHostSpeedCap(vc.info)
+                                            && vc.info.canPrepare(id.requestedLanguage, id.originalLanguage)
+                                            && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage)
+                                                == StreamSniffer.AudioEvidence.CONFIRMED) {
+                                        // Verified seekable 1080p+ with confirmed audio: brief grace for any in-flight 4K probe, don't wait 8s.
+                                        earlyCutDeadline = System.currentTimeMillis() + (hasUhdCandidate ? 1200L : 450L);
                                     }
                                 }
                             } catch (Exception ignored) {}

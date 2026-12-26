@@ -134,6 +134,7 @@ final class DesktopController {
 
     void startInit() {
         preferredLanguage = progress.getString("preferredLanguage", "Original");
+        StreamSniffer.setAllow720p("1".equals(progress.getString("allow720p", "0")));
         providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
         providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
         ParallelRangeFetcher.loadHostSpeeds(progress.getString("hostConnMbps", ""));
@@ -142,7 +143,12 @@ final class DesktopController {
                 "streams", streams, "ms", ms, "prefetch", prefetch);
         startupInitFuture = snifferExec.submit(() -> {
             try {
-                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
+                String bundledBackends = readAssetText("backends.json");
+                String activeBackends = StreamBackend.resolveInitialBackendsJson(
+                    progress.getString("cachedBackendsJson", ""),
+                    progress.getString("cachedBackendsBase", ""),
+                    bundledBackends);
+                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(activeBackends);
                 backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
                 direct = MiniJson.asArray(MiniJson.parse(readAssetText("direct.json")));
                 catalogRecommender = new CatalogRecommender(
@@ -160,11 +166,30 @@ final class DesktopController {
                 remoteScript = readAssetText("site.js");
                 DesktopMain.log("Startup init done: " + specs.size() + " backends, "
                     + (prov != null ? prov.size() : 0) + " providers");
+                snifferExec.submit(() -> refreshRemoteBackends(activeBackends, bundledBackends));
             } catch (Exception e) {
                 DesktopMain.log("Background startup init error: " + e);
                 DesktopMain.activity("error", "Startup failed: " + e, "stack", DesktopMain.stack(e));
             }
         });
+    }
+
+    private void refreshRemoteBackends(String activeJson, String bundledJson) {
+        if ("1".equals(System.getenv("LAGOON_NO_ACTIVITY")) || backendResolver == null) return;
+        String remote = StreamBackend.fetchRemoteBackends();
+        if (remote == null || remote.equals(activeJson)) return;
+        List<StreamBackend.Spec> next = StreamBackend.parseValidSpecs(remote);
+        if (next.isEmpty()) return;
+        if (remote.equals(bundledJson)) {
+            progress.edit().putString("cachedBackendsJson", "").putString("cachedBackendsBase", "").apply();
+        } else {
+            progress.edit()
+                .putString("cachedBackendsJson", remote)
+                .putString("cachedBackendsBase", StreamBackend.jsonFingerprint(bundledJson))
+                .apply();
+        }
+        backendResolver.setProviders(StreamBackend.buildProviders(next));
+        DesktopMain.log("Refreshed remote backends.json: " + next.size() + " specs");
     }
 
     private void awaitStartupInit() {
@@ -209,6 +234,7 @@ final class DesktopController {
         }
         if (path.equals("progress")) return progress.getString("positions", "{}");
         if (path.equals("pref")) return preferredLanguage;
+        if (path.equals("pref/allow720p")) return StreamSniffer.allow720p() ? "1" : "0";
         if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json")) {
             return filterTmdbCatalogAntiSlop(MovieSources.catalog(path), path.contains("latest"));
         }
@@ -566,6 +592,13 @@ final class DesktopController {
                 preferredLanguage = lang;
                 progress.edit().putString("preferredLanguage", lang).apply();
             }
+            String allow720 = q.get("allow720p");
+            if (allow720 != null) {
+                boolean on = "1".equals(allow720);
+                StreamSniffer.setAllow720p(on);
+                progress.edit().putString("allow720p", on ? "1" : "0").apply();
+                if (backendResolver != null) backendResolver.clearCache();
+            }
         } else if (url.startsWith("freedooom://native/")) {
             playNative(lastPathSegment(uri), q);
         } else if (url.startsWith("freedooom://provider/")) {
@@ -827,7 +860,7 @@ final class DesktopController {
                     if (outcome.needsExtendedSearch()) {
                         updateResolver(null, "Checking audio & video quality…",
                             "Checking for best quality & audio…", "Esc to cancel");
-                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
+                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, outcome.completedProviders, new BackendResolver.Listener() {
                             @Override public void onProgress(BackendResolver.Progress p) {}
                             @Override public void onComplete(BackendResolver.Outcome extended) {
                                 post(() -> {
@@ -875,7 +908,8 @@ final class DesktopController {
                 return;
             }
             returnToLibraryWithAlternatives(
-                "No playable 1080p or 4K stream is ready for " + outcome.identity.displayTitle() + " right now.",
+                "No playable " + (StreamSniffer.allow720p() ? "720p, 1080p, or 4K" : "1080p or 4K")
+                    + " stream is ready for " + outcome.identity.displayTitle() + " right now.",
                 outcome.availableLanguages, false);
             return;
         }

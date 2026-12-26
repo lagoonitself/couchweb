@@ -295,6 +295,35 @@ public class Checks {
         assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath + "1.mkv", partTwo);
         assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath.replace("2012", "2021") + "2.mkv", partTwo);
         assert !StreamBackend.StremioProvider.matchesArchiveFile(archivePath.replace("archive.org", "example.org") + "2.mkv", partTwo);
+        // Series episode guard on archive-index / archive-dz: exact match only, packs & wrong episodes rejected
+        var bbEp1 = new MediaIdentity("series", "tt0903747", "1396", "Breaking Bad", "2008–2013", "", 1, 1, "English", "English");
+        var bbNoYear = new MediaIdentity("series", "tt0903747", "1396", "Breaking Bad", "", "", 1, 1, "English", "English");
+        assert StreamBackend.StremioProvider.matchesArchiveFile("https://archive.org/download/bb/Breaking.Bad.S01E01.Pilot.mkv", bbEp1);
+        assert StreamBackend.StremioProvider.matchesArchiveFile("https://archive.org/download/bb/Breaking%20Bad%20-%20S01E01.mkv", bbNoYear);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile("https://archive.org/download/bb/Breaking.Bad.S01E02.mkv", bbEp1);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile("https://archive.org/download/bb/Breaking.Bad.S01E01-E06.mkv", bbEp1);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile("https://archive.org/download/bb/Better.Call.Saul.S01E01.mkv", bbEp1);
+        assert !StreamBackend.StremioProvider.matchesArchiveFile("https://archive.org/download/bb/Breaking.Bad.Pilot.mkv", bbEp1);
+        // OTA remote backends validation & fallback helpers
+        assert StreamBackend.parseValidSpecs("not json").isEmpty();
+        assert StreamBackend.parseValidSpecs("[]").isEmpty();
+        assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"https://x.test\",\"enabled\":false}]").isEmpty();
+        assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"http://insecure.test\",\"enabled\":true}]").isEmpty();
+        assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"https://x.test\",\"mediaTypes\":[],\"idSchemes\":[\"imdb\"],\"enabled\":true}]").isEmpty();
+        assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"https://x.test\",\"mediaTypes\":[\"movie\"],\"idSchemes\":[],\"enabled\":true}]").isEmpty();
+        String validRemote = "[{\"id\":\"r\",\"name\":\"Remote\",\"type\":\"stremio\",\"baseUrl\":\"https://r.test\",\"mediaTypes\":[\"movie\"],\"idSchemes\":[\"imdb\"],\"enabled\":true}]";
+        assert StreamBackend.parseValidSpecs(validRemote).size() == 1;
+        assert backendsJson.equals(StreamBackend.resolveInitialBackendsJson("bad", backendsJson));
+        assert validRemote.equals(StreamBackend.resolveInitialBackendsJson(validRemote, backendsJson));
+        String bundledHash = StreamBackend.jsonFingerprint(backendsJson);
+        assert !bundledHash.isEmpty() && bundledHash.equals(StreamBackend.jsonFingerprint(backendsJson));
+        assert validRemote.equals(StreamBackend.resolveInitialBackendsJson(validRemote, bundledHash, backendsJson));
+        assert backendsJson.equals(StreamBackend.resolveInitialBackendsJson(validRemote, "stale-hash", backendsJson));
+        assert backendsJson.equals(StreamBackend.resolveInitialBackendsJson(validRemote, "", backendsJson));
+        assert specs.stream().filter(sp -> "raptor-stremio".equals(sp.id) || "ako-stremio".equals(sp.id))
+            .allMatch(sp -> sp.listingTimeoutMs >= 10000);
+        assert StreamBackend.fetchRemoteBackends("http://insecure.test/backends.json") == null;
+        assert StreamSniffer.isNoiseUrl("https://macdn.aoneroom.com/path/dummy.mp4");
         assert StreamBackend.buildProviders(specs).size() == specs.size();
         assert specs.stream().allMatch(sp -> sp.baseUrl.startsWith("https://"));
         assert specs.stream().anyMatch(sp -> "vegaplay".equals(sp.type) && sp.supports(sitaId));

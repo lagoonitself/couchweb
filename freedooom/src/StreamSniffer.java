@@ -112,6 +112,16 @@ final class StreamSniffer {
         audioDecoderSupport = support;
     }
 
+    private static volatile boolean allow720p;
+
+    static void setAllow720p(boolean enabled) {
+        allow720p = enabled;
+    }
+
+    static boolean allow720p() {
+        return allow720p;
+    }
+
     /** True unless the device is known to lack a decoder. A codec we could not identify never counts against a track. */
     static boolean canDecodeAudio(String mime) {
         if (mime == null || mime.isEmpty() || "audio/raw".equals(mime)) return true;
@@ -626,7 +636,8 @@ final class StreamSniffer {
         boolean improvesPlayback(StreamInfo current, String preferred, String original) {
             return current != null && !url.equals(current.url) && seekable && !hls && !dash && containerVerifiedDims
                 && meetsVideoMinimum(maxWidth,maxHeight) && audioEvidence(preferred, original) == AudioEvidence.CONFIRMED
-                && (!current.seekable || (isVerified4K() && !current.isVerified4K()));
+                && (!current.seekable || (isVerified4K() && !current.isVerified4K())
+                    || (meetsFullHdMinimum(maxWidth, maxHeight) && !meetsFullHdMinimum(current.maxWidth, current.maxHeight)));
         }
 
         String qualityLabel() {
@@ -698,9 +709,18 @@ final class StreamSniffer {
     }
 
     // Accept cinema crops (e.g. 1920×800), but never promote 1280×960 to Full HD.
-    static boolean meetsVideoMinimum(int width, int height) {
+    static boolean meetsFullHdMinimum(int width, int height) {
         // Some releases crop a few edge columns as well as the black bars.
         return height >= 1080 || (width >= 1900 && height > 720);
+    }
+
+    static boolean meetsVideoMinimum(int width, int height) {
+        return meetsVideoMinimum(width, height, allow720p);
+    }
+
+    static boolean meetsVideoMinimum(int width, int height, boolean allow720) {
+        return meetsFullHdMinimum(width, height)
+            || (allow720 && (height >= 720 || (width >= 1200 && height >= 480)));
     }
 
     static String wantedLanguage(String preferred, String original) {
@@ -743,7 +763,8 @@ final class StreamSniffer {
         List<StreamInfo> queue = new ArrayList<>(rankStreams(candidates,preferred,original).streams);
         queue.removeIf(s -> !s.canPrepare(preferred,original));
         queue.sort(java.util.Comparator.comparingInt((StreamInfo s) ->
-            (s.audioEvidence(preferred,original) == AudioEvidence.CONFIRMED ? 8 : 0)
+            (meetsFullHdMinimum(s.maxWidth, s.maxHeight) ? 16 : 0)
+            + (s.audioEvidence(preferred,original) == AudioEvidence.CONFIRMED ? 8 : 0)
             + (overHostSpeedCap(s) ? 0 : 4)
             + (s.containerVerifiedDims ? 2 : 0) + (!s.hls && !s.dash ? 1 : 0)).reversed());
         return queue;
@@ -753,11 +774,12 @@ final class StreamSniffer {
     // speed_limit (1 MiB/s on 2026-12-20). A 4K file cannot buffer at that rate.
     static final String PIXELDRAIN_LIMITS_URL = "https://pixeldrain.com/api/misc/rate_limits";
     private static volatile long pixeldrainCapBytesPerSec;
-    private static volatile long pixeldrainCheckedAtMs;
+    private static final java.util.concurrent.atomic.AtomicLong pixeldrainCheckedAtMs =
+        new java.util.concurrent.atomic.AtomicLong();
 
     static void setPixeldrainSpeedCap(long bytesPerSec) {
         pixeldrainCapBytesPerSec = Math.max(0L, bytesPerSec);
-        pixeldrainCheckedAtMs = System.currentTimeMillis();
+        pixeldrainCheckedAtMs.set(System.currentTimeMillis());
     }
 
     /** speed_limit in bytes/s once transfer_limit_used reaches transfer_limit, else 0. */
@@ -778,8 +800,9 @@ final class StreamSniffer {
     /** Refreshes the PixelDrain quota at most every 5 minutes. Network: call off the main thread. */
     static void refreshPixeldrainQuota() {
         long now = System.currentTimeMillis();
-        if (now - pixeldrainCheckedAtMs < 5 * 60_000L) return;
-        pixeldrainCheckedAtMs = now;
+        long prev = pixeldrainCheckedAtMs.get();
+        if (prev != 0L && now - prev < 5 * 60_000L) return;
+        if (!pixeldrainCheckedAtMs.compareAndSet(prev, now)) return;
         try {
             long cap = parsePixeldrainCap(StreamBackend.httpGet(PIXELDRAIN_LIMITS_URL, null, 2000, 2500, 4096));
             if (cap > 0L && pixeldrainCapBytesPerSec == 0L) {
@@ -802,7 +825,7 @@ final class StreamSniffer {
 
     static String playbackFailure(String wanted, String actual, int width, int height, boolean seekable) {
         if (!seekable) return "This source cannot seek";
-        if (!meetsVideoMinimum(width,height)) return "Video below 1080p";
+        if (!meetsVideoMinimum(width,height)) return "Video below " + (allow720p ? "720p" : "1080p");
         if (wanted != null && !wanted.isEmpty() && !wanted.equalsIgnoreCase(actual))
             return wanted + " audio could not be verified";
         return null;
@@ -814,7 +837,7 @@ final class StreamSniffer {
         if (failure != null) return failure;
         if (!wanted.isEmpty() && !wanted.equals(selected)) return wanted + " audio is not selected";
         if (renderedWidth > 0 && renderedHeight > 0 && !meetsVideoMinimum(renderedWidth, renderedHeight))
-            return "Rendered video below 1080p";
+            return "Rendered video below " + (allow720p ? "720p" : "1080p");
         return null;
     }
 
@@ -1161,6 +1184,7 @@ final class StreamSniffer {
 
     static boolean isNoiseUrl(String url) {
         if (url == null || url.length() < 12) return true;
+        if (url.toLowerCase(Locale.ROOT).contains("macdn.aoneroom.com")) return true;
         if (AD_HOST_NOISE.matcher(url).find() || ASSET_NOISE.matcher(url).find()) return true;
         if (DIRECT_VIDEO_EXT.matcher(url).find()) {
             // Direct movie files can be titled "Pixels", "Thumbelina", "The Vast of Night", etc.

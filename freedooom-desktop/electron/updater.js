@@ -306,6 +306,8 @@ class Updater {
         else resolve()
       })
     })
+    fs.rmSync(extractDir, { recursive: true, force: true })
+    // The launcher waits for this copy to close first. Two copies can't run at once, so it would quit straight away.
     const launcher = path.join(os.homedir(), '.local', 'bin', 'freedooom')
     if (fs.existsSync(launcher)) {
       const child = spawn(launcher, [], { detached: true, stdio: 'ignore' })

@@ -827,7 +827,7 @@ final class DesktopController {
                     if (outcome.needsExtendedSearch()) {
                         updateResolver(null, "Checking audio & video quality…",
                             "Checking for best quality & audio…", "Esc to cancel");
-                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
+                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, outcome.completedProviders, new BackendResolver.Listener() {
                             @Override public void onProgress(BackendResolver.Progress p) {}
                             @Override public void onComplete(BackendResolver.Outcome extended) {
                                 post(() -> {

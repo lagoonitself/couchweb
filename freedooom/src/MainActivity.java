@@ -810,7 +810,7 @@ public class MainActivity extends Activity {
                         if (resolverStatus != null) resolverStatus.setText("Checking audio & video quality…");
                         if (resolverDetail != null) resolverDetail.setText("Checking for best quality & audio…");
                         if (resolverHint != null) resolverHint.setText("Back to cancel");
-                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, new BackendResolver.Listener() {
+                        backendResolver.refresh(identity, outcome.streams, outcome.subtitles, outcome.completedProviders, new BackendResolver.Listener() {
                             @Override public void onProgress(BackendResolver.Progress p) {}
                             @Override public void onComplete(BackendResolver.Outcome extended) {
                                 main.post(() -> {

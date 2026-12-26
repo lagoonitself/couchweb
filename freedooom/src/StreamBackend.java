@@ -766,7 +766,9 @@ final class StreamBackend {
                 return new FetchResult(spec.id, spec.name, Collections.emptyList(), Collections.emptyList(), false, 0L);
             }
             String url = spec.baseUrl + "/stream/" + id.mediaType + "/" + stremioId + ".json";
-            StreamSniffer.refreshPixeldrainQuota();
+            if (verifyPool != null && !verifyPool.isShutdown()) {
+                try { verifyPool.execute(StreamSniffer::refreshPixeldrainQuota); } catch (RuntimeException ignored) {}
+            }
             try {
                 String json = spec.listingTimeoutMs > 0
                     ? httpGet(url, null, 3500, spec.listingTimeoutMs, 524288)
@@ -847,6 +849,10 @@ final class StreamBackend {
                     // when a slow listing consumed most of the search window.
                     long budget = Math.max(13000L, spec.listingTimeoutMs + 4000L);
                     long deadline = id.isSeries() ? started + 8000L : Math.min(started + 8000L, start + budget);
+                    boolean hasUhdCandidate = false;
+                    for (RawStremioCandidate c : toVerify) {
+                        if (c.heightHint >= 2160) { hasUhdCandidate = true; break; }
+                    }
                     long earlyCutDeadline = 0L;
                     int done = 0;
                     try {
@@ -871,10 +877,16 @@ final class StreamBackend {
                                 if (vc != null && vc.info != null) {
                                     verified.add(vc.info);
                                     subs.addAll(vc.subtitles);
-                                    if (vc.info.idealFor(id.requestedLanguage, id.originalLanguage)
-                                            && earlyCutDeadline == 0L) {
+                                    if (vc.info.idealFor(id.requestedLanguage, id.originalLanguage)) {
                                         // Container-verified seekable 4K with confirmed audio arrived: brief 150ms sibling grace then return!
-                                        earlyCutDeadline = System.currentTimeMillis() + 150L;
+                                        long cut4k = System.currentTimeMillis() + 150L;
+                                        if (earlyCutDeadline == 0L || cut4k < earlyCutDeadline) earlyCutDeadline = cut4k;
+                                    } else if (earlyCutDeadline == 0L && vc.info.containerVerifiedDims
+                                            && vc.info.canPrepare(id.requestedLanguage, id.originalLanguage)
+                                            && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage)
+                                                == StreamSniffer.AudioEvidence.CONFIRMED) {
+                                        // Verified seekable 1080p+ with confirmed audio: brief grace for any in-flight 4K probe, don't wait 8s.
+                                        earlyCutDeadline = System.currentTimeMillis() + (hasUhdCandidate ? 1200L : 450L);
                                     }
                                 }
                             } catch (Exception ignored) {}

@@ -49,7 +49,7 @@ final class BackendResolver {
     private static final ExecutorService SHARED_PROVIDER_POOL =
         Executors.newCachedThreadPool(daemonFactory("freedooom-prov-"));
     private static final ExecutorService SHARED_VERIFY_POOL =
-        Executors.newFixedThreadPool(12, daemonFactory("freedooom-vfy-"));
+        Executors.newFixedThreadPool(24, daemonFactory("freedooom-vfy-"));
     private static final ScheduledExecutorService SHARED_TIMER =
         Executors.newScheduledThreadPool(2, daemonFactory("freedooom-tmr-"));
 
@@ -473,13 +473,13 @@ final class BackendResolver {
                 stage1.add(warmProvider);
                 for (StreamBackend.Provider p : eligible) {
                     if (p == warmProvider) continue;
-                    if (p.spec().stage <= 1 && p.spec().supports4K && stage1.size() < 4) stage1.add(p);
+                    if (p.spec().stage <= 1 && p.spec().supports4K && stage1.size() < 7) stage1.add(p);
                     else stage2.add(p);
                 }
             } else {
                 // Cold Stage 1: race all configured stage-1 backends (fast HLS + 4K direct) in parallel at t=0ms
                 for (StreamBackend.Provider p : eligible) {
-                    if (p.spec().stage <= 1 && stage1.size() < 4) stage1.add(p);
+                    if (p.spec().stage <= 1 && stage1.size() < 7) stage1.add(p);
                     else stage2.add(p);
                 }
                 if (stage1.isEmpty()) {

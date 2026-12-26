@@ -309,10 +309,19 @@ public class Checks {
         assert StreamBackend.parseValidSpecs("[]").isEmpty();
         assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"https://x.test\",\"enabled\":false}]").isEmpty();
         assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"http://insecure.test\",\"enabled\":true}]").isEmpty();
+        assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"https://x.test\",\"mediaTypes\":[],\"idSchemes\":[\"imdb\"],\"enabled\":true}]").isEmpty();
+        assert StreamBackend.parseValidSpecs("[{\"id\":\"a\",\"type\":\"stremio\",\"baseUrl\":\"https://x.test\",\"mediaTypes\":[\"movie\"],\"idSchemes\":[],\"enabled\":true}]").isEmpty();
         String validRemote = "[{\"id\":\"r\",\"name\":\"Remote\",\"type\":\"stremio\",\"baseUrl\":\"https://r.test\",\"mediaTypes\":[\"movie\"],\"idSchemes\":[\"imdb\"],\"enabled\":true}]";
         assert StreamBackend.parseValidSpecs(validRemote).size() == 1;
         assert backendsJson.equals(StreamBackend.resolveInitialBackendsJson("bad", backendsJson));
         assert validRemote.equals(StreamBackend.resolveInitialBackendsJson(validRemote, backendsJson));
+        String bundledHash = StreamBackend.jsonFingerprint(backendsJson);
+        assert !bundledHash.isEmpty() && bundledHash.equals(StreamBackend.jsonFingerprint(backendsJson));
+        assert validRemote.equals(StreamBackend.resolveInitialBackendsJson(validRemote, bundledHash, backendsJson));
+        assert backendsJson.equals(StreamBackend.resolveInitialBackendsJson(validRemote, "stale-hash", backendsJson));
+        assert backendsJson.equals(StreamBackend.resolveInitialBackendsJson(validRemote, "", backendsJson));
+        assert specs.stream().filter(sp -> "raptor-stremio".equals(sp.id) || "ako-stremio".equals(sp.id))
+            .allMatch(sp -> sp.listingTimeoutMs >= 10000);
         assert StreamBackend.fetchRemoteBackends("http://insecure.test/backends.json") == null;
         assert StreamSniffer.isNoiseUrl("https://macdn.aoneroom.com/path/dummy.mp4");
         assert StreamBackend.buildProviders(specs).size() == specs.size();

@@ -158,6 +158,7 @@
     "priority": 12,
     "stage": 2,
     "maxQuality": "4K",
+    "listingTimeoutMs": 12000,
     "enabled": true
   },
   {
@@ -170,6 +171,7 @@
     "priority": 13,
     "stage": 2,
     "maxQuality": "1080p",
+    "listingTimeoutMs": 12000,
     "enabled": true
   },
   {

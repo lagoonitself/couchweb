@@ -97,6 +97,7 @@ final class BackendResolver {
             for (StreamSniffer.StreamInfo s : playbackQueue()) {
                 if (s.containerVerifiedDims
                         && StreamSniffer.meetsFullHdMinimum(s.maxWidth, s.maxHeight)
+                        && !StreamSniffer.overHostSpeedCap(s)
                         && s.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
                             == StreamSniffer.AudioEvidence.CONFIRMED) return false;
             }
@@ -665,6 +666,7 @@ final class BackendResolver {
             }
             if (!ranked.streams.isEmpty() && ranked.streams.get(0).containerVerifiedDims
                     && StreamSniffer.meetsFullHdMinimum(ranked.streams.get(0).maxWidth, ranked.streams.get(0).maxHeight)
+                    && !StreamSniffer.overHostSpeedCap(ranked.streams.get(0))
                     && ranked.streams.get(0).canPrepare(identity.requestedLanguage, identity.originalLanguage)
                     && ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
                 long elapsed = System.currentTimeMillis() - startedAtMs;

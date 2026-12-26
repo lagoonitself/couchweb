@@ -218,6 +218,21 @@ public class RankingChecks {
             StreamSniffer.setAllow720p(false);
         }
         assert !meetsVideoMinimum(1280,720);
+        // A speed-capped PixelDrain 1080p stream must not suppress extended search for healthy mirrors.
+        var cappedHd = parsePlaylist("https://pixeldrain.com/api/file/abc", Map.of(),
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,LANGUAGE=\"te\",NAME=\"Telugu\"\n"
+            + "#EXT-X-STREAM-INF:RESOLUTION=1920x1080\nv.m3u8\n").withSeekable(true);
+        cappedHd = new StreamInfo(cappedHd.url, cappedHd.headers, 1920, 1080, 0L, true,
+            List.of("Telugu"), List.of(), "p1", "", false, false, "", "1080p", 10_000_000_000L)
+            .withPlayback(1920, 1080, true);
+        try {
+            StreamSniffer.setPixeldrainSpeedCap(1_048_576L);
+            var cappedOnly = new BackendResolver.Outcome(2L,MOVIE,List.of(cappedHd),List.of(),false,
+                AudioEvidence.CONFIRMED,List.of("Telugu"),50L,false,"",Set.of("p1"));
+            assert StreamSniffer.overHostSpeedCap(cappedHd) && cappedOnly.needsExtendedSearch();
+        } finally {
+            StreamSniffer.setPixeldrainSpeedCap(0L);
+        }
     }
 
     public static void main(String[] args) throws Exception {

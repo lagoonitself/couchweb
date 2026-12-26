@@ -139,21 +139,42 @@ final class StreamBackend {
         "https://raw.githubusercontent.com/lagoonitself/lagoon-movies/main/freedooom/assets/backends.json";
     private static final int REMOTE_BACKENDS_MAX_BYTES = 256 * 1024;
 
-    /** Parses JSON and returns specs only when at least one valid HTTPS provider is enabled. */
+    /** Parses JSON and returns specs only when at least one valid HTTPS provider can actually serve titles. */
     static List<Spec> parseValidSpecs(String jsonText) {
         if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
         try {
             List<Spec> specs = loadSpecs(jsonText);
             for (Spec s : specs) {
-                if (s.enabled) return specs;
+                if (s.enabled && !s.mediaTypes.isEmpty() && !s.idSchemes.isEmpty()) return specs;
             }
         } catch (RuntimeException ignored) {}
         return Collections.emptyList();
     }
 
+    /** Short deterministic SHA-256 fingerprint for tying cached remote configs to the bundled version they replaced. */
+    static String jsonFingerprint(String jsonText) {
+        if (jsonText == null || jsonText.isEmpty()) return "";
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(jsonText.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) sb.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+            return sb.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            return Integer.toHexString(jsonText.hashCode());
+        }
+    }
+
     /** Chooses a valid cached remote backends.json over bundled assets, else falls back to bundled. */
     static String resolveInitialBackendsJson(String cachedJson, String bundledJson) {
         return parseValidSpecs(cachedJson).isEmpty() ? bundledJson : cachedJson;
+    }
+
+    /** Uses cached remote backends.json only when valid and fetched on top of the current bundled backends.json. */
+    static String resolveInitialBackendsJson(String cachedJson, String cachedBaseHash, String bundledJson) {
+        if (cachedBaseHash == null || cachedBaseHash.isEmpty()) return bundledJson;
+        if (!cachedBaseHash.equals(jsonFingerprint(bundledJson))) return bundledJson;
+        return resolveInitialBackendsJson(cachedJson, bundledJson);
     }
 
     static String fetchRemoteBackends() {
@@ -959,6 +980,7 @@ final class StreamBackend {
                                         if (earlyCutDeadline == 0L || cut4k < earlyCutDeadline) earlyCutDeadline = cut4k;
                                     } else if (earlyCutDeadline == 0L && vc.info.containerVerifiedDims
                                             && StreamSniffer.meetsFullHdMinimum(vc.info.maxWidth, vc.info.maxHeight)
+                                            && !StreamSniffer.overHostSpeedCap(vc.info)
                                             && vc.info.canPrepare(id.requestedLanguage, id.originalLanguage)
                                             && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage)
                                                 == StreamSniffer.AudioEvidence.CONFIRMED) {

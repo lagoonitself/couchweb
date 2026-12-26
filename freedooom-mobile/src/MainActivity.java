@@ -163,9 +163,13 @@ public class MainActivity extends Activity {
             try {
                 String bundledBackends = readAssetText("backends.json");
                 String activeBackends = StreamBackend.resolveInitialBackendsJson(
-                    progress.getString("cachedBackendsJson", ""), bundledBackends);
+                    progress.getString("cachedBackendsJson", ""),
+                    progress.getString("cachedBackendsBase", ""),
+                    bundledBackends);
                 List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(activeBackends);
                 backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
+                this.bundledBackendsJson = bundledBackends;
+                this.activeBackendsJson = activeBackends;
                 direct = new JSONArray(readAssetText("direct.json"));
                 catalogRecommender = new CatalogRecommender(
                     getCacheDir(), readAssetText("catalog.json"), CatalogRecommender.defaultStarterSeriesAndAnime());
@@ -301,12 +305,26 @@ public class MainActivity extends Activity {
         maybeHandleLaunchIntent(getIntent());
     }
 
+    private volatile String bundledBackendsJson = "";
+    private volatile String activeBackendsJson = "";
+
     private void refreshRemoteBackends() {
+        String bundled = bundledBackendsJson;
+        String active = activeBackendsJson;
+        if (bundled.isEmpty() || backendResolver == null) return;
         String remote = StreamBackend.fetchRemoteBackends();
-        if (remote == null || remote.equals(progress.getString("cachedBackendsJson", ""))) return;
+        if (remote == null || remote.equals(active)) return;
         List<StreamBackend.Spec> next = StreamBackend.parseValidSpecs(remote);
-        if (next.isEmpty() || backendResolver == null) return;
-        progress.edit().putString("cachedBackendsJson", remote).apply();
+        if (next.isEmpty()) return;
+        if (remote.equals(bundled)) {
+            progress.edit().putString("cachedBackendsJson", "").putString("cachedBackendsBase", "").apply();
+        } else {
+            progress.edit()
+                .putString("cachedBackendsJson", remote)
+                .putString("cachedBackendsBase", StreamBackend.jsonFingerprint(bundled))
+                .apply();
+        }
+        activeBackendsJson = remote;
         backendResolver.setProviders(StreamBackend.buildProviders(next));
         Log.i(TAG, "Refreshed remote backends.json: " + next.size() + " specs");
     }

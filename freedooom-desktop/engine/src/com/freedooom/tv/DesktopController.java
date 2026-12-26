@@ -145,7 +145,9 @@ final class DesktopController {
             try {
                 String bundledBackends = readAssetText("backends.json");
                 String activeBackends = StreamBackend.resolveInitialBackendsJson(
-                    progress.getString("cachedBackendsJson", ""), bundledBackends);
+                    progress.getString("cachedBackendsJson", ""),
+                    progress.getString("cachedBackendsBase", ""),
+                    bundledBackends);
                 List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(activeBackends);
                 backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
                 direct = MiniJson.asArray(MiniJson.parse(readAssetText("direct.json")));
@@ -164,7 +166,7 @@ final class DesktopController {
                 remoteScript = readAssetText("site.js");
                 DesktopMain.log("Startup init done: " + specs.size() + " backends, "
                     + (prov != null ? prov.size() : 0) + " providers");
-                snifferExec.submit(() -> refreshRemoteBackends(activeBackends));
+                snifferExec.submit(() -> refreshRemoteBackends(activeBackends, bundledBackends));
             } catch (Exception e) {
                 DesktopMain.log("Background startup init error: " + e);
                 DesktopMain.activity("error", "Startup failed: " + e, "stack", DesktopMain.stack(e));
@@ -172,13 +174,20 @@ final class DesktopController {
         });
     }
 
-    private void refreshRemoteBackends(String activeJson) {
-        if ("1".equals(System.getenv("LAGOON_NO_ACTIVITY"))) return;
+    private void refreshRemoteBackends(String activeJson, String bundledJson) {
+        if ("1".equals(System.getenv("LAGOON_NO_ACTIVITY")) || backendResolver == null) return;
         String remote = StreamBackend.fetchRemoteBackends();
         if (remote == null || remote.equals(activeJson)) return;
         List<StreamBackend.Spec> next = StreamBackend.parseValidSpecs(remote);
-        if (next.isEmpty() || backendResolver == null) return;
-        progress.edit().putString("cachedBackendsJson", remote).apply();
+        if (next.isEmpty()) return;
+        if (remote.equals(bundledJson)) {
+            progress.edit().putString("cachedBackendsJson", "").putString("cachedBackendsBase", "").apply();
+        } else {
+            progress.edit()
+                .putString("cachedBackendsJson", remote)
+                .putString("cachedBackendsBase", StreamBackend.jsonFingerprint(bundledJson))
+                .apply();
+        }
         backendResolver.setProviders(StreamBackend.buildProviders(next));
         DesktopMain.log("Refreshed remote backends.json: " + next.size() + " specs");
     }

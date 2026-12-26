@@ -774,11 +774,12 @@ final class StreamSniffer {
     // speed_limit (1 MiB/s on 2026-12-20). A 4K file cannot buffer at that rate.
     static final String PIXELDRAIN_LIMITS_URL = "https://pixeldrain.com/api/misc/rate_limits";
     private static volatile long pixeldrainCapBytesPerSec;
-    private static volatile long pixeldrainCheckedAtMs;
+    private static final java.util.concurrent.atomic.AtomicLong pixeldrainCheckedAtMs =
+        new java.util.concurrent.atomic.AtomicLong();
 
     static void setPixeldrainSpeedCap(long bytesPerSec) {
         pixeldrainCapBytesPerSec = Math.max(0L, bytesPerSec);
-        pixeldrainCheckedAtMs = System.currentTimeMillis();
+        pixeldrainCheckedAtMs.set(System.currentTimeMillis());
     }
 
     /** speed_limit in bytes/s once transfer_limit_used reaches transfer_limit, else 0. */
@@ -799,8 +800,9 @@ final class StreamSniffer {
     /** Refreshes the PixelDrain quota at most every 5 minutes. Network: call off the main thread. */
     static void refreshPixeldrainQuota() {
         long now = System.currentTimeMillis();
-        if (now - pixeldrainCheckedAtMs < 5 * 60_000L) return;
-        pixeldrainCheckedAtMs = now;
+        long prev = pixeldrainCheckedAtMs.get();
+        if (prev != 0L && now - prev < 5 * 60_000L) return;
+        if (!pixeldrainCheckedAtMs.compareAndSet(prev, now)) return;
         try {
             long cap = parsePixeldrainCap(StreamBackend.httpGet(PIXELDRAIN_LIMITS_URL, null, 2000, 2500, 4096));
             if (cap > 0L && pixeldrainCapBytesPerSec == 0L) {

@@ -12,7 +12,7 @@ One night, one camera, and every screen is a doorway. The page never cuts to bla
 4. **Pick your language once.** Inside the film, in a wide cinema frame. Six names, one at a time, each in its own letters on its own shot, placed clear of faces. On a phone the shots fill the page.
 5. **For when the sofa is taken.** Pulling back from the last shot, it is on a computer, at a desk behind the sofa. The living room is out of focus behind it.
 6. **What are we watching?** The camera goes over the computer to the living room. Pick a film or switch the lamp, and the light follows. Further on the lamp comes up and the TV shows the number 6376406, with the steps.
-7. **Get Lagoon Movies.** The visitor's own device comes first, in white. Then the few things worth knowing, and the credits.
+7. **Get Lagoon Movies.** The visitor's own device comes first, in white. Then the few things worth knowing, the sister app Lagoon Music, and the credits.
 
 ## Rules
 
@@ -32,9 +32,9 @@ One night, one camera, and every screen is a doorway. The page never cuts to bla
 - With reduced motion, without scripts or without WebGL 2, still pictures of the rooms stand in, drawn by the same code, and the sections simply follow each other. With reduced motion the films and the lamp can still be picked.
 - `_redirects` has the short addresses, `/tv` for typing with a remote. `_headers` allows only the site's own files: no inline scripts or styles.
 
-## Not confirmed by the owner yet
+## Publishing
 
-The wording, the furniture, and publishing it at lagoon-movies.pages.dev.
+Finished. On 2026-12-26 the owner said "make it live" and asked for Lagoon Music to be mentioned as a sister app: one row after the downloads, with Music's own logo and nothing else from its page. Publish from `main` with `scripts/publish-site.sh`, to the Cloudflare Pages project `lagoon-movies`.
 
 ## Rejected
 

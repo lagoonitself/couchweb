@@ -99,6 +99,16 @@ p { text-wrap: pretty; }
 .know { display: grid; grid-template-columns: 1fr 1fr; gap: 28px 6vw; color: var(--quiet); }
 .know b { color: var(--white); font-weight: 600; }
 
+/* The sister app, in black and white like the rest. */
+.sister { max-width: var(--wide); margin: 0 auto; padding: 0 var(--side) 14vh; }
+.sister a { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0 clamp(20px, 3vw, 44px); padding-top: 6vh; border-top: 1px solid var(--line); text-decoration: none; }
+.sister img { width: clamp(68px, 8.6vw, 112px); height: auto; }
+.sister .what { display: grid; gap: 6px; }
+.sister h2 { font-size: clamp(28px, 3.6vw, 48px); line-height: 1.1; }
+.sister .kin { color: var(--quiet); font-size: var(--lead); line-height: 1.4; }
+.sister svg { width: 34px; height: 34px; transition: transform .25s var(--out); }
+@media (hover: hover) and (pointer: fine) { .sister a:hover svg { transform: translateX(8px); } .sister a:hover .kin { color: var(--white); } }
+
 footer { max-width: var(--wide); margin: 0 auto; padding: 40px var(--side) max(48px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); color: var(--quiet); font-size: 15px; display: flex; justify-content: space-between; gap: 24px 8vw; flex-wrap: wrap; }
 footer .films { max-width: 38em; }
 footer .films a { padding-block: 8px; }
@@ -126,6 +136,7 @@ footer nav a { color: var(--white); padding: 10px 0; margin-top: -10px; }
   .kinds { --out-by: 12px; }
   .kinds a { grid-template-columns: 1fr auto; padding-block: 16px !important; } .kinds span { grid-row: 2; font-size: 16px; } .kinds svg { grid-row: 1 / 3; grid-column: 2; width: 30px; height: 30px; }
   .know { grid-template-columns: 1fr; gap: 22px; }
+  .sister { padding: 0 24px 10vh; } .sister a { align-items: start; } .sister .kin { font-size: 16px; } .sister svg { display: none; }
 }
 @media (max-width: 359px) { .name span { display: none; } }
 /* Low windows */

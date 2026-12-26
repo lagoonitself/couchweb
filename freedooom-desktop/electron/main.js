@@ -7,6 +7,7 @@ const os = require('os')
 const path = require('path')
 const { Activity } = require('./activity')
 const { Engine } = require('./engine')
+const { carryOverProfile } = require('./profile')
 const { Player } = require('./player')
 const { Web } = require('./web')
 const { Updater } = require('./updater')
@@ -38,6 +39,8 @@ app.commandLine.appendSwitch('disable-features', disabledFeatures.join(','))
 // ------------------------------------------------------------------------------------------- logs and prefs
 
 const userData = app.getPath('userData')
+let carriedOver = ''
+try { carriedOver = carryOverProfile(app.getPath('appData'), userData) } catch (err) { carriedOver = 'failed: ' + err.message }
 const logDir = path.join(userData, 'logs')
 fs.mkdirSync(logDir, { recursive: true })
 const logFile = path.join(logDir, 'lagoon.log')
@@ -518,6 +521,7 @@ app.whenReady().then(() => {
   }
   nativeTheme.themeSource = 'dark'
   log(`Lagoon ${app.getVersion()} starting (${process.platform}, packaged=${packaged})`)
+  if (carriedOver) log('older profile carried over: ' + carriedOver)
   activity?.event('app_start', null, {
     ramMb: Math.round(os.totalmem() / 1048576), freeMb: Math.round(os.freemem() / 1048576), abi: process.arch, dev: !packaged
   })

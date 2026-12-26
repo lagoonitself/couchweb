@@ -58,6 +58,34 @@ try {
   else process.env.TMPDIR = prevTmp
 }
 
+// 5b. Updating from a version that used an older folder keeps the history, and never touches a folder already in use
+{
+  const { carryOverProfile } = require('../electron/profile')
+  const appData = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'lagoon-profile-'))
+  const put = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(appData, file)), { recursive: true })
+    fs.writeFileSync(path.join(appData, file), text)
+  }
+  const read = file => fs.readFileSync(path.join(appData, file), 'utf8')
+  const now = path.join(appData, 'Lagoon Movies')
+  put('Freedooom/data/playback.json', 'oldest')
+  put('Lagoon/data/playback.json', 'history')
+  put('Lagoon/Local Storage/leveldb/1.log', 'list')
+  put('Lagoon/Cache/big', 'x')
+  put('Lagoon/SingletonLock', 'x')
+  fs.mkdirSync(now)
+  assert.equal(carryOverProfile(appData, path.join(appData, 'elsewhere')), '')
+  assert.equal(carryOverProfile(appData, now), path.join(appData, 'Lagoon'))
+  assert.equal(read('Lagoon Movies/data/playback.json'), 'history')
+  assert.equal(read('Lagoon Movies/Local Storage/leveldb/1.log'), 'list')
+  assert.ok(!fs.existsSync(path.join(now, 'Cache')) && !fs.existsSync(path.join(now, 'SingletonLock')))
+  put('Lagoon Movies/data/playback.json', 'newer')
+  assert.equal(carryOverProfile(appData, now), '')
+  assert.equal(read('Lagoon Movies/data/playback.json'), 'newer')
+  assert.equal(read('Lagoon/data/playback.json'), 'history')
+  fs.rmSync(appData, { recursive: true })
+}
+
 // 6. Packaging config & macOS .icns integrity
 const desktopRoot = path.join(__dirname, '..')
 const pkg = JSON.parse(fs.readFileSync(path.join(desktopRoot, 'package.json'), 'utf8'))

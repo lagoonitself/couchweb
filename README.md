@@ -24,7 +24,7 @@
 
 ---
 
-## Downloads — [Latest Release (`v2.8.0`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
+## Downloads — [Latest Release (`v2.8.1`)](https://github.com/lagoonitself/lagoon-movies/releases/latest)
 
 | Platform | Package | Notes |
 | --- | --- | --- |

@@ -134,6 +134,7 @@ final class DesktopController {
 
     void startInit() {
         preferredLanguage = progress.getString("preferredLanguage", "Original");
+        StreamSniffer.setAllow720p("1".equals(progress.getString("allow720p", "0")));
         providerHealth.loadRemembered(progress.getString("rememberedBackends", ""));
         providerHealth.loadManualAudio(progress.getString("manualAudioOverrides", ""));
         ParallelRangeFetcher.loadHostSpeeds(progress.getString("hostConnMbps", ""));
@@ -142,7 +143,10 @@ final class DesktopController {
                 "streams", streams, "ms", ms, "prefetch", prefetch);
         startupInitFuture = snifferExec.submit(() -> {
             try {
-                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(readAssetText("backends.json"));
+                String bundledBackends = readAssetText("backends.json");
+                String activeBackends = StreamBackend.resolveInitialBackendsJson(
+                    progress.getString("cachedBackendsJson", ""), bundledBackends);
+                List<StreamBackend.Spec> specs = StreamBackend.loadSpecs(activeBackends);
                 backendResolver = new BackendResolver(StreamBackend.buildProviders(specs), providerHealth);
                 direct = MiniJson.asArray(MiniJson.parse(readAssetText("direct.json")));
                 catalogRecommender = new CatalogRecommender(
@@ -160,11 +164,23 @@ final class DesktopController {
                 remoteScript = readAssetText("site.js");
                 DesktopMain.log("Startup init done: " + specs.size() + " backends, "
                     + (prov != null ? prov.size() : 0) + " providers");
+                snifferExec.submit(() -> refreshRemoteBackends(activeBackends));
             } catch (Exception e) {
                 DesktopMain.log("Background startup init error: " + e);
                 DesktopMain.activity("error", "Startup failed: " + e, "stack", DesktopMain.stack(e));
             }
         });
+    }
+
+    private void refreshRemoteBackends(String activeJson) {
+        if ("1".equals(System.getenv("LAGOON_NO_ACTIVITY"))) return;
+        String remote = StreamBackend.fetchRemoteBackends();
+        if (remote == null || remote.equals(activeJson)) return;
+        List<StreamBackend.Spec> next = StreamBackend.parseValidSpecs(remote);
+        if (next.isEmpty() || backendResolver == null) return;
+        progress.edit().putString("cachedBackendsJson", remote).apply();
+        backendResolver.setProviders(StreamBackend.buildProviders(next));
+        DesktopMain.log("Refreshed remote backends.json: " + next.size() + " specs");
     }
 
     private void awaitStartupInit() {
@@ -209,6 +225,7 @@ final class DesktopController {
         }
         if (path.equals("progress")) return progress.getString("positions", "{}");
         if (path.equals("pref")) return preferredLanguage;
+        if (path.equals("pref/allow720p")) return StreamSniffer.allow720p() ? "1" : "0";
         if (path.matches("tmdb[.](latest|trending)([/&]skip=[0-9]+)?[.]json")) {
             return filterTmdbCatalogAntiSlop(MovieSources.catalog(path), path.contains("latest"));
         }
@@ -566,6 +583,13 @@ final class DesktopController {
                 preferredLanguage = lang;
                 progress.edit().putString("preferredLanguage", lang).apply();
             }
+            String allow720 = q.get("allow720p");
+            if (allow720 != null) {
+                boolean on = "1".equals(allow720);
+                StreamSniffer.setAllow720p(on);
+                progress.edit().putString("allow720p", on ? "1" : "0").apply();
+                if (backendResolver != null) backendResolver.clearCache();
+            }
         } else if (url.startsWith("freedooom://native/")) {
             playNative(lastPathSegment(uri), q);
         } else if (url.startsWith("freedooom://provider/")) {
@@ -875,7 +899,8 @@ final class DesktopController {
                 return;
             }
             returnToLibraryWithAlternatives(
-                "No playable 1080p or 4K stream is ready for " + outcome.identity.displayTitle() + " right now.",
+                "No playable " + (StreamSniffer.allow720p() ? "720p, 1080p, or 4K" : "1080p or 4K")
+                    + " stream is ready for " + outcome.identity.displayTitle() + " right now.",
                 outcome.availableLanguages, false);
             return;
         }

@@ -196,6 +196,28 @@ public class RankingChecks {
             Collections.shuffle(list, order);
             assert playbackQueue(list,"Telugu","Tamil").get(0).url.equals(hd.url);
         }
+        // Opt-in 720p fallback stays off by default, accepts 720p (incl. cinema scope) only when enabled,
+        // and never ranks or settles 720p ahead of eligible 1080p/4K streams.
+        try {
+            StreamSniffer.setAllow720p(true);
+            assert meetsVideoMinimum(1280,720) && meetsVideoMinimum(1280,536);
+            assert !meetsVideoMinimum(854,480) && !meetsVideoMinimum(0,0);
+            assert !meetsFullHdMinimum(1280,720);
+            assert playbackQueue(List.of(low.withSeekable(false)),"Telugu","Tamil").isEmpty();
+            assert playbackQueue(List.of(low),"Telugu","Tamil").equals(List.of(low));
+            var hls1080 = parsePlaylist("https://test.invalid/1080.m3u8", Map.of(),
+                "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,LANGUAGE=\"te\",NAME=\"Telugu\"\n"
+                + "#EXT-X-STREAM-INF:RESOLUTION=1920x1080\nv.m3u8\n").withSeekable(true);
+            assert playbackQueue(List.of(low,hls1080),"Telugu","Tamil").get(0).url.equals(hls1080.url);
+            assert hd.improvesPlayback(low,"Telugu","Tamil");
+            assert playbackFailure("Telugu","Telugu",854,480,true).contains("720p");
+            var only720 = new BackendResolver.Outcome(1L,MOVIE,List.of(low),List.of(),false,
+                AudioEvidence.CONFIRMED,List.of("Telugu"),50L,false,"",Set.of("p1"));
+            assert only720.needsExtendedSearch();
+        } finally {
+            StreamSniffer.setAllow720p(false);
+        }
+        assert !meetsVideoMinimum(1280,720);
     }
 
     public static void main(String[] args) throws Exception {

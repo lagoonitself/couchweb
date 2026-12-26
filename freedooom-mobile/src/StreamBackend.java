@@ -135,6 +135,73 @@ final class StreamBackend {
         FetchResult resolve(MediaIdentity identity, ProviderHealth health, ExecutorService verifyPool);
     }
 
+    static final String REMOTE_BACKENDS_URL =
+        "https://raw.githubusercontent.com/lagoonitself/lagoon-movies/main/freedooom/assets/backends.json";
+    private static final int REMOTE_BACKENDS_MAX_BYTES = 256 * 1024;
+
+    /** Parses JSON and returns specs only when at least one valid HTTPS provider is enabled. */
+    static List<Spec> parseValidSpecs(String jsonText) {
+        if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
+        try {
+            List<Spec> specs = loadSpecs(jsonText);
+            for (Spec s : specs) {
+                if (s.enabled) return specs;
+            }
+        } catch (RuntimeException ignored) {}
+        return Collections.emptyList();
+    }
+
+    /** Chooses a valid cached remote backends.json over bundled assets, else falls back to bundled. */
+    static String resolveInitialBackendsJson(String cachedJson, String bundledJson) {
+        return parseValidSpecs(cachedJson).isEmpty() ? bundledJson : cachedJson;
+    }
+
+    static String fetchRemoteBackends() {
+        return fetchRemoteBackends(REMOTE_BACKENDS_URL);
+    }
+
+    /** Fetches an updated backends.json over HTTPS only (strict redirect scheme check, bounded size and timeout). */
+    static String fetchRemoteBackends(String url) {
+        if (url == null || !url.startsWith("https://")) return null;
+        try {
+            URL current = new URL(url);
+            for (int hop = 0; hop < 5; hop++) {
+                if (!"https".equalsIgnoreCase(current.getProtocol())) return null;
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) current.openConnection();
+                    conn.setConnectTimeout(2500);
+                    conn.setReadTimeout(4000);
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setRequestProperty("User-Agent", BROWSER_UA);
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("Cache-Control", "no-cache");
+                    int code = conn.getResponseCode();
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        if (loc == null || loc.isEmpty()) return null;
+                        current = new URL(current, loc);
+                        continue;
+                    }
+                    if (code != 200) return null;
+                    try (InputStream in = conn.getInputStream()) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            if (out.size() + n > REMOTE_BACKENDS_MAX_BYTES) return null;
+                            out.write(buf, 0, n);
+                        }
+                        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+                    }
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {}
+        return null;
+    }
+
     /** Parses assets/backends.json into an ordered list of validated Backend Specs. */
     static List<Spec> loadSpecs(String jsonText) {
         List<Spec> out = new ArrayList<>();
@@ -583,8 +650,16 @@ final class StreamBackend {
                 if (!"https".equals(uri.getScheme()) || !"archive.org".equals(uri.getHost())
                         || !uri.getPath().startsWith("/download/")) return false;
                 String path = uri.getPath();
-                String file = " " + ArchiveDirectProvider.normalizeTitle(path.substring(path.lastIndexOf('/') + 1)) + " ";
+                String rawFile = path.substring(path.lastIndexOf('/') + 1);
+                String file = " " + ArchiveDirectProvider.normalizeTitle(rawFile) + " ";
                 String title = ArchiveDirectProvider.normalizeTitle(movie.title);
+                if (movie.isSeries()) {
+                    // Check raw filename before normalization strips dashes so packs like S01E01-E06 are rejected.
+                    return movie.hasEpisode()
+                        && !title.isEmpty()
+                        && episodeMatchStatus(rawFile, movie.season, movie.episode) == 1
+                        && file.contains(" " + title + " ");
+                }
                 if ("tt1954470".equals(movie.imdbId)) {
                     title = "gangs of wasseypur";
                     String part = "part2".equals(movie.edition) ? "2" : "1";
@@ -792,7 +867,8 @@ final class StreamBackend {
                 List<RawStremioCandidate> filtered = new ArrayList<>();
                 for (RawStremioCandidate c : raw) {
                     if (!id.isSeries() && isMovieJunkCandidate(c, id)) continue;
-                    if ("archive-index".equals(spec.id) && !matchesArchiveFile(c.url, id)) continue;
+                    if (("archive-index".equals(spec.id) || "archive-dz-stremio".equals(spec.id))
+                            && !matchesArchiveFile(c.url, id)) continue;
                     if (id.isSeries() && id.hasEpisode() && episodeMatchStatus(c.releaseLabel, id.season, id.episode) == -1) {
                         continue;
                     }
@@ -882,6 +958,7 @@ final class StreamBackend {
                                         long cut4k = System.currentTimeMillis() + 150L;
                                         if (earlyCutDeadline == 0L || cut4k < earlyCutDeadline) earlyCutDeadline = cut4k;
                                     } else if (earlyCutDeadline == 0L && vc.info.containerVerifiedDims
+                                            && StreamSniffer.meetsFullHdMinimum(vc.info.maxWidth, vc.info.maxHeight)
                                             && vc.info.canPrepare(id.requestedLanguage, id.originalLanguage)
                                             && vc.info.audioEvidence(id.requestedLanguage, id.originalLanguage)
                                                 == StreamSniffer.AudioEvidence.CONFIRMED) {

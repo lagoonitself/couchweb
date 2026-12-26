@@ -662,11 +662,18 @@ function askActivity(){
  const before=document.activeElement
  openActivity({setAttribute(){},focus(o){(before.isConnected&&before!==document.body?before:$('.current'))?.focus(o)}})
 }
+let allow720p=localStorage.allow720p==='1'
 function openProfile(){
  const trigger=$('.profile')
  const sheet=makeSheet(document.body,'My Lagoon Movies','')
  for(const name of ['My list','Providers'])button(sheet.items,name,()=>{closeSheet();go(name)})
  button(sheet.items,'Preferred audio · '+prefLang,()=>{closeSheet();selectAudio(trigger)})
+ const b720=button(sheet.items,'Allow 720p fallback · '+(allow720p?'On':'Off'),()=>{
+  allow720p=!allow720p
+  localStorage.allow720p=allow720p?'1':'0'
+  location.href='freedooom://pref?'+new URLSearchParams({allow720p:allow720p?'1':'0'})
+  b720.textContent='Allow 720p fallback · '+(allow720p?'On':'Off')
+ })
  profileUpdateButton=button(sheet.items,updateActionLabel(updateState),()=>triggerAppUpdate())
  profileUpdateButton.classList.toggle('update-ready',Boolean(updateState.available))
  if(activityState.code)button(sheet.items,'Activity log · '+(activityState.enabled?'On':'Off'),()=>{closeSheet();openActivity(trigger)})
@@ -2309,8 +2316,9 @@ document.addEventListener('keydown',e=>{
  focusControl(best)
 })
 
-Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress').catch(()=>({})),get('providers').catch(()=>[]),get('/sites').catch(()=>[]),fetch('/pref').then(r=>r.ok?r.text():'').catch(()=>'')]).then(([data,streams,history,sites,links,savedLang])=>{
+Promise.all([get('catalog.json'),get('direct.json').catch(()=>[]),get('progress').catch(()=>({})),get('providers').catch(()=>[]),get('/sites').catch(()=>[]),fetch('/pref').then(r=>r.ok?r.text():'').catch(()=>''),fetch('/pref/allow720p').then(r=>r.ok?r.text():'').catch(()=>'')]).then(([data,streams,history,sites,links,savedLang,saved720])=>{
  if(savedLang&&audioLangs.includes(savedLang.trim()))prefLang=localStorage.prefLang=savedLang.trim()
+ if(saved720==='0'||saved720==='1'){allow720p=saved720==='1';localStorage.allow720p=saved720}
  providers=sites.map((site,index)=>({...site,index,host:new URL(site.url).hostname}))
  movieSites=['Auto',...links]
  if(!localStorage.autoDefaultV2){localStorage.autoDefaultV2='1';localStorage.movieSite='Auto'}

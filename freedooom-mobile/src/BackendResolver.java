@@ -95,8 +95,10 @@ final class BackendResolver {
 
         boolean needsExtendedSearch() {
             for (StreamSniffer.StreamInfo s : playbackQueue()) {
-                if (s.containerVerifiedDims && s.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
-                        == StreamSniffer.AudioEvidence.CONFIRMED) return false;
+                if (s.containerVerifiedDims
+                        && StreamSniffer.meetsFullHdMinimum(s.maxWidth, s.maxHeight)
+                        && s.audioEvidence(identity.requestedLanguage, identity.originalLanguage)
+                            == StreamSniffer.AudioEvidence.CONFIRMED) return false;
             }
             return true;
         }
@@ -150,7 +152,7 @@ final class BackendResolver {
         }
     }
 
-    private final List<StreamBackend.Provider> providers;
+    private volatile List<StreamBackend.Provider> providers;
     private final ProviderHealth health;
     private final SubtitleFetcher subtitleFetcher;
     private final long widenDelayMs;
@@ -204,12 +206,25 @@ final class BackendResolver {
         this.hardDeadlineMs = hardDeadlineMs;
     }
 
+    /** Hot-swaps the provider list (e.g. after a validated remote backends.json refresh) and clears stale cache entries. */
+    void setProviders(List<StreamBackend.Provider> next) {
+        if (next == null || next.isEmpty()) return;
+        this.providers = Collections.unmodifiableList(new ArrayList<>(next));
+        clearCache();
+    }
+
+    void clearCache() {
+        synchronized (resolvedCache) {
+            resolvedCache.clear();
+        }
+    }
+
     private static String cacheKey(MediaIdentity id) {
         if (id == null) return "";
         // Runtime is part of the key: an outcome resolved without it skipped the wrong-film runtime check.
         return id.progressKey() + "|" + id.requestedLanguage.toLowerCase(java.util.Locale.ROOT)
             + "|" + id.originalLanguage.toLowerCase(java.util.Locale.ROOT)
-            + "|" + id.runtimeMinutes;
+            + "|" + id.runtimeMinutes + (StreamSniffer.allow720p() ? "|720" : "");
     }
 
     /** Silently pre-resolves & verifies 4K streams in the background (detail screen / upcoming episode). */
@@ -649,6 +664,7 @@ final class BackendResolver {
                 return;
             }
             if (!ranked.streams.isEmpty() && ranked.streams.get(0).containerVerifiedDims
+                    && StreamSniffer.meetsFullHdMinimum(ranked.streams.get(0).maxWidth, ranked.streams.get(0).maxHeight)
                     && ranked.streams.get(0).canPrepare(identity.requestedLanguage, identity.originalLanguage)
                     && ranked.topEvidence == StreamSniffer.AudioEvidence.CONFIRMED) {
                 long elapsed = System.currentTimeMillis() - startedAtMs;
